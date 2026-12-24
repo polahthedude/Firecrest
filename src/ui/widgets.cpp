@@ -1,0 +1,650 @@
+#include "falcon/ui/widgets.hpp"
+
+#include "falcon/util/text_util.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace falcon {
+namespace {
+
+constexpr std::uint32_t kActiveText = 0x00FFFFFFu;
+constexpr std::uint32_t kInactiveText = 0x00A0A0A0u;  // -6250336 in the game's signed ARGB
+constexpr int kSliderHandleWidth = 8;
+
+// Button/slider label: centred horizontally between 2px margins, and vertically at
+// (top + bottom - lineHeight) / 2 + 1.
+void drawCentredLabel(GuiGraphics& graphics, const std::string& fullMessage, int x, int y, int width,
+                      int height, bool active, float alpha, std::uint32_t rgb = 0, bool shadow = true) {
+    // A label wider than the button (a long translation) is cut short with "..." so it stays inside.
+    std::string message = fullMessage;
+    const int room = width - 4;
+    if (graphics.textWidth(message) > room) {
+        const int dots = graphics.textWidth("...");
+        while (!message.empty() && graphics.textWidth(message) > room - dots) {
+            std::size_t n = message.size();
+            do {
+                --n;
+            } while (n > 0 && (static_cast<unsigned char>(message[n]) & 0xC0) == 0x80);
+            message.resize(n);
+        }
+        message += "...";
+    }
+    const int textWidth = graphics.textWidth(message);
+    const int centerX = ((x + 2) + (x + width - 2)) / 2;
+    const int textY = (y + (y + height) - Font::kLineHeight) / 2 + 1;
+    graphics.text(message, static_cast<float>(centerX - textWidth / 2), static_cast<float>(textY),
+                  argbWithAlpha(rgb != 0 ? rgb : active ? kActiveText : kInactiveText, alpha), shadow);
+}
+
+// ---- the console look (consoleStyle), after Legacy Console Edition's menus ----
+// The game's own stone button, turned lavender with a yellow label under the pointer; tick boxes, slider bars and fields from fills.
+// Nothing here loads a texture.
+constexpr std::uint32_t kFocusText = 0xFFFF40u, kPanelText = 0x404040u, kLavender = 0x8F9CF0u, kBar = 0x262626u, kFocusBar = 0x2E3B5Cu;
+
+void focusTint(GuiGraphics& g, int x, int y, int w, int h, float alpha) {  // (inside the button's black outline)
+    g.fill(x + 1, y + 1, x + w - 1, y + h - 1, argbWithAlpha(kLavender, alpha * 0.65f));
+}
+
+// A dark bar (sliders, text fields): a black outline, yellow under the pointer.
+void consoleBar(GuiGraphics& g, int x, int y, int w, int h, bool focus, float alpha) {
+    g.fill(x, y, x + w, y + h, argbWithAlpha(focus ? kFocusText : 0u, alpha));
+    g.fill(x + 1, y + 1, x + w - 1, y + h - 1, argbWithAlpha(focus ? kFocusBar : kBar, alpha));
+}
+
+// A 13-unit tick box in the middle of `height`: sunken grey (lavender under the pointer), a yellow tick with a dark edge when ticked, and its label.
+void consoleTick(GuiGraphics& g, int x, int y, int height, bool checked, bool focus, const std::string& label, std::uint32_t labelRgb, float alpha) {
+    const auto c = [alpha](std::uint32_t rgb) { return argbWithAlpha(rgb, alpha); };
+    y += (height - 13) / 2;
+    g.fill(x, y, x + 13, y + 13, c(0x373737u));
+    g.fill(x + 1, y + 1, x + 13, y + 13, c(0xFFFFFFu));
+    g.fill(x + 1, y + 1, x + 12, y + 12, c(focus ? kLavender : 0x8B8B8Bu));
+    if (checked) {
+        for (int pass = 0; pass < 2; ++pass) {  // the edge, then the yellow inside it
+            const int grow = pass == 0 ? 1 : 0;
+            const std::uint32_t col = c(pass == 0 ? 0x3A3A00u : kFocusText);
+            for (int i = 0; i < 3; ++i) g.fill(x + 2 + i - grow, y + 5 + i - grow, x + 4 + i + grow, y + 7 + i + grow, col);
+            for (int i = 0; i < 7; ++i) g.fill(x + 5 + i - grow, y + 7 - i - grow, x + 7 + i + grow, y + 9 - i + grow, col);
+        }
+    }
+    g.text(label, static_cast<float>(x + 17), static_cast<float>(y + 3), c(focus ? kFocusText : labelRgb), focus);
+}
+
+}  // namespace
+
+void consoleSlot(GuiGraphics& g, int x, int y, int size) {
+    g.fill(x, y, x + size, y + size, 0xFF373737u);
+    g.fill(x + 1, y + 1, x + size, y + size, 0xFFFFFFFFu);
+    g.fill(x + 1, y + 1, x + size - 1, y + size - 1, 0xFF8B8B8Bu);
+}
+
+void consolePanel(GuiGraphics& g, int x, int y, int w, int h) {
+    constexpr std::uint32_t kLight = 0xFFFFFFFFu, kFill = 0xFFC6C6C6u, kDark = 0xFF555555u;
+    for (int i = 0; i < 4; ++i) g.fill(x + 3 - i, y + i, x + w - 3 + i, y + h - i, 0xFF000000u);  // (the outline, its corners stepped)
+    for (int i = 0; i < 3; ++i) g.fill(x + 3 - i, y + 1 + i, x + w - 3 + i, y + h - 1 - i, kLight);
+    g.fill(x + w - 3, y + 3, x + w - 1, y + h - 3, kDark);
+    g.fill(x + 3, y + h - 3, x + w - 3, y + h - 1, kDark);
+    g.fill(x + w - 3, y + h - 3, x + w - 2, y + h - 2, kDark);
+    g.fill(x + w - 3, y + 2, x + w - 2, y + 3, kFill);  // (where light and dark meet)
+    g.fill(x + 2, y + h - 3, x + 3, y + h - 2, kFill);
+    g.fill(x + 3, y + 3, x + w - 3, y + h - 3, kFill);
+    g.fill(x + 3, y + 3, x + 4, y + 4, kLight);
+    g.fill(x + w - 4, y + h - 4, x + w - 3, y + h - 3, kDark);
+}
+
+Rect consoleTabRect(const Rect& panel, int count, int index, int depth) {
+    const int left = panel.width * index / count, right = panel.width * (index + 1) / count;
+    return {panel.x + left, panel.y - depth, right - left - (index + 1 < count ? 1 : 0), depth};
+}
+
+void consoleTab(GuiGraphics& g, const Rect& t, const Rect& p, bool open, TabSide side) {
+    // Drawn as if it stood on top: u runs along the panel's edge, v from the tab's outer edge into the panel, whose outline is at v = depth.
+    const bool left = side == TabSide::Left, bottom = side == TabSide::Bottom;
+    const int len = left ? t.height : t.width;
+    const int depth = left ? p.x - t.x : bottom ? t.y + t.height - p.y - p.height : p.y - t.y;
+    const auto put = [&](int u0, int v0, int u1, int v1, std::uint32_t c) {
+        if (left) g.fill(t.x + v0, t.y + u0, t.x + v1, t.y + u1, c);
+        else if (bottom) g.fill(t.x + u0, t.y + t.height - v1, t.x + u1, t.y + t.height - v0, c);
+        else g.fill(t.x + u0, t.y + v0, t.x + u1, t.y + v1, c);
+    };
+    constexpr std::uint32_t kBlack = 0xFF000000u;
+    const std::uint32_t light = open ? 0xFFFFFFFFu : 0xFFD0D0D0u, fill = open ? 0xFFC6C6C6u : 0xFF9C9C9Cu, dark = open ? 0xFF555555u : 0xFF464646u;
+    const std::uint32_t outer = bottom ? dark : light;  // (the light comes from the top left; the low side is always lit, the high one never)
+    const bool atLow = left ? t.y <= p.y : t.x <= p.x, atHigh = left ? t.y + t.height >= p.y + p.height : t.x + t.width >= p.x + p.width;
+    const int v = open ? 0 : 3;
+    for (int i = 0; i < 3; ++i) put(3 - i, v + i, len - 3 + i, v + i + 1, kBlack);
+    put(0, v + 3, len, depth, kBlack);
+    put(3, v + 1, len - 3, v + 3, outer);
+    put(2, v + 2, 3, v + 3, outer == light ? light : fill);
+    put(len - 3, v + 2, len - 2, v + 3, outer == dark ? dark : fill);
+    put(1, v + 3, 3, depth, light);
+    put(len - 3, v + 3, len - 1, depth, dark);
+    put(3, v + 3, len - 3, depth, fill);
+    if (outer == light) put(3, v + 3, 4, v + 4, light);
+    else put(len - 4, v + 3, len - 3, v + 4, dark);
+    if (!open) {  // (the panel's outline runs on under it; at an end, the tab shows behind the panel's stepped corner)
+        for (int i = 0; i < 2; ++i) {
+            if (atLow) put(1, depth + i, 3 - i, depth + i + 1, light);
+            if (atHigh) put(len - 3 + i, depth + i, len - 1, depth + i + 1, dark);
+        }
+        if (atLow) put(0, depth, 1, depth + 3, kBlack);
+        if (atHigh) put(len - 1, depth, len, depth + 3, kBlack);
+        return;
+    }
+    put(3, depth, len - 3, depth + 4, fill);
+    // Each side of the tab: straight on at the panel's end, else into the panel's own edge, with a step where a light edge meets a dark one.
+    if (atLow) put(0, depth, 1, depth + 4, kBlack), put(1, depth, 3, depth + 4, light);
+    else if (outer == light) put(1, depth, 3, depth + 1, light);
+    else put(1, depth, 3, depth + 2, light), put(2, depth + 2, 3, depth + 3, light);
+    if (atHigh) put(len - 1, depth, len, depth + 4, kBlack), put(len - 3, depth, len - 1, depth + 4, dark);
+    else if (outer == dark) put(len - 3, depth, len - 1, depth + 1, dark);
+    else put(len - 3, depth, len - 1, depth + 2, dark), put(len - 3, depth + 2, len - 2, depth + 3, dark);
+}
+
+// (Both in half pixels of the GUI, as the pointer: LCE's edges are finer than ours.)
+void consoleThumb(GuiGraphics& g, int x, int y, int size, bool scrolls) {
+    const std::uint32_t edge = scrolls ? 0xFF000000u : 0xFF6E6E6Eu, light = scrolls ? 0xFFFFFFFFu : 0xFFDEDEDEu, face = scrolls ? 0xFFC6C6C6u : 0xFFBEBEBEu, dark = scrolls ? 0xFF555555u : 0xFF8E8E8Eu;
+    const int n = 2 * size;
+    g.pushPose();
+    g.pose().translate(static_cast<float>(x), static_cast<float>(y)).scale(0.5f);
+    for (int i = 0; i < 3; ++i) g.fill(2 - i, 1 + i, n - 2 + i, n - 1 - i, edge);  // the corners step in: 3, 2, 1
+    g.fill(3, 0, n - 3, n, edge), g.fill(0, 3, n, n - 3, edge);
+    g.fill(3, 1, n - 3, n - 1, dark), g.fill(1, 3, n - 1, n - 3, dark), g.fill(2, 2, n - 2, n - 2, dark);
+    g.fill(3, 1, n - 4, 4, light), g.fill(1, 3, 4, n - 4, light), g.fill(2, 2, n - 4, 4, light), g.fill(4, 4, 5, 5, light);
+    g.fill(4, 4, n - 4, n - 4, face), g.fill(4, 4, 5, 5, light), g.fill(n - 5, n - 5, n - 4, n - 4, dark);
+    g.popPose();
+}
+
+void consoleScrollbar(GuiGraphics& g, int x, int y, int h, double at, bool scrolls) {
+    const int top = y + kConsoleScrollArrow, bottom = y + h - kConsoleScrollArrow;
+    const std::uint32_t light = scrolls ? 0xFFFFFFFFu : 0xFFE1E1E1u;
+    g.fill(x, top, x + 9, bottom, scrolls ? 0xFF373737u : 0xFF808080u);
+    g.fill(x + 1, top + 1, x + 9, bottom, light);
+    g.fill(x + 1, top + 1, x + 8, bottom - 1, scrolls ? 0xFFA6A6A6u : 0xFFB5B5B5u);
+    consoleThumb(g, x - 1, top + static_cast<int>(at * (bottom - top - kConsoleScrollThumb)), kConsoleScrollThumb, scrolls);
+    if (!scrolls) return;
+    const auto arrow = [&](int from, int step) {  // its dark base nearest the groove, white down both sides
+        g.pushPose();
+        g.pose().translate(static_cast<float>(x), static_cast<float>(from)).scale(0.5f);
+        const auto row = [&](int i, int x0, int x1, std::uint32_t c) { g.fill(x0, step > 0 ? i : -i - 1, x1, step > 0 ? i + 1 : -i, c); };
+        row(0, 0, 18, 0xFF404040u);
+        for (int i = 1; i < 9; ++i) row(i, i, 18 - i, 0xFFFFFFFFu), row(i, i + 1, std::max(i + 1, 17 - i), 0xFFFFD000u);
+        g.popPose();
+    };
+    if (at > 0.0) arrow(top - 2, -1);
+    if (at < 1.0) arrow(bottom + 2, 1);
+}
+
+void consoleCursor(GuiGraphics& g, float x, float y) {
+    g.renderer().flush();
+    g.pushPose();
+    g.pose().translate(x, y).scale(0.5f);
+    // Around the open middle (-1..1): the rim of it, the ring, the four arms; first the black edge of everything, then the white.
+    const auto around = [&g](int in, int out, std::uint32_t c) {  // a square ring from `in` to `out`
+        g.fill(-out, -out, out + 1, -in, c), g.fill(-out, in + 1, out + 1, out + 1, c);
+        g.fill(-out, -in, -in, in + 1, c), g.fill(in + 1, -in, out + 1, in + 1, c);
+    };
+    const auto arms = [&g](int half, int from, int to, std::uint32_t c) {
+        g.fill(-half, -to, half + 1, -from + 1, c), g.fill(-half, from, half + 1, to + 1, c);
+        g.fill(-to, -half, -from + 1, half + 1, c), g.fill(from, -half, to + 1, half + 1, c);
+    };
+    constexpr std::uint32_t kBlack = 0xFF000000u, kWhite = 0xFFFFFFFFu;
+    around(1, 5, kBlack);
+    arms(3, 6, 6, kBlack);
+    arms(2, 6, 13, kBlack);
+    around(2, 4, kWhite);
+    arms(3, 5, 5, kWhite);
+    arms(1, 5, 12, kWhite);
+    g.popPose();
+}
+
+void consoleWell(GuiGraphics& g, int x, int y, int w, int h) {
+    g.fill(x, y, x + w, y + h, 0xFF373737u);
+    g.fill(x + 1, y + 1, x + w, y + h, 0xFFFFFFFFu);
+    g.fill(x + 1, y + 1, x + w - 1, y + h - 1, 0xFF8B8B8Bu);
+}
+
+void consoleTip(GuiGraphics& g, int x, int y, int w, int h) {
+    g.renderer().flush();
+    g.fill(x, y, x + w, y + h, 0xFFE0E0E0u);
+    g.fill(x + 1, y + 1, x + w - 1, y + h - 1, 0xFF33414Du);
+}
+
+int consolePromptLeft(const GuiGraphics& g, int width) { return g.insetX() > 0 ? 0 : width * 5 / 100; }
+
+static PadShape fullShape(std::string_view name, bool classic) {
+    if (name == "Up" || name.size() > 2) return {26, 26, 0, false, true};  // the D-pad: Up, Down, Left, Right, Sides
+    if (name == "ZL" || name == "ZR") return {36, 24, 0, true};
+    if (name == "L" || name == "R") return {32, 20, 10};
+    if (name == "C") return {30, 22, 0, true};
+    if (name == "Z") return {26, 26, 3};
+    if (name == "B" && !classic) return {22, 28, 3};
+    return {26, 26, 13};
+}
+
+// (small: five sixths of it, in whole even numbers, so a letter still has a middle to stand in)
+PadShape padShape(std::string_view name, bool classic, bool small) {
+    PadShape s = fullShape(name, classic);
+    if (!small) return s;
+    const auto even = [](int v) { return (v * 5 + 6) / 12 * 2; };
+    s.width = even(s.width), s.height = even(s.height);
+    s.corner = std::min((s.corner * 5 + 3) / 6, std::min(s.width, s.height) / 2);
+    return s;
+}
+
+namespace {
+
+// A shape's inside, `edge` in from its outline, from rows of fills, everything in half GUI units.
+void fillShape(GuiGraphics& g, const PadShape& s, float left, float top, int edge, std::uint32_t argb) {
+    const int w = s.width - 2 * edge, h = s.height - 2 * edge, corner = std::max(0, s.corner - edge);
+    left += static_cast<float>(edge) * 0.5f, top += static_cast<float>(edge) * 0.5f;
+    const auto row = [&](int i) {
+        const float across = static_cast<float>(s.oval ? w : 2 * corner) * 0.5f, down = static_cast<float>(s.oval ? h : 2 * corner) * 0.5f;
+        const float d = down - static_cast<float>(std::min(i, h - 1 - i)) - 0.5f;  // (how far above or below the round part's middle)
+        const int in = d <= 0.0f ? 0 : static_cast<int>(std::lround(across - across * std::sqrt(std::max(0.0f, 1.0f - d * d / (down * down)))));
+        return std::pair{in, w - in};
+    };
+    for (int i = 0, from = 0; i < h; ++i) {
+        const auto [l, r] = row(i);
+        if (i + 1 < h && row(i + 1) == std::pair{l, r}) continue;  // (rows as wide as each other are one fill)
+        g.renderer().fill(left + static_cast<float>(l) * 0.5f, top + static_cast<float>(from) * 0.5f, left + static_cast<float>(r) * 0.5f, top + static_cast<float>(i + 1) * 0.5f, argb);
+        from = i + 1;
+    }
+}
+
+constexpr std::uint32_t kPadEdge = 0xFF202020u, kPadFace = 0xFFE4E4E4u, kPadLit = 0xFF2C7BE5u;
+
+int drawOneButton(GuiGraphics& g, std::string_view name, int x, int y, bool classic, bool small) {
+    const PadShape s = padShape(name, classic, small);
+    const float left = static_cast<float>(x), top = static_cast<float>(y) + 0.5f - static_cast<float>(s.height) * 0.25f;
+    const auto fill = [&](int l, int t, int r, int b, std::uint32_t argb) {
+        g.renderer().fill(left + static_cast<float>(l) * 0.5f, top + static_cast<float>(t) * 0.5f, left + static_cast<float>(r) * 0.5f, top + static_cast<float>(b) * 0.5f, argb);
+    };
+    if (s.cross) {
+        const int n = s.width, a = small ? 7 : 8, b = n - a;  // (an arm from a to b, its edge 2)
+        fill(a, 0, b, n, kPadEdge), fill(0, a, n, b, kPadEdge);
+        fill(a + 2, 2, b - 2, n - 2, kPadFace), fill(2, a + 2, n - 2, b - 2, kPadFace);
+        if (name == "Up") fill(a + 2, 2, b - 2, a + 2, kPadLit);
+        if (name == "Down") fill(a + 2, b - 2, b - 2, n - 2, kPadLit);
+        if (name == "Left" || name == "Sides") fill(2, a + 2, a + 2, b - 2, kPadLit);
+        if (name == "Right" || name == "Sides") fill(b - 2, a + 2, n - 2, b - 2, kPadLit);
+    } else {
+        fillShape(g, s, left, top, 0, kPadEdge);
+        fillShape(g, s, left, top, 2, kPadFace);
+        const int cx = s.width / 2, cy = s.height / 2;
+        if (name == "+" || name == "-") {
+            const int arm = small ? 4 : 5;
+            fill(cx - arm, cy - 1, cx + arm, cy + 1, kPadEdge);
+            if (name == "+") fill(cx - 1, cy - arm, cx + 1, cy + arm, kPadEdge);
+        } else {  // (a letter is 7 high, and its width has a free column at the right)
+            std::string letter(name);
+            float up = 0.0f;
+            if (classic && letter.size() == 1 && std::string_view("ABXY").find(letter[0]) != std::string_view::npos) {  // (the Classic Controller's are small letters)
+                letter[0] = static_cast<char>(letter[0] - 'A' + 'a');
+                if (letter[0] != 'b') up = 1.0f;  // (no higher than an x: its middle is lower)
+            }
+            if (small) g.textSmall(letter, left + (static_cast<float>(s.width) * 0.5f - g.textSmallInk(letter)) * 0.5f, top + static_cast<float>(s.height / 2 - 5) * 0.5f - up * 0.5f, kPadEdge, false);
+            else g.text(letter, left + (static_cast<float>(s.width) * 0.5f - static_cast<float>(g.textWidth(letter) - 1)) * 0.5f, static_cast<float>(y - 3) - up, kPadEdge, false);
+        }
+    }
+    return (s.width + 1) / 2;
+}
+
+constexpr int kPadPlus = 9;  // the + between two buttons, with its room
+
+}  // namespace
+
+int padGlyphWidth(std::string_view name, bool classic, bool small) {
+    const std::size_t both = name.find('&');
+    if (both != std::string_view::npos) return padGlyphWidth(name.substr(0, both), classic, small) + kPadPlus + padGlyphWidth(name.substr(both + 1), classic, small);
+    return (padShape(name, classic, small).width + 1) / 2;
+}
+
+int drawPadGlyph(GuiGraphics& g, std::string_view name, int x, int y, bool classic, std::uint32_t plus, bool small) {
+    const std::size_t both = name.find('&');
+    if (both == std::string_view::npos) return drawOneButton(g, name, x, y, classic, small);
+    const int first = drawOneButton(g, name.substr(0, both), x, y, classic, small);
+    if (small) g.textSmall("+", static_cast<float>(x + first + 2), static_cast<float>(y - 2), plus, false);
+    else g.text("+", static_cast<float>(x + first + 2), static_cast<float>(y - 3), plus, false);
+    return first + kPadPlus + drawOneButton(g, name.substr(both + 1), x + first + kPadPlus, y, classic, small);
+}
+
+void drawConsolePrompts(GuiGraphics& g, std::string_view prompts, int width, int height, bool classic) {
+    const int right = width - consolePromptLeft(g, width);
+    int x = consolePromptLeft(g, width);
+    const int y = height - 9;  // (the glyphs' middle, in the kConsolePromptRow every screen leaves free: Screen::resize)
+    while (!prompts.empty()) {
+        const std::size_t bar = prompts.find('|');
+        const std::string_view one = prompts.substr(0, bar);
+        prompts = bar == std::string_view::npos ? std::string_view() : prompts.substr(bar + 1);
+        if (one.size() < 3) continue;
+        const std::string_view glyph = one.substr(0, one.find(' '));
+        const std::string label(one.substr(one.find(' ') + 1));
+        const bool small = smallText != 1.0f;
+        if (x + padGlyphWidth(glyph, classic, small) + 3 + g.textSmallWidth(label) > right) continue;
+        x += drawPadGlyph(g, glyph, x, y, classic, 0xFFE0E0E0u, small) + 3;
+        g.textSmall(label, static_cast<float>(x), static_cast<float>(y - (small ? 2 : 3)), 0xFFE0E0E0u);
+        x += g.textSmallWidth(label) + 8;
+    }
+}
+
+void Widget::render(GuiGraphics& graphics, int mouseX, int mouseY) {
+    if (!visible) return;
+    mouseX_ = mouseX;
+    mouseY_ = mouseY;
+    // Like the game, hover only counts inside the active scissor (e.g. the visible part of a list).
+    hovered_ = graphics.containsPointInScissor(mouseX, mouseY) && contains(mouseX, mouseY);
+    renderContents(graphics);
+    if (hovered_ && interactive) graphics.requestCursor(hoverCursor());
+    if (hovered_ && !tooltip.empty()) graphics.setTooltip(tooltip, mouseX, mouseY, x, y, width, height);
+}
+
+bool Widget::mouseClicked(double px, double py, int button) {
+    if (!visible || !active || !interactive || button != 0 || !contains(px, py)) return false;
+    if (onPress) onPress();
+    return true;
+}
+
+// ---- Button -----------------------------------------------------------------------------
+
+void Button::drawBackground(GuiGraphics& graphics) const {
+    const char* sprite = !active ? "widget/button_disabled"
+                                 : (isHovered() && !consoleStyle ? "widget/button_highlighted" : "widget/button");  // (the console look tints it)
+    graphics.blitSprite(sprite, x, y, width, height, argbWhite(alpha));
+    if (consoleStyle && isHovered()) focusTint(graphics, x, y, width, height, alpha);  // (a disabled one shows the focus too)
+}
+
+void Button::drawLabel(GuiGraphics& graphics) const {
+    if (consoleStyle) return drawCentredLabel(graphics, message_, x, y, width, height, active, alpha, isHovered() ? kFocusText : 0);
+    drawCentredLabel(graphics, message_, x, y, width, height, active, alpha);
+}
+
+void Button::renderContents(GuiGraphics& graphics) {
+    drawBackground(graphics);
+    drawLabel(graphics);
+}
+
+// ---- ConsoleTab -------------------------------------------------------------------------
+
+void ConsoleTab::renderContents(GuiGraphics& graphics) {
+    consoleTab(graphics, {x, y, width, height}, panel_, current_);
+    const int top = current_ ? y : y + 3;
+    drawCentredLabel(graphics, message_, x, top + 1, width, y + height - top, true, alpha, isHovered() ? kFocusText : kPanelText, isHovered());
+}
+
+// ---- LockedButton -----------------------------------------------------------------------
+
+void LockedButton::renderContents(GuiGraphics& graphics) {
+    constexpr int kLockCell = 20;  // the padlock sprites are 20x20
+    const std::uint32_t tint = argbWhite(alpha);
+    graphics.blitSprite("widget/button_disabled", x, y, width, height, tint);
+    if (consoleStyle && isHovered()) focusTint(graphics, x, y, width, height, alpha);
+    graphics.blitSprite("widget/locked_button_disabled", x, y, kLockCell, height, tint);
+    drawCentredLabel(graphics, message_, x + kLockCell, y, width - kLockCell, height,
+                     /*active=*/false, alpha);
+}
+
+// ---- IconButton -------------------------------------------------------------------------
+
+void IconButton::renderContents(GuiGraphics& graphics) {
+    drawBackground(graphics);
+    const int iconX = x + width / 2 - iconWidth_ / 2;
+    const int iconY = y + height / 2 - iconHeight_ / 2;
+    graphics.blitSprite(icon_, iconX, iconY, iconWidth_, iconHeight_, argbWhite(alpha));
+}
+
+// ---- PlainTextButton --------------------------------------------------------------------
+
+void PlainTextButton::renderContents(GuiGraphics& graphics) {
+    graphics.text(message_, static_cast<float>(x), static_cast<float>(y), argbWhite(alpha),
+                  /*shadow=*/true, /*underline=*/isHovered());
+}
+
+// ---- LabelWidget ------------------------------------------------------------------------
+
+void LabelWidget::renderContents(GuiGraphics& graphics) {
+    // StringWidget: drawn at (x, y + (height - lineHeight) / 2).
+    graphics.text(text_, static_cast<float>(x),
+                  static_cast<float>(y + (height - Font::kLineHeight) / 2), argbWithAlpha(rgb_, alpha), rgb_ != kPanelText);  // (the console panels' dark text has no shadow)
+}
+
+// ---- CheckboxWidget ---------------------------------------------------------------------
+
+bool CheckboxWidget::mouseClicked(double px, double py, int button) {
+    if (!Widget::mouseClicked(px, py, button)) return false;
+    checked_ = !checked_;
+    if (onChange) onChange(checked_);
+    return true;
+}
+
+void CheckboxWidget::renderContents(GuiGraphics& graphics) {
+    if (consoleStyle) return consoleTick(graphics, x, y, height, checked_, isHovered(), label_, kPanelText, alpha);
+    const char* sprite = checked_ ? (isHovered() ? "widget/checkbox_selected_highlighted" : "widget/checkbox_selected")
+                                  : (isHovered() ? "widget/checkbox_highlighted" : "widget/checkbox");
+    graphics.blitSprite(sprite, x, y, kBoxSize, kBoxSize, argbWhite(alpha));
+    graphics.text(label_, static_cast<float>(x + kBoxSize + kLabelGap),
+                  static_cast<float>(y + (kBoxSize - Font::kLineHeight) / 2 + 1), argbWithAlpha(0xE0E0E0u, alpha));
+}
+
+// ---- CycleButton ------------------------------------------------------------------------
+
+CycleButton::CycleButton(int px, int py, int w, int h, int valueCount, int initialIndex,
+                         std::function<std::string(int index)> labelFor,
+                         std::function<bool()> shiftDown)
+    : Button({}, px, py, w, h),
+      count_(std::max(valueCount, 1)),
+      index_(std::clamp(initialIndex, 0, std::max(valueCount, 1) - 1)),
+      labelFor_(std::move(labelFor)),
+      shiftDown_(std::move(shiftDown)) {
+    message_ = labelFor_(index_);
+    onPress = [this] {
+        if (count_ <= 1) return;  // nothing to cycle to
+        const int step = (shiftDown_ && shiftDown_()) ? -1 : 1;  // shift+click goes backwards
+        index_ = ((index_ + step) % count_ + count_) % count_;
+        message_ = labelFor_(index_);
+        if (onChange) onChange(index_);
+    };
+}
+
+bool CycleButton::keyPressed(int key, int) {  // the console look's d-pad on a row of values: one along, not past the ends
+    constexpr int kRight = 262, kLeft = 263;
+    if (!consoleStyle || !active || !tickCaption.empty() || count_ <= 1 || (key != kRight && key != kLeft)) return false;
+    const int to = index_ + (key == kRight ? 1 : -1);
+    if (to < 0 || to >= count_) return true;
+    index_ = to;
+    message_ = labelFor_(index_);
+    if (onChange) onChange(index_);
+    return true;
+}
+
+void CycleButton::renderContents(GuiGraphics& graphics) {
+    if (consoleStyle && !tickCaption.empty()) return consoleTick(graphics, x, y, height, index_ == 0, isHovered(), tickCaption, active ? kPanelText : 0x8B8B8Bu, alpha);
+    if (consoleStyle && count_ > 1) {  // (LCE picks from a few values on a slider too)
+        const bool focus = active && isHovered();
+        consoleBar(graphics, x, y, width, height, focus, alpha);
+        graphics.blitSprite(focus ? "widget/slider_handle_highlighted" : "widget/slider_handle", x + index_ * (width - kSliderHandleWidth) / (count_ - 1), y,
+                            kSliderHandleWidth, height, argbWhite(alpha));
+        return drawCentredLabel(graphics, message_, x, y, width, height, active, alpha, focus ? kFocusText : 0);
+    }
+    Button::renderContents(graphics);
+}
+
+void CycleButton::setValues(int valueCount, int index) {
+    count_ = std::max(valueCount, 1);
+    index_ = std::clamp(index, 0, count_ - 1);
+    message_ = labelFor_(index_);
+}
+
+// ---- EditBox ----------------------------------------------------------------------------
+
+EditBox::EditBox(const Font& font, int px, int py, int w, int h, std::string hint,
+                 std::size_t maxLength)
+    : Widget(px, py, w, h), font_(font), hint_(std::move(hint)), maxLength_(maxLength) {}
+
+std::string EditBox::text() const { return encodeUtf8(chars_); }
+
+void EditBox::setText(const std::string& utf8) {
+    chars_.clear();
+    for (const char32_t cp : decodeUtf8(utf8)) {
+        if (chars_.size() < maxLength_) chars_.push_back(cp);
+    }
+    selection_.collapseTo(chars_.size());
+}
+
+void EditBox::changed() {
+    if (onChange) onChange(text());
+}
+
+int EditBox::prefixWidth(std::size_t count) const {
+    return font_.width(encodeUtf8(chars_.substr(0, count)));
+}
+
+std::size_t EditBox::positionAt(double px) const {
+    // The character boundary nearest to the point.
+    const double relative = px - (bordered ? x + 4 : x);
+    std::size_t best = 0;
+    double bestDistance = relative < 0 ? -relative : relative;
+    for (std::size_t i = 1; i <= chars_.size(); ++i) {
+        const double d = std::abs(static_cast<double>(prefixWidth(i)) - relative);
+        if (d < bestDistance) {
+            bestDistance = d;
+            best = i;
+        }
+    }
+    return best;
+}
+
+bool EditBox::mouseClicked(double px, double py, int button) {
+    if (!visible || !active || button != 0 || !contains(px, py)) return false;
+    selection_.collapseTo(positionAt(px));  // the caret goes where the click is; dragging from there selects
+    dragging_ = true;
+    return true;
+}
+
+void EditBox::mouseDragged(double px, double /*py*/) {
+    if (dragging_) selection_.cursor = positionAt(px);
+}
+
+bool EditBox::mouseReleased(double /*px*/, double /*py*/, int button) {
+    if (button == 0) dragging_ = false;
+    return false;  // (a text box does not take the release: nothing clicks)
+}
+
+bool EditBox::keyPressed(int key, int mods) {
+    bool textChanged = false;
+    if (!editKey(chars_, selection_, maxLength_, key, mods, textChanged)) return false;
+    if (textChanged) changed();
+    return true;
+}
+
+void EditBox::charTyped(unsigned int codePoint) {
+    if (!isAllowedTextChar(static_cast<char32_t>(codePoint)) || (chars_.size() >= maxLength_ && !selection_.any())) return;
+    insertText(chars_, selection_, maxLength_, std::u32string(1, static_cast<char32_t>(codePoint)));
+    changed();
+}
+
+void EditBox::renderContents(GuiGraphics& graphics) {
+    if (bordered && consoleStyle) {
+        consoleBar(graphics, x, y, width, height, focused || isHovered(), alpha);
+    } else if (bordered) {
+        graphics.blitSprite(focused ? "widget/text_field_highlighted" : "widget/text_field", x, y, width, height, argbWhite(alpha));
+    }
+    const int textX = bordered ? x + 4 : x;
+    const int textY = bordered ? y + (height - 8) / 2 : y;
+    constexpr std::uint32_t kTextColor = 0xFFE0E0E0u;  // EditBox.DEFAULT_TEXT_COLOR
+    constexpr std::uint32_t kHintColor = 0xFFAAAAAAu;  // ChatFormatting.GRAY
+
+    if (chars_.empty() && !focused) {
+        graphics.text(hint_, static_cast<float>(textX), static_cast<float>(textY), kHintColor);
+        return;
+    }
+    graphics.text(text(), static_cast<float>(textX), static_cast<float>(textY), kTextColor);
+    if (selection_.any()) {  // what is selected: a light bar with the text in blue on it (the game inverts the colours there)
+        const int from = textX + prefixWidth(selection_.begin()), to = textX + prefixWidth(selection_.end());
+        graphics.fill(from, textY - 1, to, textY + 1 + Font::kLineHeight, 0xFFFFFFFFu);
+        graphics.text(encodeUtf8(chars_.substr(selection_.begin(), selection_.end() - selection_.begin())), static_cast<float>(from), static_cast<float>(textY), 0xFF1F1FFFu, false);
+    }
+    if (focused && (static_cast<long long>(graphics.timeMillis()) / 300) % 2 == 0) {
+        const int caretX = textX + prefixWidth(selection_.cursor);
+        if (selection_.cursor == chars_.size()) {
+            graphics.text("_", static_cast<float>(caretX), static_cast<float>(textY), kTextColor);
+        } else {
+            graphics.fill(caretX, textY - 1, caretX + 1, textY + 1 + Font::kLineHeight, 0xFFD0D0D0u);
+        }
+    }
+}
+
+// ---- SliderWidget -----------------------------------------------------------------------
+
+SliderWidget::SliderWidget(int px, int py, int w, int h, double initialValue, LabelFunction label)
+    : Widget(px, py, w, h),
+      value_(std::clamp(initialValue, 0.0, 1.0)),
+      labelFunction_(std::move(label)) {
+    message_ = labelFunction_ ? labelFunction_(value_) : std::string();
+}
+
+void SliderWidget::setValue(double value) {
+    const double old = value_;
+    value_ = std::clamp(value, 0.0, 1.0);
+    if (old != value_ && onValueChanged) onValueChanged(value_);
+    if (labelFunction_) message_ = labelFunction_(value_);
+}
+
+void SliderWidget::syncValue(double value) {
+    value_ = std::clamp(value, 0.0, 1.0);
+    if (labelFunction_) message_ = labelFunction_(value_);
+}
+
+void SliderWidget::setValueFromMouse(double px) {
+    setValue((px - (x + kSliderHandleWidth / 2)) / static_cast<double>(width - kSliderHandleWidth));
+}
+
+bool SliderWidget::mouseClicked(double px, double py, int button) {
+    if (!visible || !active || button != 0 || !contains(px, py)) return false;
+    dragging_ = true;
+    setValueFromMouse(px);
+    return true;
+}
+
+bool SliderWidget::mouseReleased(double, double, int button) {
+    if (button != 0 || !dragging_) return false;
+    dragging_ = false;
+    return true;  // the game plays the click when a slider is let go
+}
+
+void SliderWidget::mouseDragged(double px, double) {
+    if (dragging_) setValueFromMouse(px);
+}
+
+CursorType SliderWidget::hoverCursor() const {
+    if (!active) return CursorType::NotAllowed;
+    return dragging_ || consoleStyle ? CursorType::ResizeHorizontal : CursorType::PointingHand;
+}
+
+bool SliderWidget::keyPressed(int key, int) {
+    constexpr int kRight = 262, kLeft = 263;
+    if (!active || (key != kRight && key != kLeft)) return false;
+    setValue(value_ + (key == kRight ? 1.0 : -1.0) / 32.0);  // ponytail: 1/32 of the track a press; a slider with more steps skips some
+    return true;
+}
+
+void SliderWidget::renderContents(GuiGraphics& graphics) {
+    const std::uint32_t tint = argbWhite(alpha);
+    if (consoleStyle) {  // a dark bar with the game's handle on it
+        const bool focus = active && (isHovered() || dragging_);
+        consoleBar(graphics, x, y, width, height, focus, alpha);
+        const int handleX = x + static_cast<int>(value_ * static_cast<double>(width - kSliderHandleWidth));
+        graphics.blitSprite(focus ? "widget/slider_handle_highlighted" : "widget/slider_handle", handleX, y, kSliderHandleWidth, height, tint);
+        return drawCentredLabel(graphics, message_, x, y, width, height, active, alpha, focus ? kFocusText : 0);
+    }
+    graphics.blitSprite("widget/slider", x, y, width, height, tint);
+
+    const int handleX = x + static_cast<int>(value_ * static_cast<double>(width - kSliderHandleWidth));
+    const bool highlighted = active && (isHovered() || dragging_);
+    graphics.blitSprite(highlighted ? "widget/slider_handle_highlighted" : "widget/slider_handle",
+                        handleX, y, kSliderHandleWidth, height, tint);
+
+    drawCentredLabel(graphics, message_, x, y, width, height, active, alpha);
+}
+
+}  // namespace falcon

@@ -1,0 +1,221 @@
+#include "falcon/ui/screen.hpp"
+
+#include "falcon/ui/keyboard_screen.hpp"
+#include "falcon/ui/scroll_list.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace falcon {
+
+void Screen::resize(int width, int height) {
+    width_ = width;
+    fullHeight_ = height;
+    height_ = consoleStyle && *prompts() != '\0' ? height - kConsolePromptRow : height;  // (the console look's prompt row is under every screen)
+    widgets_.clear();
+    init();
+}
+
+void Screen::setFocus(Widget* widget) {
+    for (auto& w : widgets_) w->focused = (w.get() == widget);
+}
+
+void Screen::render(GuiGraphics& graphics, int mouseX, int mouseY, const FrameTime& time) {
+    graphics.setTimeMillis(time.millis);
+    for (auto& widget : widgets_) widget->render(graphics, mouseX, mouseY);
+    graphics.renderTooltip();  // a hovered widget's tooltip goes on top of everything
+}
+
+bool Screen::mouseClicked(double x, double y, int button) {
+    // Topmost widget first.
+    for (auto it = widgets_.rbegin(); it != widgets_.rend(); ++it) {
+        Widget& widget = **it;
+        const bool sound = widget.clicksOnPress();
+        const std::shared_ptr<bool> alive = alive_;
+        ScreenNavigator& navigator = navigator_;  // (outlives its screens)
+        clicking_ = true;
+        const bool clicked = widget.mouseClicked(x, y, button);
+        if (!*alive) {  // (its action closed this screen: the widget and this are gone)
+            if (sound) navigator.playButtonClick();
+            return true;
+        }
+        clicking_ = false;
+        if (!clicked) continue;
+        if (relayoutLater_) {  // (its action asked for new widgets: built now, and the old widget is not touched again)
+            relayoutLater_ = false;
+            relayout();
+            if (sound) navigator.playButtonClick();
+            return true;
+        }
+        setFocus(widget.focusable() ? &widget : nullptr);
+        if (auto* box = dynamic_cast<EditBox*>(&widget); box != nullptr && consoleStyle && dynamic_cast<KeyboardScreen*>(this) == nullptr) {
+            navigator_.push(std::make_unique<KeyboardScreen>(navigator_, *box));  // (A on a text box: the on-screen keyboard)
+        }
+        if (widget.clicksOnPress()) navigator_.playButtonClick();
+        return true;
+    }
+    setFocus(nullptr);  // a click on empty space drops keyboard focus
+    return false;
+}
+
+void Screen::mouseReleased(double x, double y, int button) {
+    for (auto& widget : widgets_) {
+        if (widget->mouseReleased(x, y, button)) navigator_.playButtonClick();
+    }
+}
+
+void Screen::mouseDragged(double x, double y) {
+    for (auto& widget : widgets_) widget->mouseDragged(x, y);
+}
+
+bool Screen::mouseScrolled(double x, double y, double dy) {
+    for (auto it = widgets_.rbegin(); it != widgets_.rend(); ++it) {
+        if ((*it)->mouseScrolled(x, y, dy)) return true;
+    }
+    return false;
+}
+
+bool Screen::keyPressed(int key, int mods) {
+    for (auto& widget : widgets_) {
+        if (consoleStyle && key >= 262 && key <= 265 && dynamic_cast<EditBox*>(widget.get()) != nullptr) continue;  // (the d-pad moves on)
+        if (widget->focused && widget->keyPressed(key, mods)) return true;
+    }
+    return consoleStyle && moveFocus(key, mods);
+}
+
+bool Screen::focusFirst() {
+    std::vector<NavTarget> targets;
+    for (auto& widget : widgets_) widget->navTargets(targets);
+    addNavTargets(targets);
+    if (targets.empty()) return false;
+    auto first = std::find_if(targets.begin(), targets.end(), [](const NavTarget& t) { return dynamic_cast<ConsoleTab*>(t.widget) == nullptr; });
+    const Rect& r = (first != targets.end() ? *first : targets.front()).rect;  // (the first thing under the tabs)
+    navigator_.pointAt(r.x + r.width / 2.0, r.y + r.height / 2.0);
+    return true;
+}
+
+int Screen::pointedTarget() {
+    std::vector<NavTarget> targets;
+    for (auto& widget : widgets_) widget->navTargets(targets);
+    addNavTargets(targets);
+    double px = 0.0, py = 0.0;
+    navigator_.pointerPosition(px, py);
+    for (std::size_t i = 0; i < targets.size(); ++i) {
+        const Rect& r = targets[i].rect;
+        if (px >= r.x && py >= r.y && px < r.x + r.width && py < r.y + r.height) return static_cast<int>(i);
+    }
+    return -1;
+}
+
+void Screen::pointAtTarget(int index) {
+    std::vector<NavTarget> targets;
+    for (auto& widget : widgets_) widget->navTargets(targets);
+    addNavTargets(targets);
+    if (index < 0 || index >= static_cast<int>(targets.size())) return;
+    const Rect& r = targets[static_cast<std::size_t>(index)].rect;
+    navigator_.pointAt(r.x + r.width / 2.0, r.y + r.height / 2.0);
+}
+
+bool Screen::moveFocus(int key, int mods) {
+    constexpr int kEnter = 257, kRight = 262, kLeft = 263, kDown = 264, kUp = 265;
+    if (key == kEnter) {  // a click where the pointer is (the keyboard's A)
+        double px = 0.0, py = 0.0;
+        navigator_.pointerPosition(px, py);
+        mouseClicked(px, py, 0);
+        mouseReleased(px, py, 0);
+        return true;
+    }
+    if (key < kRight || key > kUp) return false;
+    const int dx = key == kRight ? 1 : key == kLeft ? -1 : 0, dy = key == kDown ? 1 : key == kUp ? -1 : 0;
+    std::vector<NavTarget> targets;
+    for (auto& widget : widgets_) widget->navTargets(targets);
+    addNavTargets(targets);
+    double px = 0.0, py = 0.0;
+    navigator_.pointerPosition(px, py);
+    const NavTarget* at = nullptr;
+    for (const NavTarget& t : targets) {
+        if (px >= t.rect.x && py >= t.rect.y && px < t.rect.x + t.rect.width && py < t.rect.y + t.rect.height) at = &t;
+    }
+    if (at != nullptr && at->widget != nullptr && at->widget->keyPressed(key, mods)) return true;  // (a slider's left and right)
+    const double ox = at != nullptr ? at->rect.x + at->rect.width / 2.0 : px, oy = at != nullptr ? at->rect.y + at->rect.height / 2.0 : py;
+    // The nearest that way, what is in line counting for more: along + 2 x across, between centres.
+    const NavTarget* best = nullptr;
+    double bestScore = 1e18;
+    for (const NavTarget& t : targets) {
+        const double cx = t.rect.x + t.rect.width / 2.0, cy = t.rect.y + t.rect.height / 2.0;
+        const double along = (cx - ox) * dx + (cy - oy) * dy, across = std::abs(dx != 0 ? cy - oy : cx - ox);
+        if (along < 1.0 || &t == at) continue;
+        if (dx != 0 ? t.rect.x <= ox && t.rect.x + t.rect.width > ox : t.rect.y <= oy && t.rect.y + t.rect.height > oy) continue;  // (a wide row under a tab is not beside it)
+        if (const double score = along + 2.0 * across; score < bestScore) bestScore = score, best = &t;
+    }
+    if (best == nullptr && at == nullptr && !targets.empty()) best = &targets[0];  // (the pointer over nothing, nothing that way: the first)
+    if (best == nullptr) return false;
+    Rect r = best->rect;
+    if (best->list != nullptr) {  // a row out of sight: scroll it in, and it moves by as much
+        const int before = best->list->entryRect(static_cast<std::size_t>(best->entry)).y;
+        best->list->scrollToEntry(best->entry);
+        r.y += best->list->entryRect(static_cast<std::size_t>(best->entry)).y - before;
+    }
+    navigator_.pointAt(r.x + r.width / 2.0, r.y + r.height / 2.0);
+    navigator_.playMenuSound("falcon:ui.focus");  // ponytail: the d-pad's moves only, not what a Remote points at (that needs every target looked at each frame)
+    return true;
+}
+
+void Screen::charTyped(unsigned int codePoint) {
+    for (auto& widget : widgets_) {
+        if (widget->focused) widget->charTyped(codePoint);
+    }
+}
+
+void Screen::addConsoleTabs(const Rect& frame, const std::vector<std::string>& labels, int current,
+                            std::function<void(int)> open) {
+    const int n = static_cast<int>(labels.size());
+    for (int i = 0; i < n; ++i) {
+        auto& tab = addWidget<ConsoleTab>(labels[static_cast<std::size_t>(i)], consoleTabRect(frame, n, i, 18), frame, i == current);
+        if (i != current) tab.onPress = [open, i] { open(i); };
+    }
+}
+
+Button& Screen::addButton(const std::string& label, const Rect& rect, std::function<void()> onPress) {
+    Button& button = addWidget<Button>(label, rect.x, rect.y, rect.width, rect.height);
+    button.onPress = std::move(onPress);
+    return button;
+}
+
+IconButton& Screen::addIconButton(const std::string& sprite, int iconSize, const Rect& rect,
+                                  std::function<void()> onPress) {
+    IconButton& button = addWidget<IconButton>(sprite, iconSize, iconSize, rect.x, rect.y, rect.width);
+    button.onPress = std::move(onPress);
+    return button;
+}
+
+LockedButton& Screen::addLockedButton(const std::string& label, const Rect& rect) {
+    return addWidget<LockedButton>(label, rect.x, rect.y, rect.width, rect.height);
+}
+
+LabelWidget& Screen::addLabel(const std::string& label, int x, int y, std::uint32_t rgb) {
+    return addWidget<LabelWidget>(label, x, y, font().width(label), Font::kLineHeight, rgb);
+}
+
+LabelWidget& Screen::addCenteredLabel(const std::string& label, int centerX, int y, std::uint32_t rgb) {
+    return addLabel(label, centerX - font().width(label) / 2, y, rgb);
+}
+
+CheckboxWidget& Screen::addCheckbox(const std::string& label, int x, int y, bool checked, std::function<void(bool)> onChange) {
+    auto& box = addWidget<CheckboxWidget>(label, x, y, font().width(label), checked);
+    box.onChange = std::move(onChange);
+    return box;
+}
+
+EditBox& Screen::addEditBox(const Rect& rect, const std::string& hint, std::size_t maxLength) {
+    return addWidget<EditBox>(font(), rect.x, rect.y, rect.width, rect.height, hint, maxLength);
+}
+
+SliderWidget& Screen::addSlider(const Rect& rect, double initial, std::function<std::string(double)> label,
+                                std::function<void(double)> onChange) {
+    SliderWidget& slider = addWidget<SliderWidget>(rect.x, rect.y, rect.width, rect.height, initial, std::move(label));
+    slider.onValueChanged = std::move(onChange);
+    return slider;
+}
+
+}  // namespace falcon

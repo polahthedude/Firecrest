@@ -1,0 +1,303 @@
+#pragma once
+
+// What the renderers of models have in common (internal to src/render): the shader, the vertex, the affine maps the model parts are posed with, and the walk down a model's parts
+// that turns their boxes into triangles in the game's lighting. The player's body and the mobs both draw with it.
+#include "falcon/assets/image.hpp"
+#include "falcon/assets/resource_manager.hpp"
+#include "falcon/gfx/gl.hpp"
+#include "falcon/gfx/texture.hpp"
+#include "falcon/render/entity_model.hpp"
+#include "falcon/world/enchantments.hpp"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace falcon::entity_draw {
+
+// The enchantment glint in the world: the Glint Speed and Strength options (setGlintOptions), the clock it scrolls by (Util.getMillis), and the glint
+// picture (textures/misc/<name>.png) with the game's GlintSampler (linear, repeating).
+struct GlintState {
+    float speed = 0.5f, strength = 0.75f;
+};
+inline GlintState glintState;
+inline double glintMillis() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+// VIEW_OFFSET_Z_LAYERING: the glint pass is drawn this much nearer the camera, so it passes the depth test over the surface it lies on.
+inline constexpr float kGlintZ = 0.99975977f;
+inline Texture2D loadGlint(const ResourceManager& resources, const char* name) {
+    Texture2D t;
+    if (const auto bytes = resources.readBytes(ResourceLocation("minecraft", std::string("textures/misc/") + name + ".png"))) {
+        if (auto image = decodePng(*bytes); image && !image->empty()) {
+            t = Texture2D(*image, FilterMode::Linear);
+            t.bind(0);
+            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, static_cast<gl::GLint>(gl::REPEAT));
+            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, static_cast<gl::GLint>(gl::REPEAT));
+        }
+    }
+    return t;
+}
+
+// A trim's greys (textures/<pattern>.png, recoloured from textures/palettes/trim_base.png) in a trim material's colours, darker ones on
+// armour of the same material. Null when a pack has none.
+inline std::optional<Image> trimRecolored(const ResourceManager& resources, const std::string& pattern, std::string material, const std::string& armour) {
+    if (material == armour && (armour == "iron" || armour == "gold" || armour == "diamond" || armour == "netherite" || armour == "copper")) material += "_darker";
+    const auto read = [&](const std::string& path) {
+        const auto bytes = resources.readBytes(ResourceLocation("minecraft", "textures/" + path + ".png"));
+        return bytes ? decodePng(*bytes) : std::nullopt;
+    };
+    auto image = read(pattern);
+    const auto from = read("palettes/trim_base"), to = read("palettes/trim/" + material);
+    if (!image || !from || !to || from->rgba.size() != to->rgba.size()) return std::nullopt;
+    for (std::size_t i = 0; i + 3 < image->rgba.size(); i += 4) {
+        for (std::size_t k = 0; k + 3 < from->rgba.size() && image->rgba[i + 3] != 0; k += 4) {
+            if (!std::equal(&from->rgba[k], &from->rgba[k] + 3, &image->rgba[i])) continue;
+            std::copy(&to->rgba[k], &to->rgba[k] + 3, &image->rgba[i]);
+            break;
+        }
+    }
+    return image;
+}
+
+// The picture of an armour trim ("coast/gold") for a layer ("humanoid", "humanoid_leggings") on armour of a material.
+inline std::optional<Image> trimImage(const ResourceManager& resources, const std::string& layer, const std::string& trim, const std::string& armour) {
+    const std::size_t cut = trim.find('/');
+    return trimRecolored(resources, "trims/entity/" + layer + "/" + trim.substr(0, cut), trim.substr(cut + 1), armour);
+}
+
+template <class Cache>
+const Texture2D* trimTexture(Cache& cache, const ResourceManager& resources, const std::string& layer, const std::string& trim, const std::string& armour) {
+    const std::string key = "trim/" + layer + "/" + trim + "/" + armour;
+    auto it = cache.find(key);
+    if (it == cache.end()) {
+        const auto image = trimImage(resources, layer, trim, armour);
+        it = cache.emplace(key, image ? std::make_unique<Texture2D>(*image, FilterMode::Nearest) : nullptr).first;
+    }
+    return it->second.get();
+}
+
+// The world's fog this frame (set by WorldRenderer::render): models drawn in the world fade into it as the blocks do, by the render
+// distance's haze and by the fog of what the eyes are in (water, lava, blindness, darkness). end 0: none.
+struct FogState {
+    std::array<float, 3> color{0.0f, 0.0f, 0.0f};
+    float start = 0.0f, end = 0.0f, envStart = 0.0f, envEnd = 0.0f;
+};
+inline FogState fogState;
+
+inline constexpr float kPi = 3.14159265358979f;
+inline constexpr float kDegrees = kPi / 180.0f;
+
+inline constexpr char kVertex[] = R"(// vk: entity.vert
+#version 330 core
+layout(location = 0) in vec3 aPos;   // relative to the camera
+layout(location = 1) in vec2 aUv;    // 0..1 on the 64x64 skin
+layout(location = 2) in float aShade;
+uniform mat4 uProj;
+uniform vec3 uOffset;  // added to every position (the clouds' buffer is kept and moved with this; 0 for everything else)
+out vec2 vUv;
+out float vShade;
+out float vDist;
+void main() {
+    vec3 p = aPos + uOffset;
+    gl_Position = uProj * vec4(p, 1.0);
+    vUv = aUv;
+    vShade = aShade;
+    vDist = length(p);
+}
+)";
+
+inline constexpr char kFragment[] = R"(// vk: entity.frag
+#version 330 core
+in vec2 vUv;
+in float vShade;
+in float vDist;
+uniform vec3 uFogColor;
+uniform vec4 uFog;    // the haze's start and end, the medium's start and end (an end not past its start: none)
+uniform sampler2D uSkin;
+uniform vec3 uLight;
+uniform vec3 uTint;
+uniform float uHurt;  // 1 while the red flash of a hit shows (the game mixes 30% red into what is lit, before the light map)
+uniform float uShadeIsAlpha;  // 1: the vertex shade is a see-through amount instead (the rain's fade with distance)
+out vec4 frag;
+void main() {
+    vec4 c = texture(uSkin, vUv);
+    if (c.a < 0.1) discard;
+    if (uShadeIsAlpha > 0.5) c.a *= vShade;
+    vec3 lit = c.rgb * uTint * (uShadeIsAlpha > 0.5 ? 1.0 : vShade);
+    lit = mix(vec3(1.0, 0.0, 0.0), lit, 1.0 - 0.3 * uHurt);
+    float fog = 0.0;
+    if (uFog.y > uFog.x) fog = clamp((vDist - uFog.x) / (uFog.y - uFog.x), 0.0, 1.0);
+    if (uFog.w > uFog.z) fog = max(fog, clamp((vDist - uFog.z) / (uFog.w - uFog.z), 0.0, 1.0));
+    frag = vec4(mix(lit * uLight, uFogColor, fog), c.a);  // (the picture's alpha: only a blended layer uses it, a slime's jelly)
+}
+)";
+
+struct Vertex {
+    float x, y, z, u, v, shade;
+};
+
+// The armour's glint (armorEntityGlint) over a worn layer's triangles: enchanted_glint_armor at the layer's own uvs (ARMOR_ENTITY_GLINT_TEXTURING,
+// scale 0.16), added as its colour squared at glintStrength (GLINT_TRANSPARENCY), unlit, a little nearer the camera (VIEW_OFFSET_Z_LAYERING).
+// `draw(list, texture, r, g, b)` is the caller's; its light and hurt uniforms are set back to `light` and `hurt` after.
+template <class Draw>
+inline void drawArmorGlint(std::vector<Vertex> list, const Texture2D& glint, gl::GLint uLight, gl::GLint uHurt, const std::array<float, 3>& light, float hurt, const Draw& draw) {
+    if (glint.id() == 0) return;
+    const double millis = glintMillis();
+    for (Vertex& v : list) {
+        const auto uv = glintUv(v.u, v.v, 0.16f, millis, glintState.speed);
+        v = {v.x * kGlintZ, v.y * kGlintZ, v.z * kGlintZ, uv[0], uv[1], 1.0f};
+    }
+    const float s = std::clamp(glintState.strength, 0.0f, 1.0f);
+    gl::Enable(gl::BLEND);
+    gl::BlendFuncSeparate(gl::SRC_COLOR, gl::ONE, gl::ZERO, gl::ONE);
+    gl::DepthMask(0);
+    gl::Uniform3f(uLight, 1.0f, 1.0f, 1.0f);
+    gl::Uniform1f(uHurt, 0.0f);
+    draw(list, glint, s, s, s);
+    gl::Uniform3f(uLight, light[0], light[1], light[2]);
+    gl::Uniform1f(uHurt, hurt);
+    gl::DepthMask(1);
+    gl::Disable(gl::BLEND);
+}
+
+// An affine map p -> M p + t in doubles (the same arithmetic as the inventory preview; mul(a, b) applies b first).
+struct V3 {
+    double x = 0, y = 0, z = 0;
+};
+struct Xf {
+    double m[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    V3 t;
+};
+inline Xf mul(const Xf& a, const Xf& b) {
+    Xf r;
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) r.m[i][j] = a.m[i][0] * b.m[0][j] + a.m[i][1] * b.m[1][j] + a.m[i][2] * b.m[2][j];
+    }
+    r.t = {a.m[0][0] * b.t.x + a.m[0][1] * b.t.y + a.m[0][2] * b.t.z + a.t.x, a.m[1][0] * b.t.x + a.m[1][1] * b.t.y + a.m[1][2] * b.t.z + a.t.y,
+           a.m[2][0] * b.t.x + a.m[2][1] * b.t.y + a.m[2][2] * b.t.z + a.t.z};
+    return r;
+}
+inline V3 apply(const Xf& f, V3 p) {
+    return {f.m[0][0] * p.x + f.m[0][1] * p.y + f.m[0][2] * p.z + f.t.x, f.m[1][0] * p.x + f.m[1][1] * p.y + f.m[1][2] * p.z + f.t.y,
+            f.m[2][0] * p.x + f.m[2][1] * p.y + f.m[2][2] * p.z + f.t.z};
+}
+inline V3 applyLinear(const Xf& f, V3 p) {
+    return {f.m[0][0] * p.x + f.m[0][1] * p.y + f.m[0][2] * p.z, f.m[1][0] * p.x + f.m[1][1] * p.y + f.m[1][2] * p.z, f.m[2][0] * p.x + f.m[2][1] * p.y + f.m[2][2] * p.z};
+}
+inline Xf translation(V3 t) {
+    Xf f;
+    f.t = t;
+    return f;
+}
+inline Xf scaling(V3 s) {
+    Xf f;
+    f.m[0][0] = s.x;
+    f.m[1][1] = s.y;
+    f.m[2][2] = s.z;
+    return f;
+}
+inline Xf rotX(double a) {
+    Xf f;
+    const double c = std::cos(a), s = std::sin(a);
+    f.m[1][1] = c;
+    f.m[1][2] = -s;
+    f.m[2][1] = s;
+    f.m[2][2] = c;
+    return f;
+}
+inline Xf rotY(double a) {
+    Xf f;
+    const double c = std::cos(a), s = std::sin(a);
+    f.m[0][0] = c;
+    f.m[0][2] = s;
+    f.m[2][0] = -s;
+    f.m[2][2] = c;
+    return f;
+}
+inline Xf rotZ(double a) {
+    Xf f;
+    const double c = std::cos(a), s = std::sin(a);
+    f.m[0][0] = c;
+    f.m[0][1] = -s;
+    f.m[1][0] = s;
+    f.m[1][1] = c;
+    return f;
+}
+// ModelPart.translateAndRotate: the part's offset, then Quaternionf.rotationZYX(z, y, x) (x first), then its scale.
+// (A turn of 0 or a scale of 1 is left out: the same numbers, without the sines and products most parts would pay for nothing.)
+inline Xf partTransform(const EntityPart& p) {
+    Xf f = translation({p.offset[0] / 16.0, p.offset[1] / 16.0, p.offset[2] / 16.0});
+    if (p.rotation[2] != 0.0f) f = mul(f, rotZ(p.rotation[2]));
+    if (p.rotation[1] != 0.0f) f = mul(f, rotY(p.rotation[1]));
+    if (p.rotation[0] != 0.0f) f = mul(f, rotX(p.rotation[0]));
+    if (p.scale[0] != 1.0f || p.scale[1] != 1.0f || p.scale[2] != 1.0f) f = mul(f, scaling({p.scale[0], p.scale[1], p.scale[2]}));
+    return f;
+}
+
+// A square root for shading. The Wii's CPU has no square root instruction and newlib's works bit by bit (slow enough to show in a
+// crowd of mobs): there, the CPU's reciprocal estimate refined three times (about 40 bits, plenty for a shade).
+inline double shadeSqrt(double x) {
+#if defined(__PPC__) || defined(__powerpc__)
+    if (!(x > 0.0)) return 0.0;
+    double r;
+    __asm__("frsqrte %0,%1" : "=f"(r) : "f"(x));
+    for (int i = 0; i < 3; ++i) r = r * (1.5 - 0.5 * x * r * r);
+    return x * r;
+#else
+    return std::sqrt(x);
+#endif
+}
+
+// Mth.rotLerp for radians (ModelPart: HumanoidModel.rotlerpRad): the short way round.
+inline float rotlerp(float a, float from, float to) {
+    float f = std::fmod(to - from, 2.0f * kPi);
+    if (f < -kPi) f += 2.0f * kPi;
+    if (f >= kPi) f -= 2.0f * kPi;
+    return from + a * f;
+}
+inline void collect(const EntityPart& part, const Xf& parent, const Xf& toWorld, const std::array<bool, 7>& parts, std::vector<Vertex>& out) {
+    using namespace std::string_view_literals;  // (compared by length first: a crowd's parts come here thousands of times a frame)
+    const std::string_view name = part.name;
+    if (!parts[1] && name == "jacket"sv) return;
+    if (!parts[2] && name == "left_sleeve"sv) return;
+    if (!parts[3] && name == "right_sleeve"sv) return;
+    if (!parts[4] && name == "left_pants"sv) return;
+    if (!parts[5] && name == "right_pants"sv) return;
+    if (!parts[6] && name == "hat"sv) return;
+    const Xf here = mul(parent, partTransform(part));
+    const Xf full = mul(toWorld, here);
+    float m[3][3], t[3] = {static_cast<float>(full.t.x), static_cast<float>(full.t.y), static_cast<float>(full.t.z)};  // (from sixteenths of a block)
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) m[i][j] = static_cast<float>(full.m[i][j] / 16.0);
+    std::size_t at = out.size();
+    out.resize(at + part.polygons.size() * 6);
+    for (const EntityPolygon& poly : part.polygons) {
+        // The game's entity lighting (two lights from above, 0.4 of ambient), with the normal turned like the face, in the world's orientation.
+        float shade = 1.0f;
+        V3 n = applyLinear(full, {poly.normal[0], poly.normal[1], poly.normal[2]});
+        const double len = shadeSqrt(n.x * n.x + n.y * n.y + n.z * n.z);
+        if (len > 1e-6) {
+            const double inv = 1.0 / len;
+            n = {n.x * inv, n.y * inv, n.z * inv};
+            constexpr double k0 = 1.0 / 1.42828568, k1 = 1.0 / 1.01980390;
+            const double d0 = std::max(0.0, (0.2 * n.x + 1.0 * n.y - 0.7 * n.z) * k0);
+            const double d1 = std::max(0.0, (-0.2 * n.x + 1.0 * n.y + 0.7 * n.z) * k1);
+            shade = static_cast<float>(std::min(1.0, (d0 + d1) * 0.6 + 0.4));
+        }
+        Vertex v[4];
+        for (std::size_t i = 0; i < 4; ++i) {
+            const std::array<float, 5>& c = poly.vertex[i];
+            v[i] = {m[0][0] * c[0] + m[0][1] * c[1] + m[0][2] * c[2] + t[0], m[1][0] * c[0] + m[1][1] * c[1] + m[1][2] * c[2] + t[1],
+                    m[2][0] * c[0] + m[2][1] * c[1] + m[2][2] * c[2] + t[2], c[3], c[4], shade};
+        }
+        Vertex* to = &out[at];
+        to[0] = v[0], to[1] = v[1], to[2] = v[2], to[3] = v[0], to[4] = v[2], to[5] = v[3];
+        at += 6;
+    }
+    for (const EntityPart& child : part.children) collect(child, here, toWorld, parts, out);
+}
+
+}  // namespace falcon::entity_draw

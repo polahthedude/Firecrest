@@ -1,0 +1,847 @@
+// Client tests: audio, zip, save.
+#include "test_support.hpp"
+
+void test_audio_mixer() {
+    using falcon::AudioEngine;
+    AudioEngine engine(AudioEngine::Mode::Offline, 48000);
+    CHECK(engine.available() && engine.sampleRate() == 48000);
+    std::vector<float> out(2 * 480);
+
+    // A mono sound plays on both channels at its volume.
+    engine.playSound(makeSound(48000, 1, 1000, 0.8f), 0.5f);
+    engine.render(out.data(), 480);
+    CHECK(near(out[0], 0.4f) && near(out[1], 0.4f) && near(out[2 * 479], 0.4f));
+    CHECK(near(engine.takePeak(), 0.4f));
+    CHECK(near(engine.takePeak(), 0.0f));  // the peak resets when read
+
+    // One still being decoded is silent but there; it starts from its beginning when the sound comes, and ends if none does.
+    {
+        AudioEngine later(AudioEngine::Mode::Offline, 48000);
+        const std::uint64_t id = later.playLater(0.5f), missing = later.playLater(0.5f);
+        later.render(out.data(), 480);
+        CHECK(near(out[0], 0.0f) && later.isSoundActive(id) && later.isSoundActive(missing));
+        later.giveSound(id, makeSound(48000, 1, 480, 0.8f));
+        later.giveSound(missing, nullptr);
+        CHECK(!later.isSoundActive(missing));
+        later.render(out.data(), 480);
+        CHECK(near(out[0], 0.4f) && near(out[2 * 479], 0.4f));
+        const std::uint64_t stopped = later.playLater(0.5f);
+        later.stopSound(stopped);
+        later.giveSound(stopped, makeSound(48000, 1, 480, 0.8f));
+        CHECK(!later.isSoundActive(stopped));
+    }
+
+    // 1000 frames at 48 kHz: still playing after 480, finished after 1000.
+    engine.render(out.data(), 480);
+    CHECK(near(out[2 * 479], 0.4f));
+    engine.render(out.data(), 480);  // frames 960..1000 play, then silence
+    CHECK(near(out[2 * 39], 0.4f) && near(out[2 * 41], 0.0f));
+    engine.render(out.data(), 480);
+    CHECK(near(out[0], 0.0f));
+
+    // A sound from the right is louder there, and one played faster ends sooner.
+    {
+        const std::uint64_t voice = engine.playSound(makeSound(48000, 1, 1000, 0.4f), 0.5f);
+        engine.setSoundPan(voice, 1.0f);
+        engine.setSoundPitch(voice, 4.0f);
+        engine.render(out.data(), 480);
+        CHECK(out[1] > 0.25f && out[0] < 0.1f && out[0] > 0.0f && near(out[2 * 300], 0.0f));
+        engine.takePeak();
+    }
+
+    // A looping voice starts over and keeps playing; its volume can change while it plays; stopped, it is gone.
+    {
+        const std::uint64_t loop = engine.playSound(makeSound(48000, 1, 300, 0.8f), 0.5f, 1.0f, true);
+        for (int i = 0; i < 3; ++i) engine.render(out.data(), 480);
+        CHECK(engine.isSoundActive(loop) && near(out[2 * 479], 0.4f));
+        engine.setSoundVolume(loop, 0.25f);
+        engine.render(out.data(), 480);
+        CHECK(near(out[0], 0.2f));
+        engine.stopSound(loop);
+        engine.render(out.data(), 480);
+        CHECK(!engine.isSoundActive(loop) && near(out[0], 0.0f));
+    }
+
+    // Two voices add up and the output is clipped to [-1, 1].
+    engine.playSound(makeSound(48000, 1, 500, 0.9f), 1.0f);
+    engine.playSound(makeSound(48000, 1, 500, 0.9f), 1.0f);
+    engine.render(out.data(), 480);
+    CHECK(near(out[0], 1.0f));
+    engine.render(out.data(), 480);  // let the last 20 frames of both voices finish
+
+    // Stereo sounds keep their channels; pitch 2 plays twice as fast.
+    auto stereo = std::make_shared<falcon::PcmSound>();
+    stereo->sampleRate = 48000;
+    stereo->channels = 2;
+    for (int i = 0; i < 400; ++i) {
+        stereo->samples.push_back(0.2f);
+        stereo->samples.push_back(-0.6f);
+    }
+    engine.playSound(stereo, 1.0f, 2.0f);
+    engine.render(out.data(), 480);
+    CHECK(near(out[0], 0.2f) && near(out[1], -0.6f));
+    CHECK(near(out[2 * 150], 0.2f));  // 150 output frames = 300 source frames: still playing
+    CHECK(near(out[2 * 250], 0.0f));  // 250 output frames > 200: finished
+    CHECK(engine.stats().soundsStarted == 6);
+
+    // A sample rate mismatch resamples: 300 frames at 24 kHz last 600 frames at 48 kHz.
+    engine.playSound(makeSound(24000, 1, 300, 0.5f), 1.0f);
+    engine.render(out.data(), 480);
+    CHECK(near(out[2 * 479], 0.5f));  // output frame 479 is still inside the sound
+    engine.render(out.data(), 480);
+    CHECK(near(out[2 * 119], 0.5f) && near(out[2 * 121], 0.0f));  // ends at output frame 600
+}
+
+void test_sound_registry() {
+    const auto registry = falcon::SoundRegistry::parse(R"({
+      "ui.button.click": {"sounds": ["random/click_stereo"]},
+      "music.menu": {"sounds": [
+        {"name": "music/game/ebb", "stream": true, "volume": 0.4, "weight": 2},
+        {"name": "music/menu/mutation", "stream": true}]},
+      "redirect": {"sounds": [{"name": "ui.button.click", "type": "event", "volume": 0.5, "pitch": 2.0}]},
+      "loop_a": {"sounds": [{"name": "loop_b", "type": "event"}]},
+      "loop_b": {"sounds": [{"name": "loop_a", "type": "event"}]},
+      "empty": {"sounds": []},
+      "broken": 7
+    })");
+    CHECK(registry.size() == 6);  // "broken" is not an event
+    std::mt19937 rng(1);
+
+    const auto click = registry.pick("ui.button.click", rng);
+    CHECK(click && click->name == "random/click_stereo" && click->volume == 1.0f && !click->stream);
+
+    // Redirects follow the other event and multiply volume and pitch.
+    const auto redirected = registry.pick("redirect", rng);
+    CHECK(redirected && redirected->name == "random/click_stereo");
+    CHECK(redirected && near(redirected->volume, 0.5f) && near(redirected->pitch, 2.0f));
+
+    CHECK(!registry.pick("empty", rng).has_value());
+    CHECK(!registry.pick("nope", rng).has_value());
+    CHECK(!registry.pick("loop_a", rng).has_value());  // redirect cycles terminate
+
+    // Weights: "ebb" (weight 2, volume 0.4) is picked about twice as often as "mutation".
+    int ebb = 0;
+    const int rolls = 3000;
+    for (int i = 0; i < rolls; ++i) {
+        const auto m = registry.pick("music.menu", rng);
+        CHECK(m && m->stream);
+        if (m && m->name == "music/game/ebb") {
+            ++ebb;
+            CHECK(near(m->volume, 0.4f));
+        }
+    }
+    CHECK(ebb > rolls * 60 / 100 && ebb < rolls * 73 / 100);  // expected 66.7%
+}
+
+void test_sound_system_and_music() {
+    namespace fs = std::filesystem;
+    const fs::path empty = fs::temp_directory_path() / "falcon_empty_assets";
+    fs::create_directories(empty);
+    const falcon::ResourceManager resources(empty);
+    falcon::AudioEngine engine(falcon::AudioEngine::Mode::Offline, 48000);
+    falcon::GameOptions options;
+    falcon::SoundSystem sounds(resources, engine, options, 1);
+
+    // Volume math: clamp(instance) * clamp(category slider * master slider).
+    options.setVolume(falcon::SoundSource::Master, 0.5);
+    options.setVolume(falcon::SoundSource::Ui, 0.5);
+    CHECK(near(sounds.calculateVolume(0.25f, falcon::SoundSource::Ui), 0.25f * 0.25f));
+    CHECK(near(sounds.calculateVolume(1.0f, falcon::SoundSource::Master), 0.5f));  // master alone
+    CHECK(near(sounds.calculateVolume(4.0f, falcon::SoundSource::Music), 0.5f));   // instance clamps to 1
+    options.setVolume(falcon::SoundSource::Master, 0.0);
+    CHECK(sounds.calculateVolume(1.0f, falcon::SoundSource::Music) == 0.0f);
+    options.setVolume(falcon::SoundSource::Master, 1.0);
+    options.setVolume(falcon::SoundSource::Ui, 1.0);
+
+    // Preview sounds by category (master, music and voice have none).
+    CHECK(std::string(falcon::SoundSystem::previewEvent(falcon::SoundSource::Weather)) ==
+          "entity.lightning_bolt.thunder");
+    CHECK(std::string(falcon::SoundSystem::previewEvent(falcon::SoundSource::Ui)) == "ui.button.click");
+    CHECK(std::string(falcon::SoundSystem::previewEvent(falcon::SoundSource::Master)).empty());
+    CHECK(std::string(falcon::SoundSystem::previewEvent(falcon::SoundSource::Voice)).empty());
+    CHECK(std::string(falcon::soundSourceLangKey(falcon::SoundSource::Records)) == "soundCategory.record");
+
+    // Music scheduling (with CONSTANT frequency so the gaps are deterministic). There are no
+    // sounds in the empty asset folder, so every attempt fails - the schedule is what is tested.
+    options.musicFrequency = falcon::MusicFrequency::Constant;
+    falcon::MusicManager music(sounds, options, 7);
+    for (int i = 0; i < 99; ++i) music.tick();
+    CHECK(!music.hasCurrentTrack());      // still counting down from 100 ticks (5 s)
+    music.tick();                         // tick 100: the first track is started
+    CHECK(music.hasCurrentTrack());
+    music.tick();                         // it never started, so the game schedules the next try
+    CHECK(!music.hasCurrentTrack() && music.nextSongDelay() == 99);
+    for (int i = 0; i < 98; ++i) music.tick();
+    CHECK(!music.hasCurrentTrack());
+    music.tick();                         // 100 ticks after the failure: tries again
+    CHECK(music.hasCurrentTrack());
+
+    // update() converts real time into 50 ms ticks and never catches up by more than a second.
+    falcon::MusicManager music2(sounds, options, 9);
+    music2.update(0.4f);
+    music2.update(0.4f);
+    CHECK(music2.nextSongDelay() == falcon::MusicManager::kStartingDelay);  // 0.8 ticks: none yet
+    music2.update(0.4f);                                                   // 1.2 ticks: one tick
+    CHECK(music2.nextSongDelay() == falcon::MusicManager::kStartingDelay - 1);
+    music2.update(1000.0f);                                                // capped at 20 ticks
+    CHECK(music2.nextSongDelay() == falcon::MusicManager::kStartingDelay - 21);
+
+    // Default frequency: the gap after a track is a uniform 20..600 ticks.
+    options.musicFrequency = falcon::MusicFrequency::Default;
+    falcon::MusicManager music3(sounds, options, 11);
+    int lo = 1 << 30;
+    int hi = 0;
+    for (int i = 0; i < 500; ++i) {
+        const int d = music3.nextMenuDelay();
+        lo = std::min(lo, d);
+        hi = std::max(hi, d);
+    }
+    CHECK(lo >= 20 && hi <= 600 && lo < 100 && hi > 500);
+    fs::remove_all(empty);
+}
+
+void test_now_playing_toast() {
+    using falcon::NowPlayingToast;
+    NowPlayingToast toast;
+    CHECK(toast.visiblePortion(0.0) == 0.0 && !toast.active());
+    toast.show("fingerspit - Ebb", 1000.0);
+    CHECK(toast.active());
+    CHECK(near(static_cast<float>(toast.visiblePortion(1000.0)), 0.0f));    // just started
+    CHECK(near(static_cast<float>(toast.visiblePortion(1300.0)), 0.25f));   // halfway: eased (0.5^2)
+    CHECK(near(static_cast<float>(toast.visiblePortion(1600.0)), 1.0f));    // slide-in done
+    CHECK(near(static_cast<float>(toast.visiblePortion(6500.0)), 1.0f));    // 5 s hold
+    CHECK(near(static_cast<float>(toast.visiblePortion(6900.0)), 0.75f));   // sliding out: 1 - 0.5^2
+    CHECK(near(static_cast<float>(toast.visiblePortion(7300.0)), 0.0f));    // gone
+    toast.hide();
+    CHECK(toast.visiblePortion(3000.0) == 0.0);
+
+    // The notes cycle white -> light grey -> ... : at tick 0 it is the (fixed) white.
+    CHECK(NowPlayingToast::noteColor(0.0) == 0xFFE6E6E6u);
+    CHECK(NowPlayingToast::noteColor(0.0) != NowPlayingToast::noteColor(15 * 25.0));
+    CHECK(NowPlayingToast::noteColor(12 * 30 * 25.0) == NowPlayingToast::noteColor(0.0));  // 9 s cycle
+}
+
+// ---- helpers to build zips in memory ----------------------------------------------------------
+void put16(std::vector<unsigned char>& b, unsigned v) {
+    b.push_back(static_cast<unsigned char>(v & 0xFF));
+    b.push_back(static_cast<unsigned char>((v >> 8) & 0xFF));
+}
+void put32(std::vector<unsigned char>& b, unsigned v) {
+    put16(b, v & 0xFFFF);
+    put16(b, v >> 16);
+}
+
+
+std::vector<unsigned char> makeZip(const std::vector<ZipFile>& files) {
+    std::vector<unsigned char> out;
+    std::vector<unsigned> offsets;
+    std::vector<std::vector<unsigned char>> payloads;
+    for (const ZipFile& f : files) {
+        std::vector<unsigned char> payload;
+        if (f.deflateStored) {
+            payload.push_back(0x01);  // BFINAL=1, BTYPE=00 (stored)
+            put16(payload, static_cast<unsigned>(f.data.size()));
+            put16(payload, static_cast<unsigned>(~f.data.size()) & 0xFFFF);
+        }
+        payload.insert(payload.end(), f.data.begin(), f.data.end());
+        payloads.push_back(payload);
+
+        offsets.push_back(static_cast<unsigned>(out.size()));
+        put32(out, 0x04034b50);
+        put16(out, 20); put16(out, 0); put16(out, f.deflateStored ? 8 : 0);
+        put16(out, 0); put16(out, 0); put32(out, 0);
+        put32(out, static_cast<unsigned>(payload.size())); put32(out, static_cast<unsigned>(f.data.size()));
+        put16(out, static_cast<unsigned>(f.name.size())); put16(out, 0);
+        out.insert(out.end(), f.name.begin(), f.name.end());
+        out.insert(out.end(), payload.begin(), payload.end());
+    }
+    const auto centralStart = static_cast<unsigned>(out.size());
+    for (std::size_t i = 0; i < files.size(); ++i) {
+        put32(out, 0x02014b50);
+        put16(out, 20); put16(out, 20); put16(out, 0); put16(out, files[i].deflateStored ? 8 : 0);
+        put16(out, 0); put16(out, 0); put32(out, 0);
+        put32(out, static_cast<unsigned>(payloads[i].size())); put32(out, static_cast<unsigned>(files[i].data.size()));
+        put16(out, static_cast<unsigned>(files[i].name.size())); put16(out, 0); put16(out, 0);
+        put16(out, 0); put16(out, 0); put32(out, 0); put32(out, offsets[i]);
+        out.insert(out.end(), files[i].name.begin(), files[i].name.end());
+    }
+    const auto centralSize = static_cast<unsigned>(out.size()) - centralStart;
+    put32(out, 0x06054b50);
+    put16(out, 0); put16(out, 0); put16(out, static_cast<unsigned>(files.size()));
+    put16(out, static_cast<unsigned>(files.size())); put32(out, centralSize); put32(out, centralStart);
+    put16(out, 0);
+    return out;
+}
+
+void writeBytes(const std::filesystem::path& file, const std::vector<unsigned char>& bytes) {
+    std::filesystem::create_directories(file.parent_path());
+    std::ofstream out(file, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+}
+
+void test_recipe_toast() {
+    using falcon::Item;
+    using falcon::RecipeToast;
+    RecipeToast toast;
+    CHECK(!toast.active() && toast.portion() == 0.0 && toast.shown() == Item::Air);
+    const Item a = falcon::itemRegistry().find("stone").value();
+    const Item b = falcon::itemRegistry().find("dirt").value();
+    const Item c = falcon::itemRegistry().find("cobblestone").value();
+    toast.add({a, b});
+    CHECK(toast.update(1000.0, 1.0) == 1 && toast.active());  // slides in: 600 ms, eased by the square
+    CHECK(toast.update(1300.0, 1.0) == 0 && near(static_cast<float>(toast.portion()), 0.25f));
+    CHECK(toast.update(1600.0, 1.0) == 0 && near(static_cast<float>(toast.portion()), 1.0f) && toast.shown() == a);
+    toast.update(4100.0, 1.0);  // 5 s split between the two: the second one from 4100
+    CHECK(toast.shown() == b);
+    // An unlock while it is up is added to it and pushes the hiding back: 4200 + 5000 = 9200, not 6600.
+    toast.add({c});
+    CHECK(toast.update(4200.0, 1.0) == 0);
+    CHECK(toast.update(8900.0, 1.0) == 0 && near(static_cast<float>(toast.portion()), 1.0f));
+    CHECK(toast.update(9200.0, 1.0) == -1);  // the slide-out starts
+    CHECK(toast.update(9900.0, 1.0) == 0 && !toast.active());  // gone after the 600 ms slide
+}
+
+void test_zip_archive() {
+    const auto zip = falcon::ZipArchive::fromBytes(makeZip({
+        {"pack.mcmeta", R"({"pack":{"description":"hi"}})", false},
+        {"assets/x.txt", "deflated payload", true},
+    }));
+    CHECK(zip.has_value());
+    if (!zip) return;
+    CHECK(zip->entryCount() == 2 && zip->contains("pack.mcmeta") && !zip->contains("nope"));
+    CHECK(zip->readText("pack.mcmeta") == R"({"pack":{"description":"hi"}})");
+    CHECK(zip->readText("assets/x.txt") == "deflated payload");  // method 8 goes through the inflater
+    CHECK(!zip->read("missing").has_value());
+    CHECK(!falcon::ZipArchive::fromBytes({1, 2, 3}).has_value());   // not a zip
+    {  // with FALCON_LOW_MEM the file is read piece by piece instead of mapped
+        const auto file = std::filesystem::temp_directory_path() / "falcon_zip_test.zip";
+        const auto bytes = makeZip({{"a/b.txt", "stored", false}, {"c.txt", "deflated deflated deflated", true}});
+        std::ofstream(file, std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+#ifdef _WIN32
+        _putenv_s("FALCON_LOW_MEM", "1");
+#else
+        setenv("FALCON_LOW_MEM", "1", 1);
+#endif
+        {
+            const auto onDisk = falcon::ZipArchive::open(file);
+            CHECK(onDisk && onDisk->entryCount() == 2 && onDisk->readText("a/b.txt") == "stored" && onDisk->readText("c.txt") == "deflated deflated deflated");
+        }
+#ifdef _WIN32
+        _putenv_s("FALCON_LOW_MEM", "");
+#else
+        unsetenv("FALCON_LOW_MEM");
+#endif
+        std::filesystem::remove(file);
+    }
+}
+
+void writeText(const std::filesystem::path& file, const std::string& text) {
+    writeBytes(file, std::vector<unsigned char>(text.begin(), text.end()));
+}
+
+// --- tiny NBT writer for the tests (big-endian, like the real format) ---
+void nbtBE(std::vector<unsigned char>& out, unsigned long long v, int bytes) {
+    for (int i = bytes - 1; i >= 0; --i) out.push_back(static_cast<unsigned char>(v >> (8 * i)));
+}
+void nbtName(std::vector<unsigned char>& out, const std::string& s) {
+    nbtBE(out, s.size(), 2);
+    out.insert(out.end(), s.begin(), s.end());
+}
+void nbtHead(std::vector<unsigned char>& out, int type, const std::string& name) {
+    out.push_back(static_cast<unsigned char>(type));
+    nbtName(out, name);
+}
+
+// A gzip stream around `data` using one stored deflate block (the CRC is not checked by the reader).
+std::vector<unsigned char> gzipStored(const std::vector<unsigned char>& data) {
+    std::vector<unsigned char> out = {0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff, 0x01};
+    out.push_back(static_cast<unsigned char>(data.size() & 0xFF));
+    out.push_back(static_cast<unsigned char>(data.size() >> 8));
+    out.push_back(static_cast<unsigned char>(~data.size() & 0xFF));
+    out.push_back(static_cast<unsigned char>((~data.size() >> 8) & 0xFF));
+    out.insert(out.end(), data.begin(), data.end());
+    for (int i = 0; i < 4; ++i) out.push_back(0);  // CRC32 (unchecked)
+    for (int i = 0; i < 4; ++i) out.push_back(static_cast<unsigned char>(data.size() >> (8 * i)));
+    return out;
+}
+
+void test_nbt() {
+    std::vector<unsigned char> nbt;
+    nbtHead(nbt, 10, "");                                          // root compound
+    nbtHead(nbt, 10, "Data");
+    nbtHead(nbt, 8, "LevelName"); nbtName(nbt, "My World");
+    nbtHead(nbt, 3, "GameType"); nbtBE(nbt, 1, 4);
+    nbtHead(nbt, 1, "hardcore"); nbtBE(nbt, 1, 1);
+    nbtHead(nbt, 4, "LastPlayed"); nbtBE(nbt, 1700000000123ULL, 8);
+    nbtHead(nbt, 5, "SpawnAngle"); nbtBE(nbt, 0x3FC00000u, 4);       // float 1.5
+    nbtHead(nbt, 7, "Bytes"); nbtBE(nbt, 2, 4); nbt.push_back(0xFF); nbt.push_back(0x05);
+    nbtHead(nbt, 9, "List"); nbt.push_back(3); nbtBE(nbt, 2, 4); nbtBE(nbt, 7, 4); nbtBE(nbt, 8, 4);
+    nbtHead(nbt, 10, "Version");
+    nbtHead(nbt, 8, "Name"); nbtName(nbt, "26.3");
+    nbt.push_back(0);                                              // end Version
+    nbt.push_back(0);                                              // end Data
+    nbt.push_back(0);                                              // end root
+
+    for (const auto& bytes : {nbt, gzipStored(nbt)}) {            // raw and gzip-compressed
+        const auto root = falcon::parseNbt(bytes);
+        CHECK(root.has_value());
+        if (!root) continue;
+        const falcon::NbtTag* data = root->get("Data");
+        CHECK(data != nullptr);
+        if (data == nullptr) continue;
+        CHECK(data->getString("LevelName") == "My World" && data->getString("nope", "dflt") == "dflt");
+        CHECK(data->getInt("GameType") == 1 && data->getBool("hardcore") && !data->getBool("missing"));
+        CHECK(data->getInt("LastPlayed") == 1700000000123LL && data->getInt("absent", 42) == 42);
+        CHECK(near(static_cast<float>(data->getDouble("SpawnAngle")), 1.5f));
+        const falcon::NbtTag* bytesTag = data->get("Bytes");
+        CHECK(bytesTag != nullptr && bytesTag->numbers.size() == 2 && bytesTag->numbers[0] == -1 && bytesTag->numbers[1] == 5);
+        const falcon::NbtTag* list = data->get("List");
+        CHECK(list != nullptr && list->items.size() == 2 && list->items[1].integer == 8);
+        CHECK(data->get("Version") != nullptr && data->get("Version")->getString("Name") == "26.3");
+        CHECK(data->getString("GameType", "x") == "x");           // wrong type falls back
+    }
+
+    // Corrupt input must fail cleanly: truncation, a huge list count, a bad gzip body.
+    auto truncated = nbt;
+    truncated.resize(truncated.size() - 6);
+    CHECK(!falcon::parseNbt(truncated).has_value());
+    std::vector<unsigned char> hugeList;
+    nbtHead(hugeList, 10, ""); nbtHead(hugeList, 9, "L"); hugeList.push_back(3); nbtBE(hugeList, 0x7FFFFFFFu, 4);
+    CHECK(!falcon::parseNbt(hugeList).has_value());
+    auto badGzip = gzipStored(nbt);
+    badGzip[badGzip.size() - 1] ^= 0x55;  // wrong ISIZE
+    CHECK(!falcon::parseNbt(badGzip).has_value());
+    CHECK(!falcon::parseNbt({}).has_value());
+}
+
+void test_options_file() {
+    namespace fs = std::filesystem;
+    falcon::OptionsFile f = falcon::OptionsFile::parse("fov:90\nname:a:b\r\nflag:true\nratio:0.25\nbroken line\n:nokey\nbad:12x\n");
+    CHECK(f.getInt("fov", 70) == 90 && f.getInt("missing", 7) == 7 && f.getInt("bad", 5) == 5);
+    CHECK(f.getString("name") == "a:b");                      // only the first ':' splits
+    CHECK(f.getBool("flag", false) && !f.getBool("absent", false) && f.getBool("bad", true));
+    CHECK(near(static_cast<float>(f.getDouble("ratio", 0.0)), 0.25f) && f.getDouble("bad", 1.5) == 1.5);
+
+    f.set("fov", 100);
+    f.set("music", 0.5);
+    f.set("hc", true);
+    const fs::path file = fs::temp_directory_path() / "falcon_options_test" / "o.txt";
+    std::error_code ignored;
+    fs::remove_all(file.parent_path(), ignored);
+    CHECK(f.save(file));                                        // creates the folder, replaces atomically
+    CHECK(f.save(file));                                        // saving again over an existing file works
+    const falcon::OptionsFile back = falcon::OptionsFile::load(file);
+    CHECK(back.getInt("fov", 0) == 100 && back.getBool("hc", false) && near(static_cast<float>(back.getDouble("music", 0)), 0.5f));
+    CHECK(back.getString("name") == "a:b");                     // unknown/unused keys survive a round trip
+    CHECK(!fs::exists(file.string() + ".tmp"));
+    CHECK(!falcon::OptionsFile::load(file.parent_path() / "nope.txt").contains("fov"));
+    fs::remove_all(file.parent_path(), ignored);
+}
+
+// Writes a world folder whose level.dat holds the given `Data` fields (gzip NBT) plus a session.lock.
+void makeWorld(const std::filesystem::path& saves, const std::string& id, const std::vector<unsigned char>& dataFields,
+               bool lock) {
+    std::vector<unsigned char> nbt;
+    nbtHead(nbt, 10, "");
+    nbtHead(nbt, 10, "Data");
+    nbt.insert(nbt.end(), dataFields.begin(), dataFields.end());
+    nbt.push_back(0);  // end Data
+    nbt.push_back(0);  // end root
+    writeBytes(saves / id / "level.dat", gzipStored(nbt));
+    if (lock) writeBytes(saves / id / "session.lock", {1, 2});
+}
+
+// The two examples from docs/UI.md, kept here so the documentation cannot go stale: if the library's
+// API changes they stop compiling.
+class GreetingScreen : public falcon::Screen {
+public:
+    using Screen::Screen;
+
+protected:
+    void init() override {
+        addCenteredLabel(text("greeting.title"), width_ / 2, 40);
+        auto row = falcon::layout::centeredRow(width_, 100, {falcon::metrics::kButtonWidth, falcon::metrics::kButtonWidth}, 8);
+        addButton(text("gui.yes"), row[0], [this] { onClose(); });
+        addButton(text("gui.no"), row[1], [this] { onClose(); });
+        addLockedButton(text("greeting.locked"), falcon::layout::Column::centered(width_, 140, 200).next());
+        addEditBox({falcon::layout::centeredX(width_, 200), 170, 200, 20}, text("greeting.hint"));
+        addSlider({falcon::layout::centeredX(width_, 200), 200, 200, 20}, 0.5, [](double v) { return std::to_string(v); }, nullptr);
+    }
+};
+
+class ExampleListScreen : public falcon::ListScreen {
+public:
+    explicit ExampleListScreen(falcon::ScreenNavigator& n) : ListScreen(n, "my.title") {}
+
+protected:
+    void addOptions() override {
+        addHeader(text("my.section"));
+        addPair(makeToggle("my.fast", fast_, kSmallWidth, [this](bool on) { fast_ = on; }),
+                makeChoice("my.mode", {"my.mode.a", "my.mode.b"}, mode_, kSmallWidth, [this](int i) { mode_ = i; }));
+        addBig(makeIntSlider(1, 10, level_, kBigWidth, [this](int v) { return optionLabel("my.level", std::to_string(v)); },
+                             [this](int v) { level_ = v; }));
+        addPair(withTooltip(makeSlider(0.5, kSmallWidth, [this](double v) { return percentLabel("my.opacity", v); }, nullptr),
+                            "my.opacity.tooltip"),
+                makeLink("my.more", kSmallWidth, [] { return std::unique_ptr<falcon::Screen>(); }));
+    }
+    bool fast_ = false;
+    int mode_ = 0;
+    int level_ = 5;
+};
+static_assert(!std::is_abstract_v<GreetingScreen> && !std::is_abstract_v<ExampleListScreen>,
+              "the documented example screens must be complete");
+
+// Two tabs over a list's wide row, as Play Game has them.
+class TabsOverRowScreen : public falcon::Screen {
+public:
+    using Screen::Screen;
+    using Screen::moveFocus;
+    void init() override {}
+    void render(falcon::GuiGraphics&, int, int, const falcon::FrameTime&) override {}
+    void addNavTargets(std::vector<falcon::NavTarget>& out) override {
+        for (int i = 0; i < 3; ++i) out.push_back({falcon::consoleTabRect({10, 30, 200, 100}, 3, i, 18)});
+        out.push_back({{20, 36, 180, 30}});
+    }
+};
+class PointerNavigator : public falcon::ScreenNavigator {
+public:
+    void push(std::unique_ptr<falcon::Screen>) override {}
+    void pop() override {}
+    void quit() override {}
+    void playButtonClick() override {}
+    bool isShiftDown() const override { return false; }
+    falcon::UiContext& ui() override { std::abort(); }
+    void pointerPosition(double& x, double& y) const override { x = px, y = py; }
+    void pointAt(double x, double y) override { px = x, py = y; }
+    double px = 80.0, py = 20.0;
+};
+
+void test_console_tabs() {
+    const falcon::Rect panel{10, 30, 200, 100}, first = falcon::consoleTabRect(panel, 3, 0, 18), last = falcon::consoleTabRect(panel, 3, 2, 18);
+    CHECK(first.x == 10 && first.y == 12 && last.x + last.width == 210);  // flush with the panel at both ends
+    PointerNavigator nav;
+    TabsOverRowScreen screen(nav);
+    nav.px = 110.0;  // on the middle tab: right goes to the last one, not to the row under it; down goes to the row
+    CHECK(screen.moveFocus(262, 0) && nav.py < 30.0 && nav.px > last.x);
+    CHECK(screen.moveFocus(264, 0) && nav.py > 36.0);
+}
+
+// The HOME Menu: "Wii Menu" asks first (starting on No), saves before it leaves, and stays when the world could not be saved.
+void test_home_menu() {
+    PointerNavigator nav;
+    TabsOverRowScreen below(nav);
+    falcon::ControlSettings controls;
+    bool saves = false;
+    int tried = 0, left = 0;
+    falcon::HomeMenuScreen::Actions actions;
+    actions.inWorld = true;
+    actions.save = [&] { return ++tried, saves; };
+    actions.toSystemMenu = [&] { ++left; };
+    falcon::HomeMenuScreen menu(nav, below, controls, actions);
+    menu.resize(427, 240);
+    menu.focusFirst();
+    const auto press = [&] { menu.mouseClicked(nav.px, nav.py, 0); };
+    press();  // Wii Menu
+    press();  // No
+    CHECK(tried == 0 && left == 0);
+    press(), menu.keyPressed(263, 0), press();  // Wii Menu, Yes: the save fails
+    CHECK(tried == 1 && left == 0);
+    press();  // Go Back
+    saves = true;
+    press(), menu.keyPressed(263, 0), press();
+    CHECK(tried == 2 && left == 1);
+}
+
+void test_ui_library_layout() {
+    using falcon::Rect;
+    namespace layout = falcon::layout;
+    test_console_tabs();
+    falcon::consoleStyle = true;  // (the d-pad moves the pointer)
+    test_home_menu();
+    falcon::consoleStyle = false;
+    // Everything is positioned with truncating integer math, like the game's layout code.
+    CHECK(layout::centeredX(427, 200) == 113 && layout::centeredY(240, 21) == 109);
+    const auto row = layout::centeredRow(427, 100, {150, 150}, 8);
+    CHECK(row.size() == 2 && (row[0] == Rect{59, 100, 150, 20}) && (row[1] == Rect{217, 100, 150, 20}));
+    const auto footer = layout::footerRow(427, 240, 2, 150);  // Accessibility's Guide | Done
+    CHECK((footer[0] == Rect{59, 213, 150, 20}) && (footer[1] == Rect{217, 213, 150, 20}));
+    CHECK((layout::gridCell(427, 37, 0, 0) == Rect{58, 37, 150, 20}) && (layout::gridCell(427, 37, 1, 2) == Rect{218, 87, 150, 20}));
+
+    auto column = layout::Column::centered(427, 108, 200, 20, 4);  // like the title screen's buttons
+    CHECK((column.next() == Rect{113, 108, 200, 20}) && (column.next() == Rect{113, 132, 200, 20}));
+    column.skip(12);
+    CHECK((column.next() == Rect{113, 168, 200, 20}));
+
+    // The list screen shell: title at y=12, list between the 33px strips, Done at H-27.
+    const auto l = falcon::computeListScreenLayout(427, 240, 100);
+    CHECK((l.title == Rect{163, 12, 100, 9}) && (l.list == Rect{0, 33, 427, 174}) && (l.done == Rect{113, 213, 200, 20}));
+}
+
+void test_languages() {
+    namespace fs = std::filesystem;
+    const fs::path base = fs::temp_directory_path() / "falcon_lang_test";
+    std::error_code ignored;
+    fs::remove_all(base, ignored);
+    const fs::path assets = base / "assets";
+    writeText(assets / "minecraft" / "lang" / "en_us.json", R"({"a":"Alpha","b":"Beta","c":"Gamma"})");
+    writeText(assets / "minecraft" / "lang" / "de_de.json", R"j({"a":"Alfa","c":"Gamma (de)"})j");
+    writeText(assets / "minecraft" / "lang" / "empty.json", "not json");
+    writeText(assets / "pack.mcmeta",
+              R"({"language":{"fr_fr":{"name":"Francais","region":"France","bidirectional":false},)"
+              R"("de_de":{"name":"Deutsch","region":"Deutschland","bidirectional":false},)"
+              R"("ar_sa":{"name":"Arabic","region":"Saudi","bidirectional":true}}})");
+
+    const falcon::ResourceManager resources(assets);
+    const falcon::Language english = falcon::Language::load(resources, "en_us");
+    CHECK(english.get("a") == "Alpha" && english.get("missing") == "missing");
+    // Another language goes on top of English: its lines win, the rest stays English.
+    const falcon::Language german = falcon::Language::load(resources, "de_de");
+    CHECK(german.get("a") == "Alfa" && german.get("b") == "Beta" && german.get("c") == "Gamma (de)");
+    bool threw = false;
+    try { (void)falcon::Language::load(resources, "xx_xx"); } catch (const std::exception&) { threw = true; }
+    CHECK(threw);  // a language with no file is an error the caller can handle
+    threw = false;
+    try { (void)falcon::Language::load(resources, "empty"); } catch (const std::exception&) { threw = true; }
+    CHECK(threw);
+
+    // The list is ordered by code, not by name, and carries name, region and direction.
+    const auto list = falcon::loadLanguageList(resources);
+    CHECK(list.size() == 3 && list[0].code == "ar_sa" && list[1].code == "de_de" && list[2].code == "fr_fr");
+    CHECK(list[1].display() == "Deutsch (Deutschland)" && list[0].rtl && !list[1].rtl);
+    fs::remove_all(assets / "pack.mcmeta", ignored);
+    const auto fallback = falcon::loadLanguageList(resources);  // no list: English only, like the game
+    CHECK(fallback.size() == 1 && fallback[0].code == "en_us" && fallback[0].display() == "English (US)");
+
+    falcon::LanguageInfo korean{"ko_kr", "Korean", "South Korea", false};
+    CHECK(falcon::languageMatchesFilter(korean, "") && falcon::languageMatchesFilter(korean, "KOR") &&
+          falcon::languageMatchesFilter(korean, "south") && !falcon::languageMatchesFilter(korean, "japan"));
+    fs::remove_all(base, ignored);
+}
+
+// The Graphics API setting: OpenGL or Vulkan (no "Default"), kept by name, with the old numeric option migrated.
+void test_graphics_api_setting() {
+    using falcon::GraphicsApi;
+    CHECK(falcon::graphicsApiId(GraphicsApi::OpenGL) == "opengl" && falcon::graphicsApiId(GraphicsApi::Vulkan) == "vulkan");
+    CHECK(falcon::parseGraphicsApi("vulkan") == GraphicsApi::Vulkan && falcon::parseGraphicsApi("opengl", GraphicsApi::Vulkan) == GraphicsApi::OpenGL);
+    CHECK(falcon::parseGraphicsApi("default") == GraphicsApi::OpenGL && falcon::parseGraphicsApi("nonsense", GraphicsApi::Vulkan) == GraphicsApi::Vulkan);  // not a choice any more
+    CHECK(falcon::graphicsApiTranslationKey(GraphicsApi::OpenGL) == "options.graphicsApi.opengl" && falcon::graphicsApiTranslationKey(GraphicsApi::Vulkan) == "options.graphicsApi.vulkan");
+    CHECK(falcon::kGraphicsApiCount == 2);
+    // A build that has the Vulkan renderer can be asked for it (whether this PC can run it is found when the window is made); one without it remembers the choice but draws with OpenGL, and says so.
+    std::string note = "stale";
+#ifdef FALCON_HAS_VULKAN
+    const bool vulkanBuilt = true;
+#else
+    const bool vulkanBuilt = false;
+#endif
+    CHECK(falcon::graphicsApiRenders(GraphicsApi::OpenGL) && falcon::graphicsApiRenders(GraphicsApi::Vulkan) == vulkanBuilt);
+    CHECK(falcon::effectiveGraphicsApi(GraphicsApi::OpenGL, &note) == GraphicsApi::OpenGL && note.empty());
+    CHECK(falcon::effectiveGraphicsApi(GraphicsApi::Vulkan, &note) == (vulkanBuilt ? GraphicsApi::Vulkan : GraphicsApi::OpenGL) && (vulkanBuilt ? note.empty() : note.find("vulkan") != std::string::npos));
+    CHECK(falcon::effectiveGraphicsApi(GraphicsApi::Vulkan) == (vulkanBuilt ? GraphicsApi::Vulkan : GraphicsApi::OpenGL));  // (also without a note to fill)
+    CHECK(falcon::graphicsApiTooltip(GraphicsApi::Vulkan).find("OpenGL") != std::string::npos && falcon::graphicsApiTooltip(GraphicsApi::OpenGL).find("Not available") == std::string::npos);
+
+    // The option: OpenGL by default, saved by name, read back.
+    falcon::GameOptions defaults;
+    CHECK(defaults.graphicsApi == GraphicsApi::OpenGL);
+    falcon::GameOptions chosen;
+    chosen.graphicsApi = GraphicsApi::Vulkan;
+    falcon::OptionsFile file;
+    chosen.save(file);
+    CHECK(file.getString("graphicsBackend") == "vulkan");
+    falcon::GameOptions back;
+    back.load(falcon::OptionsFile::parse(file.toString()));
+    CHECK(back.graphicsApi == GraphicsApi::Vulkan);
+    // An options file from before: the number had a "Default" (0), OpenGL (1) and Vulkan (2). Only Vulkan stays a different choice.
+    for (const auto& [number, expected] : {std::pair<int, GraphicsApi>{0, GraphicsApi::OpenGL}, {1, GraphicsApi::OpenGL}, {2, GraphicsApi::Vulkan}}) {
+        falcon::GameOptions old;
+        old.load(falcon::OptionsFile::parse("graphicsApi:" + std::to_string(number) + "\n"));
+        CHECK(old.graphicsApi == expected);
+    }
+    // The new key wins over a stale old one.
+    falcon::GameOptions both;
+    both.load(falcon::OptionsFile::parse("graphicsApi:2\ngraphicsBackend:opengl\n"));
+    CHECK(both.graphicsApi == GraphicsApi::OpenGL);
+}
+
+// The game mode switcher (F3 + F4): the game's slot order and geometry, F4 cycling and the mode that is picked when it opens.
+void test_gamemode_switcher_logic() {
+    using falcon::GameModeSwitcherScreen;
+    // GameModeIcon order: Creative, Survival, Adventure, Spectator; the game types are 0 survival, 1 creative, 2 adventure, 3 spectator.
+    CHECK(GameModeSwitcherScreen::gameTypeOfSlot(0) == 1 && GameModeSwitcherScreen::gameTypeOfSlot(1) == 0 && GameModeSwitcherScreen::gameTypeOfSlot(2) == 2 && GameModeSwitcherScreen::gameTypeOfSlot(3) == 3);
+    for (int type = 0; type < 4; ++type) CHECK(GameModeSwitcherScreen::gameTypeOfSlot(GameModeSwitcherScreen::slotOfGameType(type)) == type);
+    // F4 goes round: Creative -> Survival -> Adventure -> Spectator -> Creative.
+    CHECK(GameModeSwitcherScreen::nextMode(0) == 1 && GameModeSwitcherScreen::nextMode(1) == 2 && GameModeSwitcherScreen::nextMode(2) == 3 && GameModeSwitcherScreen::nextMode(3) == 0);
+    // What is picked when it opens: the mode before this one if there was one, else Survival from Creative and Creative from the rest.
+    CHECK(GameModeSwitcherScreen::defaultSlot(/*current*/ 1, /*previous*/ -1) == GameModeSwitcherScreen::slotOfGameType(0));
+    CHECK(GameModeSwitcherScreen::defaultSlot(0, -1) == GameModeSwitcherScreen::slotOfGameType(1));
+    CHECK(GameModeSwitcherScreen::defaultSlot(3, -1) == GameModeSwitcherScreen::slotOfGameType(1) && GameModeSwitcherScreen::defaultSlot(2, -1) == GameModeSwitcherScreen::slotOfGameType(1));
+    CHECK(GameModeSwitcherScreen::defaultSlot(1, 3) == GameModeSwitcherScreen::slotOfGameType(3) && GameModeSwitcherScreen::defaultSlot(0, 2) == GameModeSwitcherScreen::slotOfGameType(2));
+    // Geometry: four 26 x 26 slots 31 apart (119 wide), centred, their top 31 above the middle of the screen.
+    CHECK(GameModeSwitcherScreen::kAllSlotsWidth == 119 && GameModeSwitcherScreen::kSlotArea == 26 && GameModeSwitcherScreen::kSlotAreaPadded == 31);
+    CHECK(GameModeSwitcherScreen::slotLeft(427, 0) == 427 / 2 - 59 && GameModeSwitcherScreen::slotLeft(427, 3) == 427 / 2 - 59 + 93);
+    CHECK(GameModeSwitcherScreen::slotTop(240) == 120 - 31);
+}
+
+// The compressed chunk cache: a chunk that goes in comes back with the same blocks and biomes, in much fewer bytes.
+void test_chunk_cache() {
+    using namespace falcon;
+    const auto sameBlocks = [](const Chunk& a, const Chunk& b) {
+        for (int y = kMinY; y < kMaxY; y += 3) {
+            for (int z = 0; z < 16; z += 3) {
+                for (int x = 0; x < 16; x += 3) {
+                    if (a.at(x, y, z) != b.at(x, y, z)) return false;
+                }
+            }
+        }
+        return true;
+    };
+    auto chunk = std::make_shared<Chunk>();
+    // A solid section, a nibble-packed one (up to 16 kinds), a byte-packed one (up to 256) and a wide one (more kinds than that).
+    {
+        SectionBuilder solid;
+        solid.fill(static_cast<Block>(7));
+        chunk->sections[0] = solid.build();
+        SectionBuilder few;
+        for (int i = 0; i < 4096; ++i) few.set(i & 15, i >> 8, (i >> 4) & 15, static_cast<Block>(1 + (i * 7) % 5));
+        chunk->sections[3] = few.build();
+        SectionBuilder some;
+        for (int i = 0; i < 4096; ++i) some.set(i & 15, i >> 8, (i >> 4) & 15, static_cast<Block>(1 + (i * 13) % 60));
+        chunk->sections[5] = some.build();
+        SectionBuilder many;
+        for (int i = 0; i < 4096; ++i) many.set(i & 15, i >> 8, (i >> 4) & 15, static_cast<Block>(1 + (i * 37) % 700));
+        chunk->sections[9] = many.build();
+        // (the rest stays air)
+    }
+    auto grid = std::make_shared<BiomeGrid>();
+    for (std::size_t i = 0; i < grid->ids.size(); ++i) grid->ids[i] = static_cast<std::uint8_t>(i % 11);
+    chunk->biomes = grid;
+
+    const std::vector<unsigned char> packed = ChunkCache::compress(*chunk);
+    CHECK(!packed.empty());
+    const auto back = ChunkCache::decompress(packed);
+    CHECK(back != nullptr);
+    if (!back) return;
+    CHECK(sameBlocks(*chunk, *back) && back->sections[1] == nullptr && back->sections[0] != nullptr && back->sections[9] != nullptr);
+    CHECK(back->biomes != nullptr && back->biomes->ids == grid->ids);
+    CHECK(packed.size() < chunk->memoryBytes());  // smaller than the chunk as it sits in memory
+    CHECK(ChunkCache::decompress({1, 2, 3}) == nullptr && ChunkCache::decompress({}) == nullptr);  // garbage is refused, not trusted
+    for (std::size_t n = 0; n < packed.size(); n += 97) CHECK(ChunkCache::decompress({packed.begin(), packed.begin() + static_cast<std::ptrdiff_t>(n)}) == nullptr);
+
+    // The cache: hold, pack (what a worker does), take back; forgotten once taken.
+    ChunkCache cache(1u << 20);
+    const ChunkPos here{4, -2};
+    CHECK(!cache.contains(here) && cache.take(here) == nullptr);
+    cache.hold(here, chunk);
+    CHECK(cache.contains(here) && cache.count() == 1 && cache.packedBytes() == 0);  // not packed yet
+    const auto early = cache.take(here);  // taken before it was packed: the chunk itself, minus its light
+    CHECK(early != nullptr && sameBlocks(*chunk, *early) && !cache.contains(here));
+    cache.hold(here, chunk);
+    cache.pack(here);
+    CHECK(cache.contains(here) && cache.packedBytes() > 0 && cache.packedBytes() < 40000);
+    const auto restored = cache.take(here);
+    CHECK(restored != nullptr && sameBlocks(*chunk, *restored) && !cache.contains(here) && cache.packedBytes() == 0);
+
+    // Over the budget the chunks furthest from the player are forgotten first.
+    ChunkCache smallCache(packed.size() * 3 + packed.size() / 2);
+    for (int i = 0; i < 6; ++i) {
+        smallCache.hold({i * 10, 0}, chunk);
+        smallCache.pack({i * 10, 0});
+    }
+    CHECK(smallCache.count() == 6);
+    smallCache.trim({0, 0});
+    CHECK(smallCache.count() == 3 && smallCache.contains({0, 0}) && smallCache.contains({10, 0}) && smallCache.contains({20, 0}) && !smallCache.contains({50, 0}));
+}
+
+// The decoded-sound cache stays inside its byte budget, lets go of the sounds played longest ago, and never keeps a sound bigger than a
+// quarter of the budget (with the game's real sounds: needs a game install).
+void test_sound_cache_budget() {
+    const auto assets = falcon::locateAssets(std::nullopt);
+    if (!assets.location) {
+        std::printf("  (sound cache budget skipped: no game data)\n");
+        return;
+    }
+    const falcon::ResourceManager resources(assets.location->root);
+    falcon::AudioEngine engine(falcon::AudioEngine::Mode::Offline, 48000);
+    falcon::GameOptions options;
+    falcon::SoundSystem sounds(resources, engine, options, 1);
+    constexpr std::size_t kBudget = 1024u * 1024u;
+    sounds.setCacheBudget(kBudget);
+
+    const char* const events[] = {"block.grass.step", "block.stone.break", "entity.zombie.ambient", "entity.cow.ambient", "block.wood.place",
+                                  "entity.player.hurt", "block.gravel.step", "entity.chicken.ambient", "block.sand.break", "ui.button.click"};
+    std::size_t largest = 0;
+    for (int i = 0; i < 300; ++i) {
+        sounds.play(events[i % 10], falcon::SoundSource::Master);
+        CHECK(sounds.cacheBytes() <= kBudget);
+        largest = std::max(largest, sounds.cacheBytes());
+    }
+    CHECK(largest > kBudget / 2);  // the sounds really were cached (and then evicted), not skipped
+
+    const std::size_t before = sounds.cacheBytes();
+    for (int i = 0; i < 25; ++i) sounds.play("ambient.cave", falcon::SoundSource::Ambient);  // 1-3 MB each decoded: over a quarter of 1 MB
+    CHECK(sounds.cacheBytes() <= before);
+
+    sounds.setCacheBudget(0);  // lowering the budget trims at once
+    CHECK(sounds.cacheBytes() == 0);
+}
+
+// A streamed sound decodes the same samples as the whole decode, and a looping one runs straight on from its first frame when it ends,
+// read by hand and through the mixer; the ambience loops play streamed and are never decoded whole (needs a game install).
+void test_streamed_sound_loop() {
+    const auto assets = falcon::locateAssets(std::nullopt);
+    if (!assets.location) {
+        std::printf("  (streamed sound loop skipped: no game data)\n");
+        return;
+    }
+    const falcon::ResourceManager resources(assets.location->root);
+    const auto bytes = resources.readBytes(falcon::ResourceLocation("minecraft", "sounds/random/click.ogg"));
+    CHECK(bytes.has_value());
+    if (!bytes) return;
+    const auto whole = falcon::decodeOgg(*bytes);
+    CHECK(whole.has_value() && whole->frames() > 1000);
+    if (!whole) return;
+
+    // Three passes in odd-sized reads, rewinding at each end: three copies of the whole decode.
+    auto stream = falcon::OggStream::open(*bytes);
+    CHECK(stream && stream->channels() == whole->channels && stream->sampleRate() == whole->sampleRate);
+    std::vector<float> read;
+    std::vector<float> chunk(static_cast<std::size_t>(777 * whole->channels));
+    for (int pass = 0; pass < 3; ++pass) {
+        for (int n; (n = stream->read(chunk.data(), 777)) > 0;) read.insert(read.end(), chunk.begin(), chunk.begin() + n * whole->channels);
+        CHECK(stream->rewind());
+    }
+    bool same = read.size() == whole->samples.size() * 3;
+    for (std::size_t i = 0; same && i < read.size(); ++i) same = read[i] == whole->samples[i % whole->samples.size()];
+    CHECK(same);
+
+    // In the mixer at the file's own rate (no interpolation): a streamed loop gives the same output as the decoded loop, over 2.5 loops.
+    falcon::AudioEngine engine(falcon::AudioEngine::Mode::Offline, whole->sampleRate);
+    const int total = static_cast<int>(whole->frames() * 5 / 2);
+    const auto render = [&](std::uint64_t voice) {
+        std::vector<float> out(static_cast<std::size_t>(total) * 2);
+        for (int at = 0; at < total; at += 480) engine.render(out.data() + at * 2, std::min(480, total - at));
+        CHECK(engine.isSoundActive(voice));
+        engine.stopSound(voice);
+        return out;
+    };
+    const auto decoded = render(engine.playSound(std::make_shared<falcon::PcmSound>(*whole), 0.5f, 1.0f, true));
+    const std::uint64_t streamed = engine.playSound(falcon::OggStream::open(*bytes), 0.5f, 1.0f, true);
+    CHECK(render(streamed) == decoded && !engine.isSoundActive(streamed));
+
+    // Not looping, it ends; its volume changes while it plays.
+    const std::uint64_t once = engine.playSound(falcon::OggStream::open(*bytes), 1.0f);
+    std::vector<float> out(2 * 480);
+    engine.render(out.data(), 480);
+    engine.setSoundVolume(once, 0.5f);
+    engine.render(out.data(), 480);
+    CHECK(out[2 * 10] == whole->samples[static_cast<std::size_t>(490 * whole->channels)] * 0.5f);
+    for (int i = 0; i < total / 480; ++i) engine.render(out.data(), 480);
+    CHECK(!engine.isSoundActive(once));
+
+    // The Nether wastes loop ("stream": true) plays through the sound system without filling the decoded-sound cache; stopSounds stops it.
+    falcon::GameOptions options;
+    falcon::SoundSystem sounds(resources, engine, options, 1);
+    const std::uint64_t loop = sounds.play("ambient.nether_wastes.loop", falcon::SoundSource::Ambient, 1.0f, 1.0f, true);
+    engine.render(out.data(), 480);
+    CHECK(loop != 0 && sounds.active(loop) && sounds.cacheBytes() == 0);
+    CHECK(sounds.stopSounds("", falcon::SoundSource::Ambient) == 1 && !sounds.active(loop));
+}

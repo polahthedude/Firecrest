@@ -1,0 +1,309 @@
+// GameSession: the dimensions. The Overworld, the Nether and the End each have a generator, the blocks the player changed in them, the items, mobs and containers that are in them, and a
+// file of their own; the player is in one of them at a time, and travelling to another puts the loading screen up while its chunks are made.
+#include "falcon/game/game_session.hpp"
+#include "falcon/util/log.hpp"
+#include "game_session_internal.hpp"
+
+#include "falcon/render/hand_renderer.hpp"
+#include "falcon/world/nether_decoration.hpp"
+#include "falcon/world/world_save.hpp"
+#include "falcon/worldgen/nether_carver.hpp"
+#include "falcon/worldgen/overworld_generator.hpp"
+
+#include <new>
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <memory>
+
+namespace falcon {
+namespace {
+constexpr const char* kSection = "\xC2\xA7";
+}  // namespace
+
+const worldgen::OverworldGenerator* GameSession::activeGenerator() const { return dims_[static_cast<std::size_t>(dimension_)].generator.get(); }
+
+std::filesystem::path GameSession::dimensionSavePath(int dimension) const {
+    return savePath_.parent_path() / (dimension == 1 ? "falcon_save_nether.dat" : "falcon_save_end.dat");
+}
+
+// The generator, the decoration and the edits of a dimension, made the first time it is needed. False when the game's data for it cannot be read.
+bool GameSession::prepareDimension(int dimension) {
+    DimensionState& dim = dims_[static_cast<std::size_t>(dimension)];
+    if (dim.generator) return true;
+    worldgen::GeneratorOptions options;
+    options.noiseSettings = dimension == 1 ? "minecraft:nether" : "minecraft:end";
+    options.biomePreset = dimension == 1 ? "minecraft:nether" : "minecraft:the_end";
+    std::string error;
+    std::unique_ptr<worldgen::OverworldGenerator> generator = worldgen::OverworldGenerator::create(dataRoot_, *registry_, info_.seed, error, options);
+    if (!generator) {
+        falcon::log::line("the %s could not be made (%s)\n", dimension == 1 ? "Nether" : "End", error.c_str());
+        return false;
+    }
+    if (dimension == 1) {  // the Nether's caves (the End has none)
+        auto carver = std::make_shared<const worldgen::NetherCarver>(info_.seed);
+        generator->setCarver([carver](worldgen::CarveMask& mask, int chunkX, int chunkZ) { carver->carve(mask, chunkX, chunkZ); });
+    }
+    if (std::getenv("FALCON_OLD_DECORATION") == nullptr) {  // the game's own features and structures (world/world_pipeline.hpp)
+        std::string pipelineError;
+        auto pipeline = WorldPipeline::create(*generator, *registry_, dataRoot_, services_.gameDir / "falcon_cache", info_.seed, pipelineError, false);
+        if (pipeline) {
+            dim.pipeline = pipeline;
+            dim.makeChunk = withLoot(dimension, [pipeline](int x, int z, worldgen::ChunkExtras& extras) { return pipeline->generate(x, z, extras); });
+        } else {
+            falcon::log::line("the %s's features could not be read (%s): using the old decoration\n", dimension == 1 ? "Nether" : "End", pipelineError.c_str());
+        }
+    }
+    dim.generator = std::move(generator);
+    const worldgen::OverworldGenerator* self = dim.generator.get();
+    auto decoration = std::make_shared<const NetherDecorator>(*self, *registry_, info_.seed, dimension);
+    dim.decorate = [decoration](Chunk& chunk, int cx, int cz, const worldgen::ChunkExtras& extras) { decoration->decorate(chunk, cx, cz, extras); };
+    dim.edits = std::make_shared<WorldEdits>();
+    dim.edits->nameBiomes(worldgen::biomeNamesOf(self->biomes()));
+    // What the player left there before.
+    WorldSave saved;
+    std::string readError;
+    if (info_.madeByFalcon && readWorldSave(dimensionSavePath(dimension), saved, *dim.edits, *registry_, readError)) {
+        dim.items = std::move(saved.items);
+        dim.containers = std::move(saved.containers);
+        dim.mobs = std::move(saved.mobs);
+    }
+    return true;
+}
+
+// What is lying, walking and stored in the dimension the player is in, put away with its dimension.
+void GameSession::stashDimension() {
+    DimensionState& dim = dims_[static_cast<std::size_t>(dimension_)];
+    poiIndex_.clear();  // (the villagers' index is of this dimension's blocks)
+    dim.items = itemEntities_.items();
+    if (mobSim_) {  // the player's thrown tridents are kept as items lying where they are (ponytail: not as tridents in flight or stuck)
+        for (const Projectile& p : mobSim_->projectiles()) {
+            if (p.item.isEmpty() || !p.pickup || p.age > 100000) continue;
+            ItemEntity e;
+            e.stack = p.item;
+            e.x = e.xo = p.x;
+            e.y = e.yo = p.y;
+            e.z = e.zo = p.z;
+            e.pickupDelay = 0;
+            dim.items.push_back(std::move(e));
+        }
+    }
+    dim.containers = storages_.toNbt();
+    if (mobSim_) dim.mobs = mobSim_->toNbt();
+    if (!orbs_.orbs().empty()) {  // (Falcon keeps the dimension's XP orbs with its mobs)
+        if (dim.mobs.type != NbtTag::Type::Compound) dim.mobs = NbtTag::compound();
+        dim.mobs.put("XpOrbs", orbs_.toNbt());
+    }
+    if (NbtTag o = redstoneToNbt(); o.get("moving") != nullptr) {  // (and what its redstone was in the middle of)
+        if (dim.mobs.type != NbtTag::Type::Compound) dim.mobs = NbtTag::compound();
+        dim.mobs.put("PistonMoving", *o.get("moving"));
+        dim.mobs.put("Redstone", *o.get("parts"));
+        dim.mobs.put("BlockTicks", *o.get("ticks"));
+    }
+    dim.visited = true;
+}
+
+// The blocks a piston is sliding, what the parts remember, and the block ticks still waiting (a repeater's delay, a button's release).
+NbtTag GameSession::redstoneToNbt() const {
+    NbtTag out = NbtTag::compound();
+    if (!redstone_) return out;
+    const auto num = [](int v) { return NbtTag::ofInteger(NbtTag::Type::Int, v); };
+    std::vector<NbtTag> ticks;
+    blockTicks_.forEach([&](const TickQueue::Pos& p, TickQueue::Owner owner, int delay, int priority) {
+        NbtTag t = NbtTag::compound();
+        t.put("x", num(p[0])).put("y", num(p[1])).put("z", num(p[2])).put("t", num(delay)).put("p", num(priority)).put("owner", num(owner));
+        ticks.push_back(std::move(t));
+    });
+    out.put("moving", redstone_->movingToNbt());
+    out.put("parts", redstone_->toNbt());
+    out.put("ticks", NbtTag::ofList(std::move(ticks)));
+    return out;
+}
+
+void GameSession::redstoneFromNbt(const NbtTag* mobs) {
+    if (!redstone_) return;
+    const auto get = [&](const char* name) { return mobs != nullptr && mobs->type == NbtTag::Type::Compound ? mobs->get(name) : nullptr; };
+    const NbtTag *moving = get("PistonMoving"), *parts = get("Redstone"), *ticks = get("BlockTicks");
+    redstone_->movingFromNbt(moving != nullptr ? *moving : NbtTag::ofList({}));
+    redstone_->fromNbt(parts != nullptr ? *parts : NbtTag::compound());
+    if (ticks == nullptr) return;
+    for (const NbtTag& t : ticks->items) {
+        const TickQueue::Pos p{static_cast<int>(t.getInt("x")), static_cast<int>(t.getInt("y")), static_cast<int>(t.getInt("z"))};
+        (void)blockTicks_.schedule(p, t.getInt("owner") == TickQueue::kPhysics ? TickQueue::kPhysics : TickQueue::kRedstone, static_cast<int>(t.getInt("t")), static_cast<int>(t.getInt("p")));
+    }
+}
+
+void GameSession::travelTo(int dimension, double x, double y, double z, bool portal) {
+    if (remote_ || dimension < 0 || dimension > 2 || (dimension == dimension_ && !arrival_.pending)) return;
+    const auto& leaving = dims_[static_cast<std::size_t>(dimension_)].pipeline;
+    if (dimension != dimension_) {
+        // The world being left goes before the next one's generator is made: both at once did not fit in the Wii's memory (going through a
+        // portal ended the game). Its chunks are made again (its caches from the card) if this fails or when the player comes back.
+        // (the workers stop first in any case: park() lets go of what they may be using)
+        renderer_.leaveDimension();
+        if (leaving) leaving->park();
+    }
+    const bool fresh = !dims_[static_cast<std::size_t>(dimension)].generator;
+    bool prepared = true;
+    try {
+        prepared = dimension == 0 || prepareDimension(dimension);
+        if (prepared && dimension != dimension_) {  // (the one left lets go of its structures, then this one reads its own again)
+            if (leaving) leaving->release();
+            std::string wakeError;
+            if (const auto& arriving = dims_[static_cast<std::size_t>(dimension)].pipeline) prepared = arriving->wake(wakeError);
+        }
+    } catch (const std::bad_alloc&) {
+        prepared = false;
+        if (fresh) dims_[static_cast<std::size_t>(dimension)] = DimensionState{};  // (what was made of it so far)
+    }
+    if (!prepared) {
+        if (leaving) leaving->settle();
+        portalLocked_ = true;  // (not tried again every tick while the player stands in the portal: once they have stepped out)
+        addChatMessage(std::string(kSection) + "cThe game's data for that dimension cannot be read");
+        return;
+    }
+    if (dimension == dimension_) return;
+    gatewayTrip_ = {};
+    gatewayBeams_.clear();
+    dragonRespawn_.reset();
+    pendingSpikes_ = 0;
+    exitFrameChecked_ = false;
+    if (mount_ != 0 && mountComes_) sendMount(dimension);
+    mount_ = 0;
+    stashDimension();
+    dimension_ = dimension;
+    DimensionState& dim = dims_[static_cast<std::size_t>(dimension)];
+    itemEntities_.clear();
+    catalysts_.clear(), vibrations_.clear();  // (of the world that is left)
+    orbs_.clear();
+    blockTicks_.clear();  // (the ticks waiting were the old dimension's places)
+    storages_.fromNbt(dim.containers);  // (a dimension not yet visited: none; the list is what stashDimension kept)
+    for (const ItemEntity& item : dim.items) itemEntities_.items().push_back(item);
+    if (physics_) physics_->reset();
+    fluids_.reset();
+    lavaFluids_.reset();
+    lavaFluids_.setUltrawarm(dimension == 1);  // (the Nether's lava flows fast and far)
+    fluidTouched_.clear();
+    if (mobSim_) {
+        mobSim_->clear();
+        if (dim.mobs.type == NbtTag::Type::Compound) mobSim_->fromNbt(dim.mobs);
+    }
+    if (const NbtTag* o = dim.mobs.type == NbtTag::Type::Compound ? dim.mobs.get("XpOrbs") : nullptr; o != nullptr) orbs_.fromNbt(*o);
+    redstoneFromNbt(&dim.mobs);
+    WorldRenderer::DimensionWorld world;
+    world.generator = dim.generator;
+    world.decorator = dimension == 0 ? dim.decorator : nullptr;
+    world.pipeline = dimension == 0 ? dim.pipeline : nullptr;
+    world.decorate = dim.decorate;
+    world.makeChunk = dim.makeChunk;
+    world.edits = dim.edits;
+    world.skylight = dimension != 1;
+    world.lods = dimension == 0;
+    renderer_.enterDimension(std::move(world));
+    renderer_.setEdits(dim.edits);
+    edits_ = dim.edits;  // (the world's edits as far as the rest of the session goes: the debug screen, the saving)
+    player_.setPosition(x, y, z);
+    player_.vx = player_.vy = player_.vz = 0.0;
+    player_.fallDistance = 0.0;
+    // The loading screen, as the game puts up the "Loading terrain" screen on the way through a portal.
+    ready_ = false;
+    loadElapsed_ = 0.0;
+    progress_ = smoothedProgress_ = 0.0f;
+    renderer_.setActiveWorkers(loadWorkerCount());
+    arrival_ = {true, dimension, portal, x, y, z};
+    portalTicks_ = 0;
+    portalOverlay_ = 0.0f;
+    portalLocked_ = true;
+    fogSmoothSet_ = false;  // (the first fog of a dimension is the right one at once)
+    falcon::log::line("travelling to the %s at %.1f %.1f %.1f\n", dimension == 0 ? "Overworld" : dimension == 1 ? "Nether" : "End", x, y, z);
+}
+
+// A teleport far from the loaded area (/tp): the loading screen holds the player, as the game waits for the chunks of a place it sends someone to, so that they do not fall through
+// what has not been made yet.
+void GameSession::holdForLoading() {
+    if (remote_ || !ready_) return;
+    const auto eye = player_.eye();
+    if (renderer_.sectionReady(static_cast<int>(std::floor(player_.x)), static_cast<int>(std::floor(eye[1])), static_cast<int>(std::floor(player_.z)))) return;
+    ready_ = false;
+    loadElapsed_ = 0.0;
+    progress_ = smoothedProgress_ = 0.0f;
+    renderer_.setActiveWorkers(loadWorkerCount());
+}
+
+// The new area has loaded: the player is put where they belong (at the portal that is there, or one made for them; on the End's platform).
+void GameSession::completeArrival() {
+    if (!arrival_.pending) return;
+    arrival_.pending = false;
+    const int dimension = arrival_.dimension;
+    if (dimension == 2) {
+        if (!pinnedPose_) placeEndPlatform();  // (a test's --cam keeps its place)
+    } else if (arrival_.portal) {
+        arriveByPortal(arrival_.x, arrival_.y, arrival_.z);
+    } else {  // arriving where the world says (the saved place, /execute in ...): out of the ground if it is inside it
+        liftOutOfBlocks();
+    }
+    if (dimension == 2) startDragonFight();
+}
+
+// The sky the camera sees in the Nether and the End: no sun, no moon; a fog colour that comes from the biome in the Nether and is fixed in the End.
+daycycle::Sky GameSession::dimensionSky(const Camera& cam) const {
+    daycycle::Sky sky;
+    sky.sunDir = {0.0f, 0.0f, 0.0f};
+    sky.stars = 0.0f;
+    sky.glow = {0.0f, 0.0f, 0.0f, 0.0f};
+    sky.darkSteps = 0.0f;
+    sky.cloud = {0.0f, 0.0f, 0.0f, 0.0f};  // (no clouds in either)
+    if (skyDimension() == 1) {
+        // The fog colour of a biome (its fog_color attribute), averaged over the biomes within sixteen blocks of the camera, and then eased towards over a couple of seconds, so
+        // that walking from one biome into the next changes the colour of the air slowly, as the game's biome blend does, and not at the line between them.
+        const auto colorOf = [](std::string_view biome) {
+            if (biome == "minecraft:crimson_forest") return std::array<float, 3>{0.2f, 0.012f, 0.012f};
+            if (biome == "minecraft:warped_forest") return std::array<float, 3>{0.102f, 0.02f, 0.102f};
+            if (biome == "minecraft:soul_sand_valley") return std::array<float, 3>{0.106f, 0.278f, 0.278f};
+            if (biome == "minecraft:basalt_deltas") return std::array<float, 3>{0.408f, 0.373f, 0.439f};
+            return std::array<float, 3>{0.2f, 0.03f, 0.03f};  // #330808: the wastes
+        };
+        std::array<float, 3> target{0.2f, 0.03f, 0.03f};
+        if (biomes() != nullptr) {
+            std::array<double, 3> sum{0.0, 0.0, 0.0};
+            int count = 0;
+            for (int dz = -16; dz <= 16; dz += 16) {
+                for (int dx = -16; dx <= 16; dx += 16) {
+                    const std::array<float, 3> c = colorOf(biomeNameAt(static_cast<int>(std::floor(cam.x)) + dx, static_cast<int>(std::floor(cam.y)), static_cast<int>(std::floor(cam.z)) + dz));
+                    for (std::size_t i = 0; i < 3; ++i) sum[i] += static_cast<double>(c[i]);
+                    ++count;
+                }
+            }
+            for (std::size_t i = 0; i < 3; ++i) target[i] = static_cast<float>(sum[i] / count);
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (!fogSmoothSet_) {
+            fogSmooth_ = target;
+            fogSmoothSet_ = true;
+        } else {
+            const double seconds = std::clamp(std::chrono::duration<double>(now - fogSmoothAt_).count(), 0.0, 0.5);
+            const float blend = static_cast<float>(1.0 - std::exp(-seconds / 2.0));
+            for (std::size_t i = 0; i < 3; ++i) fogSmooth_[i] += (target[i] - fogSmooth_[i]) * blend;
+        }
+        fogSmoothAt_ = now;
+        const std::array<float, 3> fog = fogSmooth_;
+        sky.horizon = sky.zenith = fog;
+        sky.skyLightFactor = 0.0f;
+        sky.skyLightColor = {0.478f, 0.478f, 1.0f};  // #7a7aff
+        sky.ambient = {0.188f, 0.157f, 0.129f};      // #302821
+    } else {
+        sky.horizon = {0.094f, 0.075f, 0.094f};  // #181318
+        sky.zenith = {0.0f, 0.0f, 0.0f};
+        sky.stars = 0.0f;
+        sky.endSky = true;  // the sky shader draws the End's picture (environment/end_sky.png)
+        sky.sunDir = {0.0f, 0.0f, 0.0f};
+        sky.skyLightFactor = 0.0f;
+        sky.skyLightColor = {0.675f, 0.376f, 0.804f};  // #ac60cd
+        sky.ambient = {0.247f, 0.278f, 0.247f};        // #3f473f
+        sky.sinAngle = 0.0f;
+        sky.cosAngle = 1.0f;
+    }
+    return sky;
+}
+
+}  // namespace falcon

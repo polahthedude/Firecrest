@@ -1,0 +1,621 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<title>Firecrest Builder</title>
+<style>
+  :root { --back: #20241f; --ink: #ecebe2; --soft: #b3b7a9; --off: #8b9083; --line: #3b4138; --edge: #6d7566; --raised: #2d332b; --go: #f2a33c; --done: #a9c46c; --bad: #ff9a85; color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html { scrollbar-gutter: stable; scrollbar-color: #59614f var(--back); }
+  body { margin: 0; min-height: 100vh; display: flex; flex-direction: column; background: var(--back); color: var(--ink); font: 15px/1.55 Bahnschrift, "Segoe UI", sans-serif; user-select: none; cursor: default; }
+  .page, footer { width: 100%; max-width: 836px; margin: 0 auto; padding: 0 32px; }
+  .page { flex: 1; }
+  h1 { font-size: 26px; font-weight: 600; line-height: 1.25; margin: 0; overflow-wrap: anywhere; }
+  h2 { font-size: 18px; font-weight: 600; line-height: 1.35; margin: 0 0 4px; }
+  p { margin: 0; }
+  p + p { margin-top: 8px; }
+  a { color: var(--go); }
+  .why { color: var(--soft); }
+  .bad { color: var(--bad); }
+  .small { font-size: 13px; color: var(--soft); }
+  .path { overflow-wrap: anywhere; font-size: 13px; color: var(--soft); margin-top: 2px; }
+  .ok::before { content: "✓"; color: var(--done); font-weight: 700; margin-right: 8px; }
+  .notice { border: 1px solid var(--edge); border-radius: 6px; padding: 10px 14px; margin-top: 20px; }
+  .row { display: flex; align-items: center; gap: 12px; }
+  .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+
+  /* The top: the logo in the corner and the tabs. */
+  #top { position: sticky; top: 0; z-index: 2; height: 60px; padding: 0 32px 0 16px; display: flex; align-items: stretch; gap: 32px; background: var(--back); border-bottom: 1px solid var(--line); }
+  #brand { display: flex; align-items: center; gap: 10px; font-size: 17px; font-weight: 600; white-space: nowrap; }
+  #logo { width: 42px; height: 42px; }
+  #tabs { display: flex; gap: 24px; }
+  #tabs button { background: none; border: 0; border-bottom: 3px solid transparent; border-radius: 0; padding: 3px 0 0; color: var(--soft); white-space: nowrap; }
+  #tabs button:hover { background: none; color: var(--ink); }
+  #tabs button[aria-selected=true] { color: var(--ink); font-weight: 600; border-color: var(--go); }
+  #tabs span { font-size: 11px; font-weight: 400; color: var(--off); margin-left: 6px; }
+  .page > h1:first-child { margin: 28px 0 4px; }
+
+  /* Build: the steps. */
+  section { display: grid; grid-template-columns: 44px minmax(0, 1fr); padding: 24px 0 28px; border-top: 1px solid var(--line); scroll-margin-top: 60px; }
+  #step1 { margin-top: 24px; }
+  .number { font-size: 18px; font-weight: 600; line-height: 1.35; font-variant-numeric: tabular-nums; }
+  .later .number, .later h2 { color: var(--off); }
+  .done .number { color: var(--done); }
+  .answer { margin-top: 16px; }
+  .answer:empty { display: none; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  label { display: flex; gap: 10px; align-items: center; min-height: 30px; }
+  input[type=radio] { accent-color: var(--go); margin: 0; width: 16px; height: 16px; }
+  .code { font: 600 34px/1.3 Consolas, monospace; letter-spacing: 3px; user-select: text; cursor: text; }
+  .drop { border: 1px dashed var(--edge); border-radius: 6px; padding: 20px; }
+  .drop.over { border-style: solid; border-color: var(--go); background: var(--raised); }
+  progress { width: 100%; height: 6px; display: block; accent-color: var(--go); margin-bottom: 8px; }
+  ol { margin: 0; padding-left: 20px; }
+  li + li { margin-top: 8px; }
+
+  button { font: inherit; color: inherit; background: var(--raised); border: 1px solid var(--edge); border-radius: 6px; padding: 4px 14px; min-height: 34px; flex: none; }
+  button:hover:enabled { background: #3a4237; }
+  button:active:enabled { background: #262b24; }
+  button:disabled { color: var(--off); border-color: var(--line); background: none; }
+  button.go { background: var(--go); border-color: var(--go); color: #20180a; font-weight: 600; padding: 6px 28px; }
+  button.go:hover:enabled { background: #ffb95e; }
+  button.go:disabled { background: none; border-color: var(--line); color: var(--off); }
+  button.plain, button.plain:hover:enabled { background: none; border-color: transparent; padding: 4px 0; }
+  button.plain:hover { color: var(--go); }
+  :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+
+  /* The packs: the list, and one pack's page. */
+  .icon { flex: none; width: 80px; height: 80px; border-radius: 16px; background: var(--raised); object-fit: cover; }
+  .icon.big { width: 128px; height: 128px; border-radius: 26px; }
+  #search { margin: 16px 0 20px; }
+  #query { font: inherit; color: inherit; background: var(--raised); border: 1px solid var(--edge); border-radius: 6px; padding: 4px 12px; height: 38px; min-width: 0; flex: 1; user-select: text; }
+  #search button { min-height: 38px; }
+  #views { display: flex; gap: 20px; align-items: baseline; border-bottom: 1px solid var(--line); }
+  #views button { background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 0 0 4px; color: var(--soft); }
+  #views button:hover { background: none; color: var(--ink); }
+  #views button[aria-pressed=true] { color: var(--ink); border-color: var(--ink); }
+  #heading { margin-left: auto; }
+  .pack { display: flex; align-items: center; gap: 18px; padding: 14px 12px; margin: 0 -12px; border-radius: 12px; position: relative; }
+  .pack + .pack::before { content: ""; position: absolute; top: 0; left: 12px; right: 12px; border-top: 1px solid var(--line); }
+  .pack[data-id]:hover { background: var(--raised); }
+  .pack b { font-size: 16px; }
+  .pack button.plain { min-height: 0; padding: 0; text-align: left; overflow-wrap: anywhere; }
+  .about { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin-top: 4px !important; }
+  .empty { padding: 56px 0; text-align: center; }
+  #back { margin: 16px 0 12px; }
+  #packHead { display: flex; gap: 24px; align-items: flex-start; }
+  #packHead .why { margin-top: 6px; }
+  #facts { display: flex; flex-wrap: wrap; gap: 4px 28px; margin: 20px 0 0; }
+  #facts dt { font-size: 13px; color: var(--soft); }
+  #facts dd { margin: 0; }
+  #gallery { display: flex; gap: 12px; overflow-x: auto; margin-top: 24px; padding-bottom: 8px; scrollbar-width: thin; }
+  #gallery button { padding: 0; border: 0; background: var(--raised); border-radius: 10px; overflow: hidden; }
+  #gallery img { display: block; height: 170px; min-width: 120px; max-width: 480px; object-fit: cover; }
+  #large { border: 0; padding: 0; background: none; max-width: 94vw; max-height: 94vh; }
+  #large img { display: block; max-width: 94vw; max-height: 94vh; border-radius: 10px; }
+  #large::backdrop { background: rgb(0 0 0 / .8); }
+  #body { margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--line); overflow-wrap: anywhere; user-select: text; }
+  #body > :first-child { margin-top: 0; }
+  #body p, #body ul, #body ol, #body table, #body pre, #body blockquote, #body details { margin: 0 0 12px; }
+  #body h2 { font-size: 20px; margin: 24px 0 8px; }
+  #body h3 { font-size: 16px; font-weight: 600; margin: 20px 0 6px; }
+  #body img { max-width: 100%; height: auto; border-radius: 6px; vertical-align: middle; }
+  #body ul { padding-left: 22px; }
+  #body li + li { margin-top: 4px; }
+  #body hr { border: 0; border-top: 1px solid var(--line); margin: 20px 0; }
+  #body blockquote { border-left: 3px solid var(--edge); padding-left: 14px; color: var(--soft); }
+  #body code, #body pre { font-family: Consolas, monospace; font-size: 13px; background: var(--raised); border-radius: 4px; padding: 1px 5px; }
+  #body pre { padding: 10px 14px; overflow-x: auto; }
+  #body pre code { padding: 0; }
+  #body table { display: block; overflow-x: auto; border-collapse: collapse; }
+  #body td, #body th { border: 1px solid var(--line); padding: 4px 10px; text-align: left; }
+  #body summary { font-weight: 600; padding: 4px 0; }
+  #body center { text-align: center; }
+
+  /* Always in view under the packs: which card they go to, and what is happening. */
+  #dock { position: sticky; bottom: 0; z-index: 1; background: var(--back); border-top: 1px solid var(--edge); }
+  #dock > div { max-width: 836px; margin: 0 auto; padding: 12px 32px; }
+  #packsStatus { margin-bottom: 8px; }
+
+  #play-tab { text-align: center; padding-top: 72px; }
+  #play-tab svg { width: 160px; height: 160px; }
+  #play-tab h1 { font-size: 34px; margin: 12px 0 8px; }
+  #play-tab .buttons { justify-content: center; margin-top: 24px; }
+  #play { min-width: 220px; min-height: 48px; font-size: 18px; }
+  #playBox { max-width: 420px; margin: 20px auto 0; }
+  #toBuild { margin-top: 40px; }
+  #soon { text-align: center; padding-top: 88px; padding-bottom: 120px; }
+  #soon svg { width: 128px; height: 128px; }
+  #soon h1 { font-size: 34px; margin: 16px 0 8px; }
+  footer { padding-top: 24px; padding-bottom: 28px; color: var(--soft); font-size: 13px; }
+  [hidden] { display: none !important; }
+  @media (max-width: 760px) { #brand span { display: none; } }
+</style>
+
+<header id="top">
+  <div id="brand"><svg xmlns="http://www.w3.org/2000/svg" viewBox="11 -20 212 212" id="logo" aria-hidden="true"><defs><linearGradient id="ob" gradientUnits="userSpaceOnUse" x1="40" y1="140" x2="168" y2="4"><stop offset="0.0" stop-color="#ffc648"/><stop offset="0.5" stop-color="#f58a2c"/><stop offset="1.0" stop-color="#d93a22"/></linearGradient><linearGradient id="gb" gradientUnits="userSpaceOnUse" x1="76" y1="134" x2="204" y2="66"><stop offset="0.0" stop-color="#a6cf5b"/><stop offset="1.0" stop-color="#2f9b86"/></linearGradient><linearGradient id="cb" gradientUnits="userSpaceOnUse" x1="76" y1="134" x2="198" y2="154"><stop offset="0.0" stop-color="#f6f2e6"/><stop offset="1.0" stop-color="#e6d8c2"/></linearGradient><linearGradient id="lb" gradientUnits="userSpaceOnUse" x1="24" y1="154" x2="190" y2="10"><stop offset="0.0" stop-color="#fff0b0"/><stop offset="0.5" stop-color="#ffc04a"/><stop offset="1.0" stop-color="#ff8a3c"/></linearGradient></defs><g fill="url(#lb)" stroke="url(#lb)" stroke-width="16" stroke-linejoin="miter" stroke-miterlimit="6"><path d="M47.00 104.00 A96.00 96.00 0 0 1 168.00 4.00 A72.00 72.00 0 0 0 136.89 49.14 L136.89 61.14 L76.00 134.50Z"/><path d="M58.84 110.43 A96.00 96.00 0 0 1 204.00 66.00 A72.00 72.00 0 0 0 160.17 127.33 L160.17 139.33 L76.00 134.50Z"/><path d="M76.00 134.50 A96.00 96.00 0 0 1 198.00 154.00 A72.00 72.00 0 0 0 136.50 170.35 A96.00 96.00 0 0 1 76.00 134.50Z"/><path d="M47.00 104.00 A48.00 48.00 0 0 1 76.00 134.50 A192.00 192.00 0 0 0 24.00 154.00 A96.00 96.00 0 0 1 47.00 104.00Z"/></g><path d="M47.00 104.00 A96.00 96.00 0 0 1 168.00 4.00 A72.00 72.00 0 0 0 136.89 49.14 L136.89 61.14 L76.00 134.50Z" fill="url(#ob)"/><path d="M58.84 110.43 A96.00 96.00 0 0 1 204.00 66.00 A72.00 72.00 0 0 0 160.17 127.33 L160.17 139.33 L76.00 134.50Z" fill="url(#gb)"/><path d="M76.00 134.50 A96.00 96.00 0 0 1 198.00 154.00 A72.00 72.00 0 0 0 136.50 170.35 A96.00 96.00 0 0 1 76.00 134.50Z" fill="url(#cb)"/><path d="M78.00 101.00 L119.00 86.00 A25.00 25.00 0 0 1 78.00 101.00Z" fill="#20241f"/><path d="M47.00 104.00 A48.00 48.00 0 0 1 76.00 134.50 A192.00 192.00 0 0 0 24.00 154.00 A96.00 96.00 0 0 1 47.00 104.00Z" fill="url(#ob)"/></svg><span>Firecrest Builder</span></div>
+  <div id="tabs" role="tablist"><button role="tab" data-tab="play">Play</button><button role="tab" data-tab="build">Consoles</button><button role="tab" data-tab="resourcepack">Resource packs</button><button role="tab" data-tab="accounts">Accounts<span id="accountsSoon">Soon</span></button><button role="tab" data-tab="datapack">Data packs<span>Soon</span></button><button role="tab" data-tab="mods">Mods<span>Soon</span></button></div>
+</header>
+
+<main id="play-tab" class="page">
+  <h1>Firecrest</h1>
+  <p class="why">An independent client for Minecraft: Java Edition, written from scratch in C++. You need the game installed on this PC.</p>
+  <div class="buttons"><button class="go" data-do="play" id="play">Play</button><button data-do="cancel" id="playCancel">Cancel</button></div>
+  <div id="playBox" aria-live="polite"><progress id="playBar"></progress><p id="playStatus"></p></div>
+  <div class="buttons" id="playMissing"><button data-do="find">Look again</button><button data-do="jar">Choose the .jar…</button></div>
+  <button class="plain" id="toBuild">Put Firecrest on a console →</button>
+</main>
+
+<main id="build-tab" class="page" hidden>
+<h1>Put Firecrest on your console</h1>
+<p>This makes an SD card for your console with files from your own copy of Minecraft. It takes a few minutes.</p>
+
+<section id="step1">
+  <div class="number">1</div>
+  <div>
+    <h2>Choose your console</h2>
+    <p class="why">Each console needs its own version of the game.</p>
+    <div class="answer" id="consoles"></div>
+  </div>
+</section>
+
+<section id="step2">
+  <div class="number">2</div>
+  <div>
+    <h2>Minecraft: Java Edition <span id="version"></span></h2>
+    <p class="why">The blocks, textures, sounds and recipes come from here. Firecrest has none of them itself, so it copies them from the game installed on this PC. Your installation is not changed.</p>
+    <div class="answer"><p id="minecraft"></p><p id="minecraftPath" class="path"></p><p id="minecraftError" class="bad"></p></div>
+    <div class="buttons" id="missing"><button data-do="find">Look again</button><button data-do="jar">Choose the .jar…</button></div>
+  </div>
+</section>
+
+<section id="step3">
+  <div class="number">3</div>
+  <div>
+    <h2>Legacy4J, for the console menus</h2>
+    <p class="why">Legacy4J is a mod that gives Minecraft the old console look. Firecrest takes 11 tab icons and 4 menu sounds from it and nothing else. You download it yourself from Modrinth or CurseForge: a version for Minecraft 1.21, Legacy4J 1.8 or newer.</p>
+    <p class="why">You can skip this. The tabs then show ordinary items, and buttons make the usual click.</p>
+    <div class="answer drop" id="drop">
+      <p id="legacy4j"></p><p id="legacy4jPath" class="path"></p>
+      <div class="buttons"><button data-do="legacy4j" id="legacy4jPick"></button><button data-do="legacy4jClear" id="legacy4jClear">Remove</button><button id="skip">Skip this step</button></div>
+    </div>
+  </div>
+</section>
+
+<section id="step4">
+  <div class="number">4</div>
+  <div>
+    <h2>Where to save it</h2>
+    <p class="why">Pick your SD card to have it ready for the console. It must be FAT32 with about 1.5 GB free. Worlds and settings already on it are kept. A zip file is for unpacking onto a card later.</p>
+    <p class="why">Want an icon on the Wii Menu too? Put BootMii's <b>keys.bin</b> from your NAND backup on the card. It holds the key Wii channels are locked with, and is found by itself.</p>
+    <div class="answer"><p id="output"></p><p id="outputPath" class="path"></p></div>
+    <div class="buttons"><button data-do="folder">SD card or folder…</button><button data-do="zip">Zip file…</button></div>
+  </div>
+</section>
+
+<section id="step5">
+  <div class="number">5</div>
+  <div>
+    <h2>Build</h2>
+    <p class="why">Copies the files and prepares icons, blocks and recipes here, because the console would need several minutes for that.</p>
+    <div class="answer" aria-live="polite"><progress id="bar"></progress><p id="status"></p></div>
+    <div class="buttons"><button class="go" data-do="build" id="build">Build</button><button data-do="cancel" id="cancel">Cancel</button></div>
+  </div>
+</section>
+
+<section id="step6">
+  <div class="number">6</div>
+  <div>
+    <h2>Start it on your Wii</h2>
+    <p class="why">The Homebrew Channel must already be on the console. It is what starts Firecrest.</p>
+    <div class="answer"><ol id="steps"></ol></div>
+    <div class="buttons"><button data-do="open">Open the folder</button><button id="toPacks">Add resource packs</button></div>
+  </div>
+</section>
+</main>
+
+<main id="packs-tab" class="page" hidden>
+  <h1>Resource packs</h1>
+  <p class="why">Change how the game looks and sounds. These come from Modrinth, and only packs of 16x or smaller are shown because the console has little memory.</p>
+  <form class="row" id="search"><input type="search" id="query" aria-label="Search resource packs" placeholder="Search resource packs" maxlength="100" autocomplete="off" spellcheck="false"><button>Search</button></form>
+  <div id="views"><button data-view="browse">Browse</button><button data-view="card" id="cardView"></button><span id="heading" class="small"></span></div>
+  <div id="list"></div>
+  <div class="buttons" style="justify-content: center"><button id="more">Show more</button></div>
+</main>
+
+<main id="pack-page" class="page" hidden>
+  <button class="plain" id="back">← Back</button>
+  <div id="packHead">
+    <img class="icon big" id="packIcon" alt="">
+    <div class="grow">
+      <h1 id="packTitle"></h1><p id="packBy" class="small"></p><p id="packAbout" class="why"></p>
+      <div class="buttons"><button class="go" id="packAdd"></button><button id="packWeb">Open on Modrinth</button></div>
+    </div>
+  </div>
+  <p id="packNote" class="notice"></p>
+  <dl id="facts"></dl>
+  <div id="gallery"></div>
+  <div id="body"></div>
+</main>
+
+<main id="accounts-tab" class="page" hidden>
+  <h1>Accounts</h1>
+  <p class="why">Servers such as Hypixel only let you in with a Minecraft account. Add one here and it is saved on your SD card. On the console, choose who plays under Play Game, Join.</p>
+  <p class="notice"><b>Keep a card with accounts on it to yourself.</b> Anyone who has it can play as you. If you lose it, change your Microsoft password.</p>
+  <div id="accounts" style="margin-top: 20px"></div>
+  <div class="answer" aria-live="polite">
+    <p id="accountStatus"></p>
+    <div id="codeBox"><p>Your browser has opened Microsoft's page. Enter this code there and sign in:</p><p class="code" id="code"></p><p class="small">Page did not open? Go to <a id="codeUrl" target="_blank" rel="noopener"></a>.</p></div>
+  </div>
+  <div class="buttons"><button class="go" data-do="addAccount" id="addAccount">Add account</button><button data-do="cancel" id="accountCancel">Cancel</button></div>
+  <div class="row" style="margin-top: 28px"><p id="accountCard" class="grow small"></p><button data-do="card" id="accountCardPick"></button></div>
+</main>
+
+<main id="soon" class="page" hidden><h1>Coming Soon!</h1><p id="soonWhy" class="why"></p></main>
+
+<footer>Firecrest Builder <span id="builder"></span>. Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft, nor with Nintendo or Modrinth. The finished card has files from your own game on it, so keep it to yourself.</footer>
+<div id="dock" hidden><div>
+  <div aria-live="polite" id="packsAnswer"><progress id="packsBar"></progress><p id="packsStatus"></p></div>
+  <div class="row"><p id="card" class="grow small"></p><button data-do="cancel" id="packsCancel">Cancel</button><button data-do="card" id="cardPick"></button></div>
+</div></div>
+<dialog id="large"><img alt=""></dialog>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  const send = (what, more = {}) => window.chrome?.webview?.postMessage(JSON.stringify({ do: what, ...more }));
+  const show = (id, on) => { $(id).hidden = !on; };
+  const say = (id, text, kind = "") => { $(id).textContent = text; $(id).hidden = !text; if (kind !== null) $(id).className = kind; };
+  const make = (tag, className = "", text = "") => Object.assign(document.createElement(tag), { className, textContent: text });
+  const KIND = "resourcepack";
+  let last = null, skipped = false;
+  let from = 0;  // the step the player just worked on: when it is done, the page goes on to the next one
+
+  // The first step that still needs the player (6: all done).
+  const current = (s) => s.minecraft.status !== "found" ? 2 : s.legacy4j.status === "error" || (s.legacy4j.status === "none" && !skipped) ? 3 : !s.output.path ? 4 : s.build.status !== "done" ? 5 : 6;
+
+  function renderBuild(s) {
+    const { minecraft, legacy4j, output, build } = s, now = current(s), working = build.status === "working";
+    if (!$("consoles").childElementCount) $("consoles").append(...s.consoles.map((c) => {
+      const label = document.createElement("label"), radio = document.createElement("input"), soon = document.createElement("span");
+      radio.type = "radio"; radio.name = "console"; radio.checked = c.id === s.console; radio.disabled = !c.ready;
+      soon.className = "why"; soon.textContent = c.ready ? "" : "Not ready yet";
+      label.append(radio, c.name, soon);
+      return label;
+    }));
+    $("version").textContent = s.minecraftVersion; $("builder").textContent = s.version;
+    for (let i = 1; i <= 6; ++i) $("step" + i).className = i < now ? "done" : i > now ? "later" : "";
+
+    const chosen = /[\\/]/.test(minecraft.text);  // (a .jar's path, not "Found in ...")
+    say("minecraft", { working: "Looking on this PC…", found: chosen ? "Using the .jar you chose." : minecraft.text,
+      missing: `Not found on this PC. Install ${s.minecraftVersion} with the Minecraft Launcher, start it once, then look again.` }[minecraft.status], minecraft.status === "found" ? "ok" : "");
+    say("minecraftPath", chosen ? minecraft.text : "", "path"); say("minecraftError", minecraft.error, "bad");
+    show("missing", minecraft.status === "missing");
+
+    const mod = legacy4j.status;
+    say("legacy4j", mod === "none" ? (skipped ? "Skipped. You can still add it." : "Drop the Legacy4J .jar here.") : legacy4j.text, mod === "ok" ? "ok" : mod === "error" ? "bad" : "");
+    say("legacy4jPath", legacy4j.path, "path");
+    $("legacy4jPick").textContent = legacy4j.path ? "Choose another…" : "Choose the file…";
+    show("legacy4jClear", !!legacy4j.path); show("skip", !legacy4j.path && !skipped);
+
+    say("output", output.path ? (output.kind === "zip" ? "Saving to a zip file:" : "Saving to this card or folder:") : "", "ok"); say("outputPath", output.path, "path");
+
+    const wait = [, , "Step 2 comes first.", "Step 3 comes first.", "Step 4 comes first."][now] ?? "";
+    show("bar", working);
+    if (build.total > 0) { $("bar").max = build.total; $("bar").value = build.done; } else $("bar").removeAttribute("value");
+    say("status", s.note || (working ? build.text + "…" : build.status === "error" ? build.text : wait || (build.status === "done" ? "Finished." : "")),
+      build.status === "error" || s.note ? "bad" : build.status === "done" && now === 6 ? "ok" : "");
+    $("build").textContent = build.status === "done" ? "Build again" : build.status === "error" ? "Try again" : "Build";
+    $("build").classList.toggle("go", build.status !== "done");
+    show("build", !working); show("cancel", working);
+
+    show("step6", build.status === "done");
+    const steps = [];
+    if (output.kind === "zip") steps.push("Unpack the zip onto a FAT32 SD card. The card should then show the folders “apps” and “falcon”.");
+    steps.push(output.kind === "zip" ? "Put the card in the Wii and open the Homebrew Channel." : "Eject the card, put it in the Wii and open the Homebrew Channel.", "Choose Firecrest. Leave the card in while you play: your worlds are saved on it.");
+    if (build.channel) steps.push("If you want the Wii Menu icon, install wad/Firecrest.wad from the card with a WAD manager such as YAWM ModMii Edition. Make a NAND backup first, because this changes the console's own memory.");
+    $("steps").replaceChildren(...steps.map((t) => Object.assign(document.createElement("li"), { textContent: t })));
+  }
+
+  // ---- where the player is: a tab, the packs' two lists, or one pack's page. Each is an entry in the history, so Back goes where it came from. ----
+  let at = { tab: "play", view: "browse", pack: null }, drawn = "", written = "";
+  const scrolls = {};
+  const key = () => JSON.stringify([at.tab, at.view, at.pack?.id]);
+  history.scrollRestoration = "manual";
+
+  function go(to) {
+    scrolls[key()] = scrollY;
+    at = { ...at, pack: null, ...to };
+    history.pushState(at, "");
+    draw(0);
+  }
+  addEventListener("popstate", (e) => { scrolls[key()] = scrollY; at = e.state ?? { tab: "play", view: "browse", pack: null }; draw(scrolls[key()] ?? 0); });
+
+  function draw(top) {
+    const packs = at.tab === KIND;
+    from = 0;
+    for (const b of document.querySelectorAll("[data-tab]")) b.setAttribute("aria-selected", b.dataset.tab === at.tab);
+    for (const b of document.querySelectorAll("[data-view]")) b.setAttribute("aria-pressed", b.dataset.view === at.view);
+    show("play-tab", at.tab === "play"); show("build-tab", at.tab === "build"); show("packs-tab", packs && !at.pack); show("pack-page", packs && !!at.pack); show("dock", packs);
+    const accounts = at.tab === "accounts" && !!last?.accounts.offered;
+    show("accounts-tab", accounts); show("soon", ["datapack", "mods"].includes(at.tab) || (at.tab === "accounts" && !accounts));
+    $("soonWhy").textContent = at.tab === "accounts" ? "Microsoft and Mojang have to approve Firecrest before you can sign in with it. Until then, servers with online-mode=false can be joined." : at.tab === "mods" ? "Mods for Firecrest are not ready yet." : "Data packs only partly work in Firecrest so far. They will be here when they do.";
+    if (last) render(last);
+    if (accounts && !last.busy) send("accounts");
+    if (packs && !at.pack && last && !last.busy) send("packs", { kind: KIND });  // (a look at the card, and the first list)
+    scrollTo({ top, behavior: "instant" });
+  }
+
+  function render(s) {
+    last = s;
+    renderBuild(s);
+    renderPlay(s);
+    show("toPacks", s.output.kind === "folder");
+    show("accountsSoon", !s.accounts.offered);
+    if (at.tab === "accounts") renderAccounts(s);
+    if (at.tab === KIND) { renderDock(s); at.pack ? renderPack(s) : renderList(s); }
+    for (const b of document.querySelectorAll("button[data-do], button[data-add], #search button, #more, #skip")) b.disabled = s.busy || b.dataset.off === "1";
+    $("cancel").disabled = $("packsCancel").disabled = $("accountCancel").disabled = $("playCancel").disabled = false;
+    $("play").disabled = s.busy || s.minecraft.status !== "found";
+    $("build").disabled = s.busy || current(s) < 5;
+    if (from && current(s) > from && !s.busy) { from = 0; $("step" + current(s)).scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" }); }
+  }
+
+  // ---- on this PC ----
+  function renderPlay(s) {
+    const p = s.play, m = s.minecraft, working = p.status === "working", missing = m.status === "missing";
+    show("play", !working); show("playCancel", working); show("playMissing", missing);
+    show("playBar", working); if (p.total > 0) { $("playBar").max = p.total; $("playBar").value = p.done; } else $("playBar").removeAttribute("value");
+    say("playStatus", working ? p.text + "…" : s.build.status === "working" ? "A console's card is being built. You can play when it is done." : missing ? m.error || `Minecraft: Java Edition ${s.minecraftVersion} was not found on this PC. Install it with the Minecraft Launcher and start it once.`
+      : m.status === "working" ? "Looking for Minecraft on this PC…" : p.text || `Minecraft ${s.minecraftVersion} found. The first start takes a little longer.`, p.status === "error" || (missing && m.error) ? "bad" : p.status === "started" ? "ok" : "small");
+  }
+
+  // ---- accounts ----
+  let people = "";
+  function renderAccounts(s) {
+    const a = s.accounts, waiting = a.status === "code", working = waiting || a.status === "working";
+    say("accountStatus", s.build.status === "working" ? "The game is being built. Accounts can be added when it is done." : a.text + (a.status === "working" ? "…" : ""), a.status === "error" ? "bad" : a.status === "done" ? "ok" : "");
+    show("codeBox", waiting); $("code").textContent = a.code;
+    if (/^https:\/\//.test(a.url)) { $("codeUrl").href = a.url; $("codeUrl").textContent = a.url.replace(/^https:\/\/(www\.)?/, ""); }
+    show("addAccount", !working); show("accountCancel", working);
+    say("accountCard", s.card ? `On ${s.card}` : "No SD card chosen yet.", "grow small");
+    $("accountCardPick").textContent = s.card ? "Change…" : "Choose SD card…";
+    const now = JSON.stringify([s.card, a.onCard]);
+    if (now === people) return;
+    people = now;
+    $("accounts").replaceChildren(...(a.onCard.length ? a.onCard.map((who) => {
+      const row = make("div", "pack"), text = make("div", "grow"), button = make("button", "", "Remove");
+      text.append(make("b", "", who.name));
+      button.dataset.add = "1";
+      button.onclick = () => { if (button.dataset.sure) send("removeAccount", { id: who.id }); else { button.dataset.sure = "1"; button.textContent = "Really remove?"; } };
+      row.append(text, button);
+      return row;
+    }) : [make("p", "why", s.card ? "No accounts on this card yet." : "")]));
+  }
+
+  // ---- packs ----
+  const count = new Intl.NumberFormat("en", { notation: "compact" });
+  const sent = (s, id) => s.packs[KIND].onCard.some((p) => p.id === id);
+
+  const BLANK = "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==";  // (no picture: the plain square)
+  function setIcon(img, url) { if (img.dataset.url === url) return; img.dataset.url = url; img.onerror = () => { img.onerror = null; img.src = BLANK; }; img.src = url || BLANK; }
+
+  // "Send to SD": without a card yet, the program asks for one and goes on.
+  function setAdd(b, s, id, problem = "") {
+    const there = sent(s, id);
+    b.dataset.add = b.dataset.off = there || problem ? "1" : "";
+    b.textContent = there ? "✓ On your card" : "Send to SD";
+    b.onclick = (e) => { e.stopPropagation(); send("addPack", { kind: KIND, id }); };
+  }
+
+  function renderDock(s) {
+    const p = s.packs[KIND], working = p.status === "working", building = s.build.status === "working";
+    show("packsAnswer", working || building || !!p.text); show("packsBar", working && p.total_bytes > 0); show("packsCancel", working);
+    $("packsBar").max = p.total_bytes || 1; $("packsBar").value = p.done;
+    say("packsStatus", building ? "The game is being built. Packs can be sent when it is done." : p.text + (working ? "…" : p.status === "done" && p.text.includes("is on the card") ? " Turn it on in the game: Help & Options, Advanced, Game Options, Resource Packs." : ""),
+      building || working ? "" : p.status === "error" ? "bad" : p.status === "done" ? "ok" : "");
+    say("card", s.card ? `Sending to ${s.card}` : "No SD card chosen yet.", "grow small");
+    $("cardPick").textContent = s.card ? "Change…" : "Choose SD card…";
+  }
+
+  function renderList(s) {
+    const p = s.packs[KIND], card = at.view === "card", items = card ? p.onCard : p.items;
+    $("cardView").textContent = `On your card (${p.onCard.length})`;
+    // Only made anew when it changed: not for every step of a download.
+    const now = JSON.stringify([at.view, s.card, p.items, p.onCard, p.total, !p.items.length && p.status]);
+    if (now === drawn) return;
+    drawn = now;
+    say("heading", card || p.total < 0 ? "" : p.query ? `${p.total.toLocaleString("en")} found for “${p.query}”` : "Most downloaded", "small");
+    show("more", !card && p.items.length > 0 && p.items.length < p.total);
+    const none = card ? (s.card ? "No resource packs on this card yet. Find one under Browse." : "Choose your SD card to see the packs on it.")
+      : p.total === 0 ? "Nothing was found. Try another word." : p.status === "error" ? "The list could not be loaded." : "Loading…";
+    if (!items.length) {
+      const empty = make("div", "empty why", none);
+      if (!card && p.status === "error") { const again = make("button", "", "Try again"); again.onclick = () => send("search", { kind: KIND, query: $("query").value.trim() }); empty.append(make("br"), again); }
+      return $("list").replaceChildren(empty);
+    }
+    $("list").replaceChildren(...items.map((item) => {
+      const row = make("div", "pack"), icon = make("img", "icon"), text = make("div", "grow"), title = make(item.id ? "button" : "p", item.id ? "plain" : "");
+      icon.alt = ""; icon.loading = "lazy"; setIcon(icon, item.icon ?? "");
+      title.append(make("b", "", item.title));
+      text.append(title);
+      if (item.downloads) text.append(make("p", "small", `${item.author ? `by ${item.author}, ` : ""}${count.format(item.downloads)} downloads`));
+      if (item.about) text.append(make("p", "about", item.about));
+      const button = make("button");
+      if (card) {
+        button.dataset.add = "1"; button.textContent = "Remove";
+        button.onclick = (e) => { e.stopPropagation(); if (button.dataset.sure) send("removePack", { kind: KIND, name: item.name }); else { button.dataset.sure = "1"; button.textContent = "Really remove?"; } };
+      } else setAdd(button, s, item.id);
+      if (item.id) { row.dataset.id = item.id; row.onclick = () => go({ pack: item }); }
+      row.append(icon, text, button);
+      return row;
+    }));
+  }
+
+  function renderPack(s) {
+    const item = at.pack, mine = s.pack.id === item.id, full = mine && s.pack.status === "ready" ? s.pack : null, p = full ?? item;
+    if (!mine && !s.busy) send("pack", { kind: KIND, id: item.id });
+    setIcon($("packIcon"), p.icon ?? "");
+    $("packTitle").textContent = p.title;
+    say("packBy", item.author ? `by ${item.author}` : "", "small"); say("packAbout", p.about ?? "", "why");
+    setAdd($("packAdd"), s, item.id, full?.problem);
+    show("packWeb", !!full); $("packWeb").onclick = () => window.open(full.web);
+    say("packNote", full?.problem || (full?.needsMore ? "This pack asks for something else as well, often a mod. Firecrest has no mods, so it may change little." : ""), "notice");
+    const now = JSON.stringify([item.id, mine && s.pack.status]);
+    if (now === written) return;
+    written = now;
+    const facts = !full ? [] : [["Downloads", count.format(full.downloads)], ["Followers", count.format(full.followers)], ["Updated", full.updated && new Date(full.updated).toLocaleDateString("en", { dateStyle: "medium" })],
+      ["Version", full.version], ["Size", full.size && (full.size < 1e6 ? `${Math.ceil(full.size / 1e3)} KB` : `${(full.size / 1e6).toFixed(1)} MB`)], ["License", full.license.replace("LicenseRef-", "").replaceAll("-", full.license.startsWith("LicenseRef-") ? " " : "-")]];
+    $("facts").replaceChildren(...facts.filter(([, v]) => v).map(([k, v]) => { const d = make("div"); d.append(make("dt", "", k), make("dd", "", v)); return d; }));
+    $("gallery").replaceChildren(...(full?.gallery ?? []).map((g) => {
+      const b = make("button"), img = make("img");
+      img.src = g.small; img.alt = b.title = g.title || "Picture"; b.append(img);
+      b.onclick = () => { $("large").firstChild.src = g.large; $("large").firstChild.alt = img.alt; $("large").showModal(); };
+      return b;
+    }));
+    show("gallery", !!full?.gallery.length);
+    if (full) $("body").replaceChildren(clean(markdown(full.body)));
+    else {
+      const wait = make("p", mine && s.pack.status === "error" ? "bad" : "why", mine && s.pack.status === "error" ? s.pack.text : "Loading…");
+      $("body").replaceChildren(wait);
+      if (mine && s.pack.status === "error") { const again = make("button", "", "Try again"); again.onclick = () => send("pack", { kind: KIND, id: item.id }); $("body").append(again); }
+    }
+  }
+
+  // ---- a pack's own text: Markdown with HTML in it. ----
+  // ponytail: the Markdown that packs use, not all of CommonMark (no reference links, no indented code).
+  function markdown(source) {
+    const kept = [], keep = (html) => `\u0001${kept.push(html) - 1}\u0002`;
+    const text = (t) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;"), attribute = (t) => t.replace(/&(?!\w+;)/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+    const URL = String.raw`\(\s*<?([^\s()<>]*(?:\([^\s()<>]*\)[^\s()<>]*)*)>?(?:\s+["'][^)]*["'])?\s*\)`;
+    const inline = (t) => t
+      .replace(/(`+)(.+?)\1/gs, (_, q, c) => keep(`<code>${text(c.trim())}</code>`))
+      .replace(/\\([!-/:-@[-`{-~])/g, (_, c) => keep(text(c)))
+      .replace(/<(https?:[^\s>]+)>/g, (_, u) => keep(`<a href="${attribute(u)}">${text(u)}</a>`))
+      .replace(new RegExp(String.raw`!\[([^\]]*)\]` + URL, "g"), (_, alt, u) => keep(`<img src="${attribute(u)}" alt="${attribute(alt)}">`))
+      .replace(new RegExp(String.raw`\[([^\[\]]*)\]` + URL, "g"), (_, label, u) => keep(`<a href="${attribute(u)}">`) + label + keep("</a>"))
+      .replace(/<\/?[a-z][^>]*>/gi, keep)
+      .replace(/https?:\/\/[^\s<>\u0001\u0002]*[^\s<>\u0001\u0002.,:;!?)'"*_]/g, (u) => keep(`<a href="${attribute(u)}">${text(u)}</a>`))
+      .replace(/\*\*(?=\S)(.+?)\*\*/gs, "<b>$1</b>").replace(/(?<!\w)__(?=\S)(.+?)__(?!\w)/gs, "<b>$1</b>").replace(/~~(.+?)~~/gs, "<s>$1</s>")
+      .replace(/\*(?=[^\s*])(.+?)\*/gs, "<i>$1</i>").replace(/(?<!\w)_(?=[^\s_])(.+?)_(?!\w)/gs, "<i>$1</i>")
+      .replace(/(?: {2,}|\\)\n/g, "<br>");
+    const ITEM = /^( *)([-*+]|\d{1,9}[.)])( +|$)/, RULE = /^ {0,3}([-*_])( *\1){2,}\s*$/, SPLIT = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+    const cells = (line) => line.trim().replace(/^\||\|$/g, "").split(/(?<!\\)\|/).map((c) => inline(c.trim()));
+    const blocks = (lines) => {
+      let out = "";
+      for (let i = 0; i < lines.length;) {
+        const line = lines[i];
+        let m;
+        if (!line.trim()) ++i;
+        else if ((m = /^\s*(```+(?!.*`)|~~~+)/.exec(line))) {
+          const code = [];
+          for (++i; i < lines.length && !lines[i].trim().startsWith(m[1]); ++i) code.push(lines[i]);
+          ++i; out += keep(`<pre><code>${text(code.join("\n"))}</code></pre>`);
+        } else if ((m = /^ {0,3}(#{1,6})\s*(.*?)\s*#*\s*$/.exec(line)) && m[2]) { out += `<h${m[1].length}>${inline(m[2])}</h${m[1].length}>`; ++i; }
+        else if (RULE.test(line)) { out += "<hr>"; ++i; }
+        else if (/^ {0,3}>/.test(line)) {
+          const quote = [];
+          for (; i < lines.length && lines[i].trim() && (/^ {0,3}>/.test(lines[i]) || quote.at(-1)?.trim()); ++i) quote.push(lines[i].replace(/^ {0,3}> ?/, ""));
+          out += `<blockquote>${blocks(quote)}</blockquote>`;
+        } else if (line.includes("|") && i + 1 < lines.length && lines[i + 1].includes("-") && lines[i + 1].includes("|") && SPLIT.test(lines[i + 1])) {
+          out += `<table><tr>${cells(line).map((c) => `<th>${c}</th>`).join("")}</tr>`;
+          for (i += 2; i < lines.length && lines[i].includes("|"); ++i) out += `<tr>${cells(lines[i]).map((c) => `<td>${c}</td>`).join("")}</tr>`;
+          out += "</table>";
+        } else if ((m = ITEM.exec(line))) {
+          const ordered = (mark) => /\d/.test(mark), numbers = ordered(m[2]), list = numbers ? "ol" : "ul", edge = m[1].length;
+          out += `<${list}>`;
+          while (i < lines.length && (m = ITEM.exec(lines[i])) && m[1].length <= edge + 1 && ordered(m[2]) === numbers && !RULE.test(lines[i])) {
+            const inner = [lines[i].slice(m[0].length)];
+            for (++i; i < lines.length; ++i) {
+              const deep = /^ */.exec(lines[i])[0].length;
+              if (lines[i].trim() ? deep <= edge + 1 && (ITEM.test(lines[i]) || !lines[i - 1].trim() || /^\s*[<#>]/.test(lines[i])) : !/^ {2,}\S/.test(lines[i + 1] ?? "") && !ITEM.test(lines[i + 1] ?? "")) break;
+              inner.push(lines[i].slice(Math.min(deep, m[0].length)));
+            }
+            const content = blocks(inner);
+            out += `<li>${/^<p>(?:(?!<p>).)*$/s.test(content) ? content.replace(/^<p>(.*?)<\/p>/s, "$1") : content}</li>`;
+            while (i < lines.length && !lines[i].trim() && ITEM.test(lines[i + 1] ?? "")) ++i;
+          }
+          out += `</${list}>`;
+        } else if (/^\s*<\/?(?!(?:a|b|i|u|s|em|strong|img|code|span|font|kbd|small|sup|sub|br)\b)[a-z]/i.test(line)) { out += inline(line) + "\n"; ++i; }  // (a block of HTML: as it is)
+        else {
+          const words = [line.trimStart()];
+          for (++i; i < lines.length && lines[i].trim() && !/^ {0,3}(#{1,6}\s|>|```|=+\s*$|-{2,}\s*$)/.test(lines[i]) && !ITEM.test(lines[i]) && !RULE.test(lines[i]) && !/^\s*<\/?(details|summary|center|div|p|h\d|hr|table|ul|ol|iframe)\b/i.test(lines[i]); ++i) words.push(lines[i].trimStart());
+          const under = /^ {0,3}(=+|-{2,})\s*$/.exec(lines[i] ?? ""), content = inline(words.join("\n"));
+          if (under) { out += under[1][0] === "=" ? `<h1>${content}</h1>` : `<h2>${content}</h2>`; ++i; } else out += `<p>${content}</p>`;
+        }
+      }
+      return out;
+    };
+    let html = blocks(source.replace(/[\u0001\u0002]/g, "").replace(/<!--.*?-->/gs, "").replace(/\r\n?/g, "\n").replace(/\t/g, "    ").split("\n"));
+    for (let n = 0; n < 8 && html.includes("\u0001"); ++n) html = html.replace(/\u0001(\d+)\u0002/g, (_, k) => kept[k]);
+    return html;
+  }
+
+  // Only these elements are made anew, with none of their attributes but a safe address: nothing a pack's author writes can run here.
+  const KEEP = { H1: "h2", H2: "h2", H3: "h3", H4: "h3", H5: "h3", H6: "h3", P: "p", UL: "ul", OL: "ol", LI: "li", BLOCKQUOTE: "blockquote", PRE: "pre", CODE: "code", KBD: "code", B: "b", STRONG: "b", I: "i", EM: "i", U: "u", S: "s", DEL: "s", STRIKE: "s",
+    SMALL: "small", SUP: "sup", SUB: "sub", BR: "br", HR: "hr", TABLE: "table", THEAD: "thead", TBODY: "tbody", TR: "tr", TH: "th", TD: "td", DETAILS: "details", SUMMARY: "summary", CENTER: "center", DIV: "div" };
+  const DROP = new Set(["SCRIPT", "STYLE", "TEMPLATE", "NOSCRIPT", "OBJECT", "EMBED", "SVG", "MATH", "TITLE", "HEAD", "FORM", "INPUT", "TEXTAREA", "SELECT", "BUTTON", "AUDIO", "VIDEO"]);
+  const PICTURES = /^https:\/\/(cdn\.modrinth\.com|(i\.)?imgur\.com|github\.com|[a-z-]+\.githubusercontent\.com)\//;
+  function clean(html) {
+    const link = (url, title) => { if (!/^https:\/\/[^\s"<>]+$/.test(url)) return null; const a = make("a", "", title); a.href = a.title = url; a.target = "_blank"; a.rel = "noopener"; return a; };
+    const copy = (node, to) => {
+      for (const child of node.childNodes) {
+        if (child.nodeType === Node.TEXT_NODE) { to.append(child.data); continue; }
+        if (child.nodeType !== Node.ELEMENT_NODE || DROP.has(child.tagName.toUpperCase())) continue;
+        const of = (name) => child.getAttribute(name)?.trim() ?? "";
+        let made = to;
+        if (child.tagName === "IMG") {
+          const url = of("src").replace(/^https:\/\/imgur\.com\/(\w+\.\w+)$/, "https://i.imgur.com/$1");
+          if (!PICTURES.test(url)) continue;
+          made = make("img"); made.loading = "lazy"; made.alt = of("alt"); made.onerror = (e) => e.target.remove();
+          if (/^\d+(px)?$/.test(of("width"))) made.style.width = parseInt(of("width")) + "px";
+          made.src = url;
+        } else if (child.tagName === "A") made = link(of("href"), "") ?? to;
+        else if (child.tagName === "IFRAME") made = link(of("src").replace("youtube-nocookie.com", "youtube.com").replace("/embed/", "/watch?v=").replace(/(watch\?v=[\w-]+).*/, "$1"), "Watch the video") ?? to;
+        else if (KEEP[child.tagName]) { made = make(KEEP[child.tagName]); if (of("align") === "center") made.style.textAlign = "center"; }
+        if (made !== to) to.append(made);
+        if (child.tagName !== "IFRAME") copy(child, made);
+      }
+      return to;
+    };
+    return copy(new DOMParser().parseFromString(html, "text/html").body, document.createDocumentFragment());
+  }
+
+  // ---- what the player does ----
+  $("search").onsubmit = (e) => {
+    e.preventDefault();
+    if (last.busy) return;
+    if (at.view !== "browse") go({ view: "browse" });
+    send("search", { kind: KIND, query: $("query").value.trim() });
+  };
+  $("more").onclick = () => send("search", { kind: KIND, more: true });
+  $("back").onclick = () => history.back();
+  $("toBuild").onclick = () => go({ tab: "build" });
+  $("toPacks").onclick = () => go({ tab: KIND, view: "browse" });
+  $("large").onclick = () => $("large").close();
+  $("large").onclose = () => $("large").firstChild.removeAttribute("src");
+  addEventListener("keydown", (e) => { if (e.key === "Escape" && at.tab === KIND && at.pack && !$("large").open) history.back(); });
+
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    if (b.dataset.tab) return b.dataset.tab !== at.tab || at.pack ? go({ tab: b.dataset.tab, view: "browse" }) : scrollTo({ top: 0 });
+    if (b.dataset.view) return b.dataset.view !== at.view && go({ view: b.dataset.view });
+    from = Number(b.closest("section")?.id.slice(4) ?? 0);
+    if (b.id === "skip") { skipped = true; render(last); }
+    else if (b.dataset.do) send(b.dataset.do);
+  });
+  // A file may be dropped anywhere. (The script never learns its path: it hands the file to the program.)
+  for (const kind of ["dragover", "dragleave", "drop"]) document.addEventListener(kind, (e) => {
+    e.preventDefault();
+    const files = [...(e.dataTransfer?.files ?? [])], can = last && !last.busy && at.tab === "build";
+    $("drop").classList.toggle("over", kind === "dragover" && can);
+    if (kind === "drop" && can && files.length) { from = 3; window.chrome?.webview?.postMessageWithAdditionalObjects(JSON.stringify({ do: "legacy4j" }), files.slice(0, 1)); }
+  });
+  window.chrome?.webview?.addEventListener("message", (e) => render(JSON.parse(e.data)));
+  $("play-tab").prepend(Object.assign($("logo").cloneNode(true), { id: "" }));
+  $("soon").prepend(Object.assign($("logo").cloneNode(true), { id: "" }));
+  history.replaceState(at, "");
+  draw(0);
+  send("ready");
+</script>
+</html>

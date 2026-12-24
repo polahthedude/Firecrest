@@ -1,0 +1,27 @@
+#pragma once
+
+#include "falcon/assets/image.hpp"
+
+#include <cstddef>
+#include <filesystem>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace falcon {
+
+// The item icons the Wii shows, in one file: the game's own ItemIcons render, on the PC, of every item's plain stack and every stack the
+// creative tabs list (potions, enchanted books, ...), at the Wii's 32 pixels. The Wii reads an icon's pixels from it instead of reading the
+// item's model files and drawing it on its slow CPU (ItemIcons::slot); a stack not in it (dyed, named, ...) is still drawn.
+// File (little-endian): "FIC1", u32 size (pixels a side), u32 count; count x {u16 key length, key, u32 offset from the pixels' start};
+// then the pixels, size * size RGBA8 each.
+struct BakedIcons {
+    std::vector<unsigned char> file;  // empty: see `error`
+    std::size_t count = 0;
+    std::string error;
+};
+// `root`: the game's assets/ and data/ with Falcon's tables. `cache`: a folder for the registries' caches. `extra`: pictures that are no
+// item's (ItemIcons::pictureSlot), 32 x 32, by key.
+[[nodiscard]] BakedIcons bakeIcons(const std::filesystem::path& root, const std::filesystem::path& cache, const std::map<std::string, Image>& extra = {});
+
+}  // namespace falcon

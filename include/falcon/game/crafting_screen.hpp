@@ -1,0 +1,105 @@
+#pragma once
+
+#include "falcon/world/recipes.hpp"
+#include "falcon/game/screen_services.hpp"
+#include "falcon/ui/screen.hpp"
+#include "falcon/world/item_stack.hpp"
+
+#include <array>
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace falcon {
+
+class ItemIcons;
+
+// The console look's crafting (LCE's): seven category tabs (Tab, the Wii's -, goes to the next), a strip of the category's recipes with
+// the ones of a group (the planks, the beds) stacked on one cell (Up and Down go through them), the chosen recipe on its grid with what
+// is missing in red, and the inventory. A makes one, straight from the inventory. A crafting table gives the 3x3 recipes, 2 (C) the 2x2.
+// With a crafting table, Legacy4J's crafting types stand at the left side: Banner, Firework and Dye, each a page with its own tabs on
+// top whose 3x3 grid is filled from the inventory (A on an item puts one in, A on a cell takes it out, A on the result makes it): the
+// game's special recipes (stars, rockets, banner copies, dyed armour, pots) have no pattern to show.
+// The book is this screen: its "show craftable only" button (the page's top right, Legacy4J's recipe_book/filter) cuts the strip to what can
+// be made now, and the choice is saved with the player.
+// ponytail: the category comes from the item's creative tab; recipes unlock on holding an ingredient (with the recipe toast, see RecipeToast).
+// The PC look's book (the green button on the inventory, crafting table and furnaces; the furnaces' in the console look too) is
+// RecipeBookComponent. Left out here: the search box and the recipes-to-highlight marks. The types have no picked-item slot (Legacy4J's
+// green frame), the grid is filled by hand.
+class CraftingScreen : public Screen {
+public:
+    // `closed`: after the screen has gone (a crafting table's menu is closed there).
+    CraftingScreen(ScreenNavigator& navigator, ScreenServices& services, int grid, std::function<void()> closed = nullptr);
+
+    void render(GuiGraphics& graphics, int mouseX, int mouseY, const FrameTime& time) override;
+    bool mouseClicked(double x, double y, int button) override;
+    bool mouseScrolled(double x, double y, double dy) override;
+    bool keyPressed(int key, int mods) override;
+    void onClose() override;
+    bool focusFirst() override;
+    [[nodiscard]] bool keepsWorldTicking() const override { return true; }
+    [[nodiscard]] const char* prompts() const override { return "A Craft|B Exit|- Category"; }
+
+    static constexpr int kCategories = 7;
+    static constexpr int kTypes = 4;  // crafting, banner, firework, dye
+
+protected:
+    void init() override;
+    void addNavTargets(std::vector<NavTarget>& out) override;
+
+private:
+    struct Option {
+        bool shaped = false;
+        int recipe = 0;
+        ItemStack result;
+    };
+    struct Group {
+        std::vector<Option> variants;
+        int shown = 0;
+        bool craftable = false;  // any variant
+    };
+    struct Cell {
+        bool used = false;   // the recipe puts something here
+        int slot = -1;       // the inventory slot it comes from, -1 when the inventory lacks it
+        ItemStack shown;
+    };
+    void build();         // every recipe that fits the grid, sorted into categories and groups
+    void showCategory(int category);
+    void craft(Group& group);
+    [[nodiscard]] bool mayCraft(const CraftingMatch& match) const;
+    [[nodiscard]] std::vector<Cell> plan(const Option& option) const;
+    [[nodiscard]] bool craftable(const Option& option) const;
+    [[nodiscard]] Rect stripCell(int visibleIndex) const;
+    [[nodiscard]] Rect tab(int category) const;
+    [[nodiscard]] int tabCount() const;
+    [[nodiscard]] Rect sideTab(int type) const;
+    [[nodiscard]] Rect invCell(int slot) const;   // the small inventory
+    [[nodiscard]] Rect gridCell(int cell) const;  // a type page's grid
+    [[nodiscard]] Rect resultCell() const;
+    [[nodiscard]] Rect filterButton() const;  // the crafting page's "show craftable only", top right of the body
+    [[nodiscard]] bool allowed(const ItemStack& stack) const;  // the chosen type tab takes it
+    [[nodiscard]] int usedOf(int slot) const;
+    [[nodiscard]] ItemStack placedResult() const;
+    void showType(int type);
+    void drawInventory(GuiGraphics& g, ItemIcons& icons);
+    void renderType(GuiGraphics& g, ItemIcons& icons);  // a type page's body
+    void craftPlaced();
+    void give(const std::vector<int>& slots, const ItemStack& result, const std::vector<ItemStack>& remainders);
+    [[nodiscard]] int groupAt(double x, double y) const;  // index into groups_, or -1
+    [[nodiscard]] int pointerGroup() const;
+
+    ScreenServices& services_;
+    int grid_;
+    std::function<void()> closed_;
+    std::array<std::vector<Group>, kCategories> all_;
+    int category_ = 0;  // the top tab (a type page: its own tabs)
+    int type_ = 0;
+    std::array<int, 9> placed_{-1, -1, -1, -1, -1, -1, -1, -1, -1};  // a type page's grid: the inventory slot in each cell
+    int scroll_ = 0;  // the first group in the strip
+    [[nodiscard]] Rect body() const;  // the panel without its tabs
+    Rect panel_;
+    int strip_ = 12;                       // cells of the strip on screen
+    int leftW_ = 0, rightW_ = 0, pad_ = 0, small_ = 14;  // the two boxes under it, the grid's margin, the small slots' size
+};
+
+}  // namespace falcon

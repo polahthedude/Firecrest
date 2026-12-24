@@ -1,0 +1,127 @@
+# Build output (dist/ holds the finished game and is rewritten on every build)
+/build/
+/dist/
+/out/
+CMakeUserPresets.json
+compile_commands.json
+
+# IDE / editor
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+
+# Compiled artifacts
+*.o
+*.obj
+*.exe
+*.dll
+*.lib
+*.a
+*.pdb
+*.ilk
+
+# ---- Nothing of Minecraft goes in this repository ----------------------------------------------------------------------------
+# Firecrest reads the game's assets and data from the player's own installation at run time; none of it is copied here. These keep it
+# that way if someone unpacks, exports or generates any of it inside the project folder.
+/assets/
+/data/
+/minecraft/
+/versions/
+/libraries/
+/saves/
+/resourcepacks/
+/worlds/
+/vanilla/
+/vserver/
+*.jar
+*.class
+*.ogg
+*.wav
+*.mca
+*.mcr
+*.nbt
+level.dat
+registries.json
+gameplay-facts.json
+cached-collision.nbt
+entity-models.json
+block-behaviours.json
+model-states.json
+# Game logs, and caches it builds from the game's data (falcon_cache/) or writes next to itself
+/logs/
+*.log
+*.log.gz
+falcon_cache/
+falcon_options.txt
+/screenshots/
+# Block data the game's own generator produced (a ground-truth sample for one test, which skips without it)
+tests/data/chunks_seed12345.bin
+
+# Local notes and scratch
+/scratch/
+/scratchpad/
+.claude/
+
+# Firecrest Builder's finished exe (and packages the launcher before it left)
+/dist-launcher/
+node_modules/
+
+# Notes for the assistant working on this project: private, not part of the repository
+/CLAUDE.md
+
+# Local only: the Horizon reference checkout (LGPL, a behaviour reference), the Wii build, the game's own chunk samples
+/REFERENCE/
+tests/data/chunks_nether_seed12345.bin
+tests/data/chunks_end_seed12345.bin
+
+# Other local builds (profiling, the Wii heap trace) and reference screenshots of another project's menus (not ours to publish)
+/build-*/
+/docs/legacy4j_gallery/
+/docs/logs/
+
+# Copies of the console editions and of Legacy4J (.jar, above), and what Firecrest Builder makes from them: the player's own, never published
+*.iso
+*.wbfs
+*.xex
+*.pck
+*.arc
+*.fui
+*.wad
+falcon_ui/
+icons.bin
+wii_icons.bin
+wii_models.bin
+/xbox360/
+/legacy4j/
+
+# The Wii: finished programs, SD card images, what the console wrote, and private keys and sign-ins
+*.dol
+*.elf
+*.raw
+/sd/
+/build-wii*
+game.txt
+token.txt
+accounts/
+keys.bin
+
+# Working notes for whoever (and whatever agent) works on this: plans, open gaps, measurements and this PC's paths
+/docs/3ds-port-requirements.md
+/docs/client-notes.md
+/docs/decoration-pipeline.md
+/docs/horizon-parity-gaps.md
+/docs/update-26.4.1.md
+/docs/worldgen-parity.md
+/ports/wii/docs/lce-ui-plan.md
+/ports/wii/docs/wii-lods.md
+/ports/wii/docs/wii-port.md
+/AGENTS.md
+/agent_brief_common.md
+/docs/HANDOFF.md
+/docs/dev-cycle.md
+
+# Ty's own title logo and its resource pack: kept on this PC, not part of the project (it has the game's name in the game's lettering)
+/resources/minecraft_firecrest_edition.svg
+/resources/packs/

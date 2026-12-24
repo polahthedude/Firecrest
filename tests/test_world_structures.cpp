@@ -1,0 +1,221 @@
+// Structures as the game session makes them (the game's own data): every container a structure sets down has its loot, and the strongholds
+// are found from where the player starts.
+#include "falcon/world/block_support.hpp"
+#include "falcon/world/block_registry.hpp"
+#include "falcon/world/chunk.hpp"
+#include "falcon/world/structures.hpp"
+#include "falcon/world/world_pipeline.hpp"
+#include "falcon/worldgen/overworld_generator.hpp"
+
+#include <cstdio>
+#include <filesystem>
+#include <map>
+#include <set>
+#include <string>
+#include <tuple>
+
+using namespace falcon;
+
+int testStructureLoot(const std::filesystem::path& dataDir, const std::filesystem::path& cacheDir, const BlockRegistry& blocks) {
+    int failures = 0;
+    const auto check = [&](bool ok, const char* what, const char* name) {
+        if (ok) return;
+        std::fprintf(stderr, "%s: %s: %s\n", __FILE__, name, what);
+        ++failures;
+    };
+    std::string error;
+    auto generator = worldgen::OverworldGenerator::create(dataDir, blocks, 12345, error);
+    auto pipeline = generator ? WorldPipeline::create(*generator, blocks, dataDir, cacheDir, 12345, error) : nullptr;
+    if (!pipeline) {
+        std::printf("  structures skipped: %s\n", error.c_str());
+        return 0;
+    }
+    {   // a chunk drawn before it is finished: only from terrain that is there already
+        worldgen::ChunkExtras extras;
+        (void)pipeline->generate(40, 40, extras);
+        const auto draft = pipeline->draft(42, 38);  // (the corner of the terrain that chunk needed)
+        const auto terrain = pipeline->terrain(42, 38);
+        bool same = draft != nullptr;
+        for (int y = kMinY; same && y < kMaxY; ++y) {
+            for (int i = 0; same && i < 256; ++i) same = draft->at(i & 15, y, i >> 4) == terrain->at(i & 15, y, i >> 4);
+        }
+        check(same && draft->biomes && draft->light, "is not the terrain", "draft");
+        check(pipeline->draft(44, 40) == nullptr, "made a terrain nobody has", "draft");
+    }
+    // (the tag an eye of ender looks for first: from the middle of the world, where every ring is farther than a structure start is looked up)
+    for (const char* name : {"#minecraft:eye_of_ender_located", "#minecraft:village", "minecraft:shipwreck", "minecraft:buried_treasure", "minecraft:trail_ruins"}) {
+        const auto found = pipeline->locate(pipeline->structures().structuresNamed(name), 0, 64, 0);
+        check(found.has_value(), "not found from 0, 0", name);
+        if (!found) continue;
+        std::map<std::string, int> tables;
+        int buried = 0;  // suspicious blocks with a table: a processor picks them after the template's blocks are listed
+        int chests = 0, bare = 0;
+        for (int cz = (found->z >> 4) - 4; cz <= (found->z >> 4) + 4; ++cz) {
+            for (int cx = (found->x >> 4) - 4; cx <= (found->x >> 4) + 4; ++cx) {
+                worldgen::ChunkExtras extras;
+                const auto chunk = pipeline->generate(cx, cz, extras);
+                std::set<std::tuple<int, int, int>> with;
+                for (const auto& l : extras.loot) {
+                    if (l.entity) continue;
+                    with.insert({l.x, l.y, l.z});
+                    buried += l.table.rfind("archaeology:archaeology/trail_ruins", 0) == 0 && blocks.type(chunk->at(l.x & 15, l.y, l.z & 15)).name == "suspicious_gravel" ? 1 : 0;
+                    if (blocks.type(chunk->at(l.x & 15, l.y, l.z & 15)).name == "chest") ++tables[l.table];
+                }
+                for (int y = kMinY; y < kMaxY; ++y) {
+                    for (int i = 0; i < 256; ++i) {
+                        if (blocks.type(chunk->at(i & 15, y, i >> 4)).name != "chest") continue;
+                        ++chests;
+                        bare += with.count({cx * 16 + (i & 15), y, cz * 16 + (i >> 4)}) == 0 ? 1 : 0;
+                    }
+                }
+            }
+        }
+        if (std::string(name) == "minecraft:trail_ruins") {
+            check(buried > 0, "no suspicious gravel with its loot", name);
+            continue;
+        }
+        const std::string own = name[0] != '#' ? std::string("chests/") + (name + 10) : std::string(name) == "#minecraft:village" ? "chests/village/" : "chests/stronghold_";
+        const auto first = tables.lower_bound(own);
+        check(first != tables.end() && first->first.rfind(own, 0) == 0, "no chest with its loot", name);
+        check(bare == 0, "a chest without loot", name);
+        std::printf("  %s at %d, %d: %d chests, %d without loot\n", name, found->x, found->z, chests, bare);
+    }
+    // Only the rings' nearest draws have their biomes searched: the same stronghold as the nearest of all 128.
+    GeneratorStructureContext context(*generator);
+    {  // Finished chunks (terrain, features, structures), hashed: speedups must not change them. If a change is meant to change the world, check it
+       // some other way, then put the new hash here.
+        std::uint64_t h = 1469598103934665603ull;
+        int cut = 0;  // leaves with a log right above and below: trunks cut through
+        int amethyst = 0, budding = blocks.findBlock("budding_amethyst").value_or(-1);
+        for (int cz = 40; cz < 50; ++cz) {
+            for (int cx = -30; cx < -20; ++cx) {
+                worldgen::ChunkExtras extras;
+                const auto chunk = pipeline->generate(cx, cz, extras);
+                const auto is = [&](int i, int y, const char* end) { return blocks.type(chunk->at(i & 15, y, i >> 4)).name.ends_with(end); };
+                for (int y = kMinY; y < kMaxY; ++y)
+                    for (int i = 0; i < 256; ++i) {
+                        const Block b = chunk->at(i & 15, y, i >> 4);
+                        if (y > 40 && y < kMaxY - 1 && is(i, y, "_leaves") && is(i, y - 1, "_log") && is(i, y + 1, "_log")) ++cut;
+                        h = (h ^ static_cast<std::uint64_t>(b)) * 1099511628211ull;
+                        amethyst += static_cast<int>(blocks.state(b).block) == budding;
+                    }
+            }
+        }
+        std::printf("  100 finished chunks hash to %016llx, %d budding amethyst, %d trunks cut by leaves\n", static_cast<unsigned long long>(h), amethyst, cut);
+        check(amethyst > 0 && h == 0x4fb6b47ea2a6c309ull, "the blocks are not as before", "100 finished chunks");
+    }
+    // Two mineshafts over one chunk: the order the game saved them in (seed 12345, chunks 206,-138 and -3,12 and 66,48).
+    check(startOrder({{201, -138}, {204, -139}}) == std::vector<std::size_t>{0, 1} && startOrder({{204, -139}, {201, -138}}) == std::vector<std::size_t>{1, 0} &&
+              startOrder({{-3, 10}, {-1, 14}}) == std::vector<std::size_t>{1, 0} && startOrder({{65, 49}, {69, 47}}) == std::vector<std::size_t>{0, 1},
+          "not in the game's order", "structure starts");
+    {  // Chunks with their own features alone that are the same as the game's, block for block (26.4.1, tools/worldgen_truth/world.py): a bamboo jungle, mineshafts
+       // that cross, clay pools and moss. A new hash needs that comparison again (Falcon --compare-reference).
+        std::uint64_t h = 1469598103934665603ull;
+        for (const auto& [cx, cz] : {std::pair{-97, 25}, std::pair{-88, 22}, std::pair{66, 48}, std::pair{206, -138}, std::pair{-9, 12}, std::pair{3, 6}}) {
+            const auto chunk = pipeline->featuresAlone(cx, cz);
+            for (int y = kMinY; y < kMaxY; ++y)
+                for (int i = 0; i < 256; ++i) h = (h ^ static_cast<std::uint64_t>(chunk->at(i & 15, y, i >> 4))) * 1099511628211ull;
+        }
+        std::printf("  6 chunks with their features alone hash to %016llx\n", static_cast<unsigned long long>(h));
+        check(h == 0xb05e750b0fccc927ull, "the blocks are not the game's", "6 chunks with their features alone");
+        h = 1469598103934665603ull;  // the Ice Caves, the same way: crevasses, icicles, crystals, ores
+        for (const auto& [cx, cz] : {std::pair{42, 42}, std::pair{45, 45}, std::pair{48, 48}}) {
+            const auto chunk = pipeline->featuresAlone(cx, cz);
+            for (int y = kMinY; y < kMaxY; ++y)
+                for (int i = 0; i < 256; ++i) h = (h ^ static_cast<std::uint64_t>(chunk->at(i & 15, y, i >> 4))) * 1099511628211ull;
+        }
+        std::printf("  3 Ice Caves chunks hash to %016llx\n", static_cast<unsigned long long>(h));
+        check(h == 0x3186502977e3d087ull, "the blocks are not the game's", "3 Ice Caves chunks");
+    }
+    if (const auto hut = pipeline->locate(pipeline->structures().structuresNamed("minecraft:swamp_hut"), 0, 64, 0)) {  // a swamp hut's witch and her cat
+        std::set<std::string> who;
+        for (int cz = (hut->z >> 4) - 1; cz <= (hut->z >> 4) + 1; ++cz) {
+            for (int cx = (hut->x >> 4) - 1; cx <= (hut->x >> 4) + 1; ++cx) {
+                worldgen::ChunkExtras extras;
+                (void)pipeline->generate(cx, cz, extras);
+                for (const auto& l : extras.loot) {
+                    if (l.entity) who.insert(l.entity->getString("id"));
+                }
+            }
+        }
+        check(who.count("minecraft:witch") == 1 && who.count("minecraft:cat") == 1, "no witch or no cat", "swamp hut");
+    }
+    if (const auto city = pipeline->locate(pipeline->structures().structuresNamed("minecraft:ancient_city"), 0, 64, 0)) {  // the same for the deep dark: the sculk patches
+        std::uint64_t h = 1469598103934665603ull;
+        int sculk = 0;
+        for (int cz = (city->z >> 4) - 3; cz <= (city->z >> 4) + 3; ++cz) {
+            for (int cx = (city->x >> 4) - 3; cx <= (city->x >> 4) + 3; ++cx) {
+                worldgen::ChunkExtras extras;
+                const auto chunk = pipeline->generate(cx, cz, extras);
+                for (int y = kMinY; y < 0; ++y) {
+                    for (int i = 0; i < 256; ++i) {
+                        const Block b = chunk->at(i & 15, y, i >> 4);
+                        h = (h ^ static_cast<std::uint64_t>(b)) * 1099511628211ull;
+                        sculk += blocks.type(b).name.starts_with("sculk");
+                    }
+                }
+            }
+        }
+        std::printf("  49 chunks round the ancient city at %d, %d hash to %016llx, %d sculk blocks\n", city->x, city->z, static_cast<unsigned long long>(h), sculk);
+        check(sculk > 1000 && h == 0x7ccd57c0fa734500ull, "the deep dark is not as before", "49 chunks");
+    }
+    if (const auto support = BlockSupport::loadFromGameData(dataDir, blocks, error)) {  // a mangrove starts only where its propagule would stand
+        const auto block = [&](const char* name) { return blocks.find(name).value(); };
+        {  // a young pitcher crop is one block, and stays when the one beside it changes; a grown one needs its upper half
+            const Block crop = block("pitcher_crop"), soil = block("farmland");
+            const auto at = [&](int, int y, int) { return y < 60 ? soil : Block::Air; };
+            check(!support->isLowerHalf(crop) && support->afterNeighborChange(crop, 0, 60, 0, at) == crop, "a young one goes", "pitcher crop");
+            const Block grown = blocks.with(crop, "age", "3");
+            check(support->isLowerHalf(grown) && support->afterNeighborChange(grown, 0, 60, 0, at) != grown, "half a grown one stays", "pitcher crop");
+        }
+        const Block planted = block("mangrove_propagule"), hanging = blocks.with(planted, "hanging", "true");
+        const auto on = [&](Block p, Block neighbour) { return support->canSurvive(p, 0, 70, 0, [&](int, int, int) { return neighbour; }); };
+        check(on(planted, block("mud")) && on(planted, block("clay")) && !on(planted, block("water")) && !on(planted, block("mangrove_leaves")), "on the wrong soil",
+              "mangrove_propagule");
+        check(on(hanging, block("mangrove_leaves")) && !on(hanging, block("mud")), "not under its leaves", "hanging mangrove_propagule");
+    }
+    {  // A swamp's plants stand where they may: lily pads on water or ice, no mushrooms on grass under the open sky.
+        const auto hut = pipeline->locate(pipeline->structures().structuresNamed("minecraft:swamp_hut"), 0, 64, 0);
+        check(hut.has_value(), "not found from 0, 0", "swamp_hut");
+        int pads = 0, floating = 0, onGrass = 0;
+        for (int cz = hut ? (hut->z >> 4) - 4 : 1; hut && cz <= (hut->z >> 4) + 4; ++cz) {
+            for (int cx = (hut->x >> 4) - 4; cx <= (hut->x >> 4) + 4; ++cx) {
+                worldgen::ChunkExtras extras;
+                const auto chunk = pipeline->generate(cx, cz, extras);
+                const auto open = [&](int i, int y) {  // nothing but air over it
+                    while (++y < kMaxY) {
+                        if (!blocks.isAir(chunk->at(i & 15, y, i >> 4))) return false;
+                    }
+                    return true;
+                };
+                for (int y = kMinY + 1; y < kMaxY; ++y) {
+                    for (int i = 0; i < 256; ++i) {
+                        const std::string& name = blocks.type(chunk->at(i & 15, y, i >> 4)).name;
+                        if (name != "lily_pad" && name != "brown_mushroom") continue;
+                        const std::string& below = blocks.type(chunk->at(i & 15, y - 1, i >> 4)).name;
+                        if (name == "lily_pad") ++pads, floating += !blocks.state(chunk->at(i & 15, y - 1, i >> 4)).has(kStateWater) && below != "ice";  // (seagrass holds water)
+                        else onGrass += below == "grass_block" && open(i, y);
+                    }
+                }
+            }
+        }
+        check(pads > 0 && floating == 0, "lily pads off the water", "swamp");
+        check(onGrass == 0, "mushrooms on open grass", "swamp");
+        std::printf("  swamp: %d lily pads, %d off the water, %d mushrooms on grass\n", pads, floating, onGrass);
+    }
+    const auto rings = pipeline->structures().ringChunks("minecraft:strongholds", context);
+    check(rings.size() == 128, "not 128 of them", "strongholds");
+    for (const auto& [x, z] : {std::pair{0, 0}, {3000, -2000}, {-9000, 700}, {12000, 12000}}) {
+        double best = 1.0e18;
+        std::pair<int, int> nearest;
+        for (const auto& [cx, cz] : rings) {
+            const double dx = cx * 16 + 8 - x, dz = cz * 16 + 8 - z;
+            if (dx * dx + dz * dz < best) best = dx * dx + dz * dz, nearest = {cx, cz};
+        }
+        // (a pipeline of its own: this one has searched them all)
+        const auto fresh = WorldPipeline::create(*generator, blocks, dataDir, cacheDir, 12345, error);
+        const auto found = fresh->locate(fresh->structures().structuresNamed("minecraft:stronghold"), x, 32, z);
+        check(found && found->x >> 4 == nearest.first && found->z >> 4 == nearest.second, "not the nearest one", "strongholds");
+    }
+    return failures;
+}

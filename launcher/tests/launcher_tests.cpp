@@ -1,0 +1,529 @@
+// Tests of the builder's logic: no window, no network (a fake HTTP client answers), nothing outside a temporary folder.
+#include "animation_reader.hpp"
+#include "game_files.hpp"
+#include "http.hpp"
+#include "legacy4j.hpp"
+#include "package.hpp"
+#include "packs.hpp"
+#include "sha1.hpp"
+#include "util.hpp"
+#ifdef _WIN32
+#include "app.hpp"
+#include "wad.hpp"
+#endif
+
+#include "falcon/assets/zip_archive.hpp"
+#include "falcon/render/keyframe_animation.hpp"
+
+#include <nlohmann/json.hpp>
+#include <stb_image_write.h>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <stdlib.h>
+#include <sys/stat.h>
+#define _putenv_s(name, value) setenv((name), (value), 1)  // (the Windows name for it, which the tests use)
+#endif
+
+#include <atomic>
+#include <bit>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <map>
+#include <mutex>
+#include <thread>
+
+using namespace launcher;
+using json = nlohmann::json;
+namespace fs = std::filesystem;
+
+namespace {
+
+int g_failures = 0;
+#define CHECK(condition)                                                                       \
+    do {                                                                                       \
+        if (!(condition)) {                                                                    \
+            std::fprintf(stderr, "FAILED %s:%d: %s\n", __FILE__, __LINE__, #condition);        \
+            ++g_failures;                                                                      \
+        }                                                                                      \
+    } while (0)
+
+// ---- a network that answers from a table ----------------------------------------------------------------------------------
+
+class FakeHttp final : public HttpClient {
+public:
+    struct Call {
+        std::string method, url, body;
+        HttpHeaders headers;
+    };
+    // The replies for "METHOD url", given out in order; the last one repeats.
+    void on(const std::string& method, const std::string& url, std::vector<HttpResponse> replies) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        routes_[method + " " + url] = std::move(replies);
+    }
+    static HttpResponse reply(int status, std::string body) {
+        HttpResponse r;
+        r.status = status;
+        r.body = std::move(body);
+        return r;
+    }
+    static HttpResponse unreachable() {
+        HttpResponse r;
+        r.error = "no internet";
+        return r;
+    }
+    [[nodiscard]] std::vector<Call> calls() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return calls_;
+    }
+    [[nodiscard]] int count(const std::string& method, const std::string& url) const {
+        int n = 0;
+        for (const Call& c : calls()) n += c.method == method && c.url == url ? 1 : 0;
+        return n;
+    }
+    [[nodiscard]] Call last(const std::string& method, const std::string& url) const {
+        Call found;
+        for (const Call& c : calls()) {
+            if (c.method == method && c.url == url) found = c;
+        }
+        return found;
+    }
+
+    HttpResponse request(const std::string& method, const std::string& url, const HttpHeaders& headers, const std::string& body) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        calls_.push_back({method, url, body, headers});
+        return next(method, url);
+    }
+    HttpResponse download(const std::string& url, const fs::path& to, const std::function<void(std::uint64_t, std::uint64_t)>& progress,
+                          const std::atomic<bool>* cancel) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        calls_.push_back({"DOWNLOAD", url, {}, {}});
+        if (cancel != nullptr && cancel->load()) {
+            HttpResponse r;
+            r.error = "cancelled";
+            return r;
+        }
+        HttpResponse r = next("GET", url);
+        if (r.ok()) {
+            std::error_code ec;
+            fs::create_directories(to.parent_path(), ec);
+            std::ofstream out(to, std::ios::binary | std::ios::trunc);
+            out.write(r.body.data(), static_cast<std::streamsize>(r.body.size()));
+            if (progress) progress(r.body.size(), r.body.size());
+        }
+        return r;
+    }
+
+private:
+    HttpResponse next(const std::string& method, const std::string& url) {
+        const auto it = routes_.find(method + " " + url);
+        if (it == routes_.end() || it->second.empty()) return reply(404, "{}");
+        HttpResponse r = it->second.front();
+        if (it->second.size() > 1) it->second.erase(it->second.begin());
+        return r;
+    }
+    mutable std::mutex mutex_;
+    std::map<std::string, std::vector<HttpResponse>> routes_;
+    std::vector<Call> calls_;
+};
+
+fs::path freshFolder(const char* name) {
+    const fs::path dir = fs::temp_directory_path() / (std::string("falcon_launcher_test_") + name);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    return dir;
+}
+
+// ---- a zip, as the platform vendor's client archive is one ------------------------------------------------------------------------------------
+
+std::uint32_t crc32(const std::string& data) {
+    std::uint32_t table[256];
+    for (std::uint32_t i = 0; i < 256; ++i) {
+        std::uint32_t c = i;
+        for (int k = 0; k < 8; ++k) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+        table[i] = c;
+    }
+    std::uint32_t crc = 0xFFFFFFFFu;
+    for (const unsigned char b : data) crc = table[(crc ^ b) & 0xFF] ^ (crc >> 8);
+    return crc ^ 0xFFFFFFFFu;
+}
+
+std::string makeZip(const std::vector<std::pair<std::string, std::string>>& files) {
+    std::string out, central;
+    const auto u16 = [](std::string& s, unsigned v) { s.push_back(static_cast<char>(v & 0xFF)); s.push_back(static_cast<char>((v >> 8) & 0xFF)); };
+    const auto u32 = [&](std::string& s, std::uint32_t v) { u16(s, v & 0xFFFF); u16(s, v >> 16); };
+    for (const auto& [name, data] : files) {
+        const std::uint32_t offset = static_cast<std::uint32_t>(out.size());
+        const std::uint32_t crc = crc32(data);
+        u32(out, 0x04034b50); u16(out, 20); u16(out, 0); u16(out, 0); u16(out, 0); u16(out, 0);
+        u32(out, crc); u32(out, static_cast<std::uint32_t>(data.size())); u32(out, static_cast<std::uint32_t>(data.size()));
+        u16(out, static_cast<unsigned>(name.size())); u16(out, 0);
+        out += name + data;
+        u32(central, 0x02014b50); u16(central, 20); u16(central, 20); u16(central, 0); u16(central, 0); u16(central, 0); u16(central, 0);
+        u32(central, crc); u32(central, static_cast<std::uint32_t>(data.size())); u32(central, static_cast<std::uint32_t>(data.size()));
+        u16(central, static_cast<unsigned>(name.size())); u16(central, 0); u16(central, 0); u16(central, 0); u16(central, 0); u32(central, 0); u32(central, offset);
+        central += name;
+    }
+    const std::uint32_t centralOffset = static_cast<std::uint32_t>(out.size());
+    out += central;
+    u32(out, 0x06054b50); u16(out, 0); u16(out, 0); u16(out, static_cast<unsigned>(files.size())); u16(out, static_cast<unsigned>(files.size()));
+    u32(out, static_cast<std::uint32_t>(central.size())); u32(out, centralOffset); u16(out, 0);
+    return out;
+}
+
+// ---- tests -----------------------------------------------------------------------------------------------------------------------
+
+void test_hash_and_encoding() {
+    CHECK(sha1Hex("abc") == "a9993e364706816aba3e25717850c26c9cd0d89d");
+    CHECK(sha1Hex("") == "da39a3ee5e6b4b0d3255bfef95601890afd80709");
+    const fs::path dir = freshFolder("hash");
+    writeFileAtomic(dir / "f.bin", "abc");
+    CHECK(sha1FileHex(dir / "f.bin") == "a9993e364706816aba3e25717850c26c9cd0d89d" && sha1FileHex(dir / "missing").empty());
+    CHECK(formEncode({{"a b", "c&d=e"}, {"x", "~ok-_."}}) == "a%20b=c%26d%3De&x=~ok-_.");
+    CHECK(urlEncode("é") == "%C3%A9");
+    CHECK(narrow(widen("Falcon é ✓")) == "Falcon é ✓");
+    CHECK(randomHex(8).size() == 16 && randomHex(8) != randomHex(8));
+}
+
+void test_safe_paths_and_urls() {
+    CHECK(GameFiles::isSafeRelativePath("assets/minecraft/lang/en_us.json") && GameFiles::isSafeRelativePath("a"));
+    for (const char* bad : {"", "/etc", "../x", "a/../b", "a//b", "a/./b", "C:/x", "a\\b", "a/", ".."}) CHECK(!GameFiles::isSafeRelativePath(bad));
+    CHECK(isSafeWebUrl("https://www.microsoft.com/link") && !isSafeWebUrl("http://x.com") && !isSafeWebUrl("file:///c:/x") && !isSafeWebUrl("https://x.com/a b") &&
+          !isSafeWebUrl("javascript:alert(1)") && !isSafeWebUrl("https://") && !isSafeWebUrl("https://x.com/\"onclick"));
+}
+
+// ---- the player's files ----------------------------------------------------------------------------------------------------------
+
+std::string number(std::uint64_t value, int bytes, bool bigEndian) {
+    std::string s;
+    for (int i = 0; i < bytes; ++i) s.push_back(static_cast<char>(value >> (8 * (bigEndian ? bytes - 1 - i : i))));
+    return s;
+}
+
+void test_menu_pictures() {
+    const char* names[] = {"structures", "decoration", "Redstone_and_Transport", "Materials", "food", "tools", "brewing", "misc", "armour", "mechanisms", "transport"};
+    std::vector<unsigned char> pixels(32 * 32 * 4, 0);
+    for (std::size_t i = 0; i < pixels.size(); i += 4) pixels[i] = 200, pixels[i + 2] = 10, pixels[i + 3] = 255;
+    std::string png;
+    stbi_write_png_to_func([](void* to, void* data, int size) { static_cast<std::string*>(to)->append(static_cast<const char*>(data), static_cast<std::size_t>(size)); }, &png, 32, 32, 4, pixels.data(), 128);
+    const fs::path dir = freshFolder("mod");
+    std::vector<std::pair<std::string, std::string>> mod;
+    for (const char* n : names) mod.emplace_back("assets/legacy/textures/gui/sprites/icon/" + lowerCase(n) + "_small.png", png);
+    mod.emplace_back("assets/legacy/sounds/focus.ogg", "OggS focus");
+    mod.emplace_back("assets/legacy/sounds/back.ogg", "not a sound");
+    writeFileAtomic(dir / "mod.jar", makeZip(mod));
+    const auto legacy = readLegacy4J(dir / "mod.jar");
+    CHECK(legacy.ok() && legacy->pictures.size() == std::size(names) && legacy->pictures.contains("lce:icon_Redstone_and_Transport"));
+    if (legacy) {
+        CHECK(legacy->pictures.at("lce:icon_food").rgba[0] == 200);
+        CHECK(legacy->sounds.size() == 1 && legacy->sounds.contains("falcon:ui.focus"));
+        const auto on = menuSoundFiles(legacy->sounds), off = menuSoundFiles({});
+        CHECK(on.size() == 2 && on[0].name == "falcon/data/assets/minecraft/sounds/falcon_ui/focus.ogg" && on[1].name == off[0].name);
+        CHECK(std::string(on[1].bytes.begin(), on[1].bytes.end()) == R"({"falcon:ui.focus":{"sounds":["falcon_ui/focus"]}})");
+        CHECK(off.size() == 1 && std::string(off[0].bytes.begin(), off[0].bytes.end()) == "{}");  // (the list is emptied when the mod is taken out)
+    }
+    // the older .jars for 1.21 keep some of it under other names
+    mod[0].first = "assets/legacy/textures/gui/sprites/icon/structures.png";
+    mod.emplace_back("assets/minecraft/sounds/ui/press.ogg", "OggS press");
+    writeFileAtomic(dir / "older.jar", makeZip(mod));
+    const auto older = readLegacy4J(dir / "older.jar");
+    CHECK(older.ok() && older->pictures.contains("lce:icon_structures") && older->sounds.contains("falcon:ui.press"));
+    mod.erase(mod.begin());
+    writeFileAtomic(dir / "other.jar", makeZip(mod));
+    writeFileAtomic(dir / "text.jar", "text");
+    CHECK(readLegacy4J(dir / "other.jar").error.code == "no_art" && readLegacy4J(dir / "text.jar").error.code == "unknown" && !readLegacy4J(dir / "none.jar").ok());
+}
+
+void test_game_files() {
+    const fs::path dir = freshFolder("game");
+    const std::string jar = makeZip({{"assets/minecraft/a.json", "{}"}, {"data/minecraft/b.json", "[]"}, {"com/mojang/Code.class", "code"}, {"assets/../../evil", "no"}});
+    const std::string tables = makeZip({{"registries.json", "{\"r\":1}"}});
+    const std::string sound = "a sound", hash = sha1Hex(sound);
+    const std::string index = R"({"objects":{"minecraft/sounds/x.ogg":{"hash":")" + hash + R"(","size":7},"minecraft/lang/de_de.json":{"hash":")" + hash + R"(","size":7},"icons/i.png":{"hash":")" + hash +
+                              R"(","size":7},"minecraft/../../y":{"hash":")" + hash + R"(","size":7}}})";
+    const GameVersion version{"1.0", "https://v/client.jar", sha1Hex(jar), "7", "https://v/7.json", sha1Hex(index)};
+    const std::string object = "https://resources.download.minecraft.net/" + hash.substr(0, 2) + "/" + hash;
+    const Blob blob{reinterpret_cast<const unsigned char*>(tables.data()), tables.size()};
+    std::atomic<bool> cancel{false};
+    std::string text;
+
+    FakeHttp http;
+    http.on("GET", version.clientUrl, {FakeHttp::reply(200, "not the game"), FakeHttp::reply(200, jar)});
+    http.on("GET", version.indexUrl, {FakeHttp::reply(200, index)});
+    http.on("GET", object, {FakeHttp::reply(200, "changed!"), FakeHttp::reply(200, sound)});
+    GameFiles files(http, dir / "work", blob, version);
+    CHECK(files.prepare(nullptr, nullptr, cancel).error.code == "corrupt" && !fs::exists(dir / "work" / "client.jar"));  // a changed download is refused
+    const auto made = files.prepare(nullptr, nullptr, cancel);
+    CHECK(made.ok() && made->objects.size() == 1 && made->objects[0].first == "minecraft/sounds/x.ogg" && sha1FileHex(made->objects[0].second) == hash);
+    CHECK(readFile(dir / "work" / "1.0" / "assets" / "minecraft" / "a.json", text) && text == "{}" && fs::exists(dir / "work" / "1.0" / "data" / "minecraft" / "b.json") && fs::exists(dir / "work" / "1.0" / "registries.json"));
+    CHECK(!fs::exists(dir / "work" / "1.0" / "com") && !fs::exists(dir / "evil") && !fs::exists(dir / "work" / "evil"));
+    const std::size_t before = http.calls().size();
+    CHECK(files.prepare(nullptr, nullptr, cancel).ok() && http.calls().size() == before);  // nothing is fetched twice
+
+    // from a launcher's folder: nothing is downloaded
+    writeFileAtomic(dir / "mc" / "versions" / "client.jar", jar);
+    writeFileAtomic(dir / "mc" / "assets" / "indexes" / "7.json", index);
+    writeFileAtomic(dir / "mc" / "assets" / "objects" / hash.substr(0, 2) / hash, sound);
+    const GameInstance instance{"a launcher", dir / "mc" / "versions" / "client.jar", dir / "mc" / "assets"};
+    FakeHttp silent;
+    const auto copied = GameFiles(silent, dir / "work2", blob, version).prepare(&instance, nullptr, cancel);
+    CHECK(copied.ok() && silent.calls().empty() && copied->objects[0].second == instance.assets / "objects" / hash.substr(0, 2) / hash);
+    CHECK(instanceFromJar(instance.jar).error.code == "wrong_jar");
+    cancel = true;
+    CHECK(GameFiles(silent, dir / "work3", blob, version).prepare(&instance, nullptr, cancel).error.code == "cancelled");
+}
+
+// A class file as javac makes the game's: one looping animation of 1.5 s, "body" turned (0, -22.5, 1) at 0.52 s and moved (0, 2, 0) by Catmull-Rom.
+std::vector<unsigned char> animationClass(bool stray) {
+    std::vector<unsigned char> pool, code;
+    int count = 1;
+    const auto put = [](std::vector<unsigned char>& to, std::uint32_t v, int n) { while (n-- > 0) to.push_back(static_cast<unsigned char>(v >> (8 * n))); };
+    const auto utf = [&](const std::string& s) { put(pool, 1, 1), put(pool, static_cast<std::uint32_t>(s.size()), 2), pool.insert(pool.end(), s.begin(), s.end()); return count++; };
+    const auto pair = [&](int tag, int a, int b) { put(pool, static_cast<std::uint32_t>(tag), 1), put(pool, static_cast<std::uint32_t>(a), 2), put(pool, static_cast<std::uint32_t>(b), 2); return count++; };
+    const auto single = [&](int tag, int a) { put(pool, static_cast<std::uint32_t>(tag), 1), put(pool, static_cast<std::uint32_t>(a), 2); return count++; };
+    const auto member = [&](const std::string& owner, const std::string& name) { const int c = single(7, utf("net/minecraft/client/animation/" + owner)); return pair(10, c, pair(12, utf(name), utf("()V"))); };
+    const auto op = [&](int o, int index) { put(code, static_cast<std::uint32_t>(o), 1), put(code, static_cast<std::uint32_t>(index), 2); };
+    const auto real = [&](float v) { put(pool, 4, 1), put(pool, std::bit_cast<std::uint32_t>(v), 4); op(0x13, count++); };
+    const auto small = [&](int v) { code.push_back(static_cast<unsigned char>(0x0B + v)); };
+    const int init = utf("<clinit>"), codeName = utf("Code");
+    const int vec[2] = {member("KeyframeAnimations", "degreeVec"), member("KeyframeAnimations", "posVec")}, key = member("Keyframe", "<init>");
+    const int target[2] = {member("AnimationChannel$Targets", "ROTATION"), member("AnimationChannel$Targets", "POSITION")};
+    const int way[2] = {member("AnimationChannel$Interpolations", "LINEAR"), member("AnimationChannel$Interpolations", "CATMULLROM")};
+    const int body = single(8, utf("body"));
+    real(1.5f), op(0xB8, member("AnimationDefinition$Builder", "withLength")), op(0xB6, member("AnimationDefinition$Builder", "looping"));
+    for (int i = 0; i < 2; ++i) {
+        op(0x13, body), op(0xB2, target[i]);
+        code.push_back(0x59), code.push_back(0x03);  // dup, iconst_0
+        if (i == 0) real(0.52f), small(0), real(-22.5f), small(1);
+        else small(0), small(0), small(2), small(0);
+        op(0xB8, vec[i]), op(0xB2, way[i]), op(0xB7, key), code.push_back(0x53);
+        op(0xB6, member("AnimationDefinition$Builder", "addAnimation"));
+    }
+    if (stray) code.push_back(0x60);  // iadd: nothing the game's have
+    op(0xB6, member("AnimationDefinition$Builder", "build")), op(0xB3, member("definitions/WardenAnimation", "WARDEN_DIG")), code.push_back(0xB1);
+    std::vector<unsigned char> out;
+    put(out, 0xCAFEBABE, 4), put(out, 65, 4), put(out, static_cast<std::uint32_t>(count), 2), out.insert(out.end(), pool.begin(), pool.end());
+    put(out, 0, 6), put(out, 0, 2), put(out, 0, 2), put(out, 1, 2);  // no interfaces or fields, one method
+    put(out, 8, 2), put(out, static_cast<std::uint32_t>(init), 2), put(out, 0, 2), put(out, 1, 2), put(out, static_cast<std::uint32_t>(codeName), 2);
+    put(out, static_cast<std::uint32_t>(code.size() + 12), 4), put(out, 8, 2), put(out, 0, 2), put(out, static_cast<std::uint32_t>(code.size()), 4), out.insert(out.end(), code.begin(), code.end());
+    put(out, 0, 4), put(out, 0, 2);
+    return out;
+}
+
+void test_animations() {
+    std::string error;
+    const auto text = falcon::readAnimationClass(animationClass(false), "WardenAnimation", error);
+    CHECK(text == "@WardenAnimation.WARDEN_DIG 1.5 1\nbody R 0.52 0 -22.5 1 l\nbody P 0 0 2 0 c\n");
+    CHECK(!falcon::readAnimationClass(animationClass(true), "WardenAnimation", error) && error == "WardenAnimation: an unexpected instruction");
+    const std::vector<unsigned char> whole = animationClass(false);
+    for (std::size_t n = 0; n + 8 < whole.size(); ++n) CHECK(!falcon::readAnimationClass({whole.begin(), whole.begin() + static_cast<std::ptrdiff_t>(n)}, "x", error));  // cut off anywhere: refused
+
+    // the game reads it back; the others are missing, which it says
+    const fs::path dir = freshFolder("animations");
+    writeFileAtomic(dir / "keyframe-animations.txt", "@Unknown.ONE 1 0\nhead R 0 1 1 1 l\n" + text.value_or(""));
+    CHECK(!falcon::loadKeyframeAnimations(dir) && falcon::kWardenEmerge.channels.empty() && falcon::kWardenDig.looping && falcon::kWardenDig.length == 1.5f && falcon::kWardenDig.channels.size() == 2);
+    const auto& channels = falcon::kWardenDig.channels;
+    CHECK(channels.size() == 2 && channels[0].part == "body" && channels[0].target == 'R' && channels[0].keys.size() == 1 && channels[0].keys[0].time == 0.52f && channels[0].keys[0].y == -22.5f && !channels[0].keys[0].catmullRom);
+    CHECK(channels.size() == 2 && channels[1].target == 'P' && channels[1].keys.size() == 1 && channels[1].keys[0].y == 2.0f && channels[1].keys[0].catmullRom);
+}
+
+void test_package() {
+    const fs::path dir = freshFolder("package");
+    const std::atomic<bool> cancel{false}, stopped{true};
+    const auto bytes = [](const std::string& s) { return std::vector<unsigned char>(s.begin(), s.end()); };
+    writeFileAtomic(dir / "from.ogg", std::string(3000, 'o'));
+    const std::vector<PackageFile> files = {{"falcon/a.json", bytes(std::string(9000, 'a')), {}, false}, {"falcon/s.ogg", {}, dir / "from.ogg", false}, {"falcon/game/options.txt", bytes("ours"), {}, true}, {"empty", {}, {}, false}};
+    CHECK(writeZip(files, dir / "out.zip", nullptr, cancel).ok() && fs::file_size(dir / "out.zip") < 5000 && !fs::exists(dir / "out.zip.part"));
+    const auto zip = falcon::ZipArchive::open(dir / "out.zip");
+    CHECK(zip && zip->entryCount() == 4 && zip->readText("falcon/a.json") == std::string(9000, 'a') && zip->readText("falcon/s.ogg") == std::string(3000, 'o') && zip->readText("empty") == "");
+    CHECK(writeZip(files, dir / "no.zip", nullptr, stopped).error.code == "cancelled" && !fs::exists(dir / "no.zip") && !fs::exists(dir / "no.zip.part"));
+
+    // onto a card with a world on it: the player's own things stay, and what is the same is not written again
+    const fs::path card = dir / "card";
+    std::string text;
+    writeFileAtomic(card / "falcon" / "game" / "options.txt", "theirs");
+    writeFileAtomic(card / "falcon" / "game" / "saves" / "w" / "level.dat", "world");
+    writeFileAtomic(card / "falcon" / "a.json", "old");
+    CHECK(writeFolder(files, card, nullptr, cancel).ok());
+    CHECK(readFile(card / "falcon" / "game" / "options.txt", text) && text == "theirs" && readFile(card / "falcon" / "game" / "saves" / "w" / "level.dat", text) && text == "world");
+    CHECK(readFile(card / "falcon" / "a.json", text) && text == std::string(9000, 'a') && fs::file_size(card / "falcon" / "s.ogg") == 3000);
+    const auto then = fs::file_time_type::clock::now() - std::chrono::hours(5);
+    fs::last_write_time(card / "falcon" / "a.json", then);
+    CHECK(writeFolder(files, card, nullptr, cancel).ok() && fs::last_write_time(card / "falcon" / "a.json") == then);
+}
+
+void test_packs() {
+    const fs::path dir = freshFolder("packs"), card = dir / "card", made = dir / "made.zip";
+    std::atomic<bool> cancel{false};
+    const auto file = [](const char* name, const std::string& text) { return PackageFile{name, std::vector<unsigned char>(text.begin(), text.end()), {}, false}; };
+    const std::string id = gameVersion().id, api = "https://api.modrinth.com/v2/", cdn = "https://cdn.modrinth.com/data/a/b.zip";
+    std::string zip, text;
+
+    FakeHttp http;
+    const std::string search = api + "search?" + formEncode({{"query", "a&b"}, {"facets", R"([["project_type:resourcepack"],["versions:)" + id + R"("],["categories:8x-","categories:16x"]])"}, {"index", "relevance"}, {"limit", "20"}, {"offset", "20"}});
+    http.on("GET", search, {FakeHttp::reply(200, R"({"total_hits":21,"hits":[{"project_id":"P","title":"T","author":"A","description":"D","downloads":5,"icon_url":"https://elsewhere.net/x.png"},{"title":"no id"}]})")});
+    const auto found = searchPacks(http, PackKind::Resource, "a&b", 20);
+    CHECK(found.ok() && (*found)["total"] == 21 && (*found)["items"].size() == 1 && (*found)["items"][0]["id"] == "P" && (*found)["items"][0]["icon"] == "");
+    http.on("GET", search, {FakeHttp::reply(429, "")});
+    CHECK(searchPacks(http, PackKind::Resource, "a&b", 20).error.code == "busy");
+    http.on("GET", search, {FakeHttp::unreachable()});
+    CHECK(searchPacks(http, PackKind::Resource, "a&b", 20).error.code == "network");
+
+    // A data pack: only what the game can load is unpacked, and nothing outside its folder. The newest release is taken, not the beta.
+    CHECK(writeZip({file("pack.mcmeta", "{}"), file("data/x/function/a.mcfunction", "say 1"), file("data/../../evil", "no"), file("data/x/Function/B.txt", "no"), file("assets/x.png", "no")}, made, nullptr, cancel).ok() && readFile(made, zip));
+    const auto versions = [&](const std::string& name, const std::string& url, const std::string& hash, std::uint64_t size) {
+        const auto one = [&](const char* type, const std::string& n) { return json{{"version_type", type}, {"dependencies", json::array({{{"dependency_type", "required"}}})}, {"files", json::array({{{"filename", n}, {"url", url}, {"size", size}, {"primary", true}, {"hashes", {{"sha1", hash}}}}})}}; };
+        return FakeHttp::reply(200, json::array({one("beta", "beta.zip"), one("release", name)}).dump());
+    };
+    const auto address = [&](const char* loader) { return api + "project/P/version?" + formEncode({{"loaders", std::string("[\"") + loader + "\"]"}, {"game_versions", "[\"" + id + "\"]"}, {"include_changelog", "false"}}); };
+    const auto fetch = [&](PackKind kind, const char* world = "My World") { return fetchPack(http, kind, "P", world, dir / "work", nullptr, cancel); };
+    http.on("GET", address("datapack"), {versions("../Pack|1 §.ZIP", cdn, sha1Hex(zip), zip.size())});
+    http.on("GET", cdn, {FakeHttp::reply(200, zip)});
+    const auto data = fetch(PackKind::Data);
+    CHECK(data.ok() && data->needsMore && data->name == "_Pack_1 __" && data->files.size() == 2);
+    CHECK(fetch(PackKind::Data, "").error.code == "world" && fetch(PackKind::Data, "..").error.code == "world");
+    fs::create_directories(card / "falcon" / "game" / "saves" / "My World");
+    CHECK(worldsOnCard(card).empty() && writeFileAtomic(card / "falcon" / "game" / "saves" / "My World" / "level.dat", "x") && worldsOnCard(card) == std::vector<std::string>{"My World"});
+    CHECK(writeFolder(data->files, card, nullptr, cancel).ok() && packsOnCard(card, PackKind::Data, "My World") == std::vector<std::string>{data->name});
+    CHECK(readFile(card / "falcon" / "game" / "saves" / "My World" / "datapacks" / data->name / "data" / "x" / "function" / "a.mcfunction", text) && text == "say 1");
+    CHECK(!removePack(card, PackKind::Data, "My World", "..") && !removePack(card, PackKind::Data, "My World", "") && removePack(card, PackKind::Data, "My World", data->name));
+    CHECK(packsOnCard(card, PackKind::Data, "My World").empty() && fs::exists(card / "falcon" / "game" / "saves" / "My World" / "level.dat"));
+
+    // Its page: only Modrinth's own addresses for pictures, and the file that would be sent.
+    http.on("GET", api + "project/P", {FakeHttp::reply(200, R"({"title":"T","slug":"a/b","body":"# Hi","followers":3,"license":{"id":"MIT","name":""},"gallery":[{"url":"https://cdn.modrinth.com/1","raw_url":"http://x/2"},{"url":"https://x/3"}]})")});
+    const auto page = packPage(http, PackKind::Data, "P");
+    CHECK(page.ok() && (*page)["body"] == "# Hi" && (*page)["license"] == "MIT" && (*page)["web"] == "https://modrinth.com/datapack/a%2Fb" && (*page)["name"] == data->name && (*page)["needsMore"] == true && (*page)["problem"] == "");
+    CHECK(page.ok() && (*page)["gallery"].size() == 1 && (*page)["gallery"][0]["large"] == "https://cdn.modrinth.com/1");
+    CHECK(packPage(http, PackKind::Data, "none").error.code == "service");
+
+    // A resource pack stays a .zip.
+    http.on("GET", address("minecraft"), {versions("Nice.zip", cdn, sha1Hex(zip), zip.size())});
+    const auto look = fetch(PackKind::Resource);
+    CHECK(look.ok() && writeFolder(look->files, card, nullptr, cancel).ok() && sha1FileHex(card / "falcon" / "game" / "resourcepacks" / "Nice.zip") == sha1Hex(zip));
+    CHECK(packsOnCard(card, PackKind::Resource, "") == std::vector<std::string>{"Nice.zip"} && removePack(card, PackKind::Resource, "", "Nice.zip") && packsOnCard(card, PackKind::Resource, "").empty());
+    http.on("GET", address("minecraft"), {versions("Nice.zip", cdn, sha1Hex("other"), 5)});
+    CHECK(fetch(PackKind::Resource).error.code == "corrupt");
+    http.on("GET", address("minecraft"), {versions("Nice.zip", cdn, sha1Hex(zip), 65ull << 20)});
+    CHECK(fetch(PackKind::Resource).error.code == "size");
+    http.on("GET", address("minecraft"), {versions("Nice.zip", "https://elsewhere.net/b.zip", sha1Hex(zip), 5)});
+    CHECK(fetch(PackKind::Resource).error.code == "service");
+    http.on("GET", address("minecraft"), {versions("Nice.jar", cdn, sha1Hex(zip), 5)});
+    CHECK(fetch(PackKind::Resource).error.code == "none");
+
+#ifdef _WIN32
+    // The program: a pack that is sent before a card was chosen asks for one and goes on; the .zip chosen for the game stays chosen.
+    http.on("GET", address("minecraft"), {versions("Nice.zip", cdn, sha1Hex(zip), zip.size())});
+    _putenv_s("FALCON_LAUNCHER_HOME", (dir / "home").string().c_str());
+    std::optional<fs::path> picked;
+    std::string asked;
+    App app(http, {}, {nullptr, [&](const std::string& what) { asked += what + " "; return what == "zip" ? dir / "game.zip" : picked; }});
+    app.handle(R"({"do":"zip"})"), app.handle(R"({"do":"addPack","id":"P"})"), app.wait();
+    CHECK(asked == "zip card " && packsOnCard(card, PackKind::Resource, "").empty());  // (closed without choosing: nothing happens)
+    picked = card;
+    app.handle(R"({"do":"addPack","id":"P"})"), app.wait();
+    const json now = app.state();
+    CHECK(packsOnCard(card, PackKind::Resource, "") == std::vector<std::string>{"Nice.zip"} && now["packs"]["resourcepack"]["status"] == "done" && now["packs"]["resourcepack"]["onCard"][0]["id"] == "P");
+    CHECK(now["output"]["kind"] == "zip" && now["card"].get<std::string>().ends_with("card"));
+    app.handle(R"({"do":"play"})"), app.wait();  // (Firecrest on this PC needs the player's own Minecraft)
+    CHECK(app.state()["play"]["status"] == "error" && !fs::exists(dir / "home" / "play"));
+    CHECK(!startProgram(dir / "nothing.exe", {}));
+    _putenv_s("FALCON_LAUNCHER_HOME", "");
+#endif
+}
+
+#ifdef _WIN32
+// The Accounts tab: nothing without an application id; then an account goes onto the card, and off it.
+void test_accounts() {
+    const std::string kMicrosoft = "https://login.microsoftonline.com/consumers/oauth2/v2.0/", kGame = "https://api.minecraftservices.com/", kId = "069a79f444e94726a5befca90e38aaf5";
+    const fs::path dir = freshFolder("accounts"), card = dir / "card", file = card / "falcon" / "game" / "accounts" / (kId + ".json");
+    fs::create_directories(card);
+    _putenv_s("FALCON_LAUNCHER_HOME", (dir / "home").string().c_str());
+    FakeHttp http;
+    const AppHooks hooks{nullptr, [&](const std::string&) { return std::optional(card); }};
+    {
+        App app(http, {}, hooks);
+        app.handle(R"({"do":"addAccount"})"), app.wait();
+        CHECK(app.state()["accounts"]["offered"] == false && http.calls().empty());
+    }
+    _putenv_s("FALCON_MS_CLIENT_ID", "our-id");
+    App app(http, {}, hooks);
+    app.handle(R"({"do":"addAccount"})"), app.wait();
+    CHECK(app.state()["accounts"]["status"] == "error" && http.calls().empty());  // (the game is not on this card)
+    fs::create_directories(card / "falcon");
+    http.on("POST", kMicrosoft + "devicecode", {FakeHttp::reply(200, R"({"device_code":"dev","user_code":"ABCD1234","verification_uri":"https://www.microsoft.com/link","expires_in":900,"interval":1})")});
+    http.on("POST", kMicrosoft + "token", {FakeHttp::reply(400, R"({"error":"authorization_pending"})"), FakeHttp::reply(200, R"({"access_token":"ms","refresh_token":"kept"})")});
+    const std::string xbox = R"({"Token":"t","DisplayClaims":{"xui":[{"uhs":"h"}]}})";
+    http.on("POST", "https://user.auth.xboxlive.com/user/authenticate", {FakeHttp::reply(200, xbox)});
+    http.on("POST", "https://xsts.auth.xboxlive.com/xsts/authorize", {FakeHttp::reply(200, xbox)});
+    http.on("POST", kGame + "authentication/login_with_xbox", {FakeHttp::reply(200, R"({"access_token":"day-token","expires_in":86400})")});
+    http.on("GET", kGame + "entitlements/mcstore", {FakeHttp::reply(200, R"({"items":[{"name":"game_minecraft"}]})")});
+    http.on("GET", kGame + "minecraft/profile", {FakeHttp::reply(200, "{\"id\":\"" + kId + "\",\"name\":\"Steve\"}")});
+    app.handle(R"({"do":"addAccount"})"), app.wait();
+    json accounts = app.state()["accounts"];
+    CHECK(accounts["status"] == "done" && accounts["text"] == "Steve is on the card." && accounts["onCard"].size() == 1 && accounts["onCard"][0]["name"] == "Steve" && accounts["code"] == "");
+    CHECK(http.last("POST", kMicrosoft + "token").body.find("client_id=our-id") != std::string::npos);
+    std::string text;
+    CHECK(readFile(file, text) && text.find("kept") != std::string::npos && text.find("day-token") == std::string::npos);
+    CHECK(app.state().dump().find("kept") == std::string::npos);  // (the page never gets it)
+    app.handle("{\"do\":\"removeAccount\",\"id\":\"" + kId + "\"}"), app.wait();
+    CHECK(app.state()["accounts"]["onCard"].empty() && !fs::exists(file));
+    http.on("POST", kMicrosoft + "token", {FakeHttp::reply(400, R"({"error":"authorization_pending"})")});  // given up
+    app.handle(R"({"do":"addAccount"})");
+    for (int i = 0; i < 500 && app.state()["accounts"]["status"] != "code"; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    CHECK(app.state()["accounts"]["code"] == "ABCD1234");
+    app.handle(R"({"do":"cancel"})"), app.wait();
+    CHECK(app.state()["accounts"]["status"] == "idle" && !fs::exists(file));
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));  // (its thread sees it and ends)
+    _putenv_s("FALCON_MS_CLIENT_ID", "");
+    _putenv_s("FALCON_LAUNCHER_HOME", "");
+}
+
+void test_channel() {
+    const std::string one(1000, '1'), two(70000, '2');
+    const std::string packed = number(2, 4, true) + number(one.size(), 4, true) + number(two.size(), 4, true) + one + two;
+    const Blob blob{reinterpret_cast<const unsigned char*>(packed.data()), packed.size()};
+    const auto wad = channelWad(blob, WiiKey{1, 2, 3}, std::vector<unsigned char>(2560));
+    CHECK(wad.ok());
+    if (!wad) return;
+    // header, certificates, ticket, metadata, contents: each from a multiple of 64
+    const auto at = [](std::size_t n) { return (n + 63) / 64 * 64; };
+    const std::size_t ticket = 64 + at(2560), metadata = ticket + at(0x2A4), data = metadata + at(0x1E4 + 72);
+    CHECK(wad->size() == data + at(1008) + at(70000));
+    const std::string all(wad->begin(), wad->end());
+    CHECK(sha1Hex(all.substr(ticket + 0x140, 0x2A4 - 0x140)).starts_with("00") && sha1Hex(all.substr(metadata + 0x140, 0x1E4 + 72 - 0x140)).starts_with("00"));
+    CHECK(all.substr(metadata + 0x18C, 8) == std::string("\0\1\0\1FLCN", 8) && toHex(&(*wad)[metadata + 0x1E4 + 16], 20) == sha1Hex(one));
+    CHECK(!channelWad({}, WiiKey{}, {}).ok());
+    const fs::path dir = freshFolder("keys");
+    writeFileAtomic(dir / "keys.bin", std::string(1024, 'k'));
+    CHECK(commonKeyFrom(dir / "keys.bin").error.code == "keys" && commonKeyFrom(dir / "none").error.code == "keys");
+}
+#endif
+
+}  // namespace
+
+int main() {
+    _putenv_s("FALCON_LAUNCHER_NO_BROWSER", "1");
+    std::printf("launcher tests\n");
+    test_hash_and_encoding();
+    test_safe_paths_and_urls();
+    test_menu_pictures();
+    test_game_files();
+    test_animations();
+    test_package();
+    test_packs();
+#ifdef _WIN32
+    test_accounts();
+    test_channel();
+#endif
+    if (g_failures != 0) {
+        std::fprintf(stderr, "%d check(s) failed\n", g_failures);
+        return 1;
+    }
+    std::printf("all launcher tests passed\n");
+    return 0;
+}

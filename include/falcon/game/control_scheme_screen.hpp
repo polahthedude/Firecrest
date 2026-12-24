@@ -1,0 +1,55 @@
+#pragma once
+
+#include "falcon/game/screen_services.hpp"
+#include "falcon/platform/control_schemes.hpp"
+#include "falcon/ui/rect.hpp"
+#include "falcon/ui/screen.hpp"
+
+#include <optional>
+#include <string>
+
+namespace falcon {
+
+// Help & Options, Controls in the console look. The first page is the three schemes to choose from, each with what it needs and whether that
+// is plugged in; from it open the button layout (a tab a scheme, only to look at) and the settings of the scheme in use.
+// Mapping is Help & Options, Advanced, Controller Mapping: the same tabs, each action a row that takes the next button pressed.
+class ControlSchemeScreen : public Screen {
+public:
+    enum class Page { Schemes, Buttons, Settings, Mapping };
+    ControlSchemeScreen(ScreenNavigator& navigator, ScreenServices& services, Page page = Page::Schemes)
+        : Screen(navigator), services_(services), page_(page), viewed_(services.options.controls.scheme) {}
+
+    ~ControlSchemeScreen() override { padCaptureScheme = -1; }
+
+    void render(GuiGraphics& graphics, int mouseX, int mouseY, const FrameTime& time) override;
+    bool keyPressed(int key, int mods) override;
+    bool focusFirst() override;
+    [[nodiscard]] const char* prompts() const override {
+        if (capture_) return " ";  // (every button is an answer: the row stays, empty)
+        return tabbed() ? "A Select|B Back|- Next Scheme" : "A Select|B Back";
+    }
+
+protected:
+    void init() override;
+
+private:
+    [[nodiscard]] Rect frame() const;
+    void initSchemes();
+    void initSettings();
+    void initMapping();
+    void takeButton(double millis);  // while a row waits for its button
+    [[nodiscard]] bool tabbed() const { return page_ == Page::Buttons || page_ == Page::Mapping; }
+    void drawButtons(GuiGraphics& graphics);
+
+    ScreenServices& services_;
+    Page page_;
+    ControlScheme viewed_;  // (the buttons and mapping pages) the tab open
+    ControlScheme shown_ = ControlScheme::Standard;  // what the widgets were made for: made again when the options say another
+    bool shownGyro_ = false;
+    std::optional<PadCapture> capture_;  // (the mapping page) a row waits for its button
+    PadAction waiting_{};
+    double lastMillis_ = 0.0;
+    std::string said_;  // what the last button did
+};
+
+}  // namespace falcon
