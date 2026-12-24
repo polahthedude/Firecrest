@@ -39,6 +39,12 @@ struct GameInstance {
 [[nodiscard]] std::optional<GameInstance> findInstance();
 [[nodiscard]] Result<GameInstance> instanceFromJar(const std::filesystem::path& jar);
 
+// What makes Firecrest's data tables from the game's .jar into a folder (tables.hpp). Another `id`: they are made anew.
+struct TableMaker {
+    std::string id;
+    std::function<Result<bool>(const std::filesystem::path& jar, const std::filesystem::path& into, const ProgressFn& progress, const std::atomic<bool>& cancel)> make;
+};
+
 // The game's files, ready to be put on a console's card.
 struct GameContent {
     std::filesystem::path root;  // assets/, data/ and Falcon's data tables, unpacked: what the PC game takes as --data
@@ -47,10 +53,9 @@ struct GameContent {
 
 class GameFiles {
 public:
-    // Everything is kept in `work`, so a second build only does what is missing. `tables`: the zip of Falcon's data tables
-    // (tools/make_data_tables.ps1).
-    GameFiles(HttpClient& http, std::filesystem::path work, Blob tables, const GameVersion& version = gameVersion())
-        : http_(http), work_(std::move(work)), tables_(tables), version_(version) {}
+    // Everything is kept in `work`, so a second build only does what is missing.
+    GameFiles(HttpClient& http, std::filesystem::path work, TableMaker tables, const GameVersion& version = gameVersion())
+        : http_(http), work_(std::move(work)), tables_(std::move(tables)), version_(version) {}
 
     // From `instance`, or downloaded when it is null (the caller has seen that the account owns the game).
     [[nodiscard]] Result<GameContent> prepare(const GameInstance* instance, const ProgressFn& progress, const std::atomic<bool>& cancel);
@@ -69,7 +74,7 @@ private:
 
     HttpClient& http_;
     std::filesystem::path work_;
-    Blob tables_;
+    TableMaker tables_;
     GameVersion version_;
 };
 

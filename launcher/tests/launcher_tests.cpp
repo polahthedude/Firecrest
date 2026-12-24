@@ -6,6 +6,7 @@
 #include "package.hpp"
 #include "packs.hpp"
 #include "sha1.hpp"
+#include "tables.hpp"
 #include "util.hpp"
 #ifdef _WIN32
 #include "app.hpp"
@@ -239,16 +240,38 @@ void test_menu_pictures() {
     CHECK(readLegacy4J(dir / "other.jar").error.code == "no_art" && readLegacy4J(dir / "text.jar").error.code == "unknown" && !readLegacy4J(dir / "none.jar").ok());
 }
 
+void test_tables() {
+    const std::string sha(40, 'a');
+    const auto one = [&](const char* path, const char* more) { return std::string(R"({"downloads":{"artifact":{"path":")") + path + R"(","sha1":")" + sha + R"(","url":"https://v/x"}})" + more + "}"; };
+    const auto found = parseLibraries(R"({"libraries":[)" + one("a/b/1/b-1.jar", "") + "," + one("a/c/1/c-1-natives.jar", R"(,"rules":[{"action":"allow","os":{"name":"windows"}}])") + "," + one("../evil.jar", "") + "]}");
+    CHECK(found.size() == 1 && found[0].path == "a/b/1/b-1.jar" && found[0].sha1 == sha && parseLibraries("text").empty());
+
+    const fs::path dir = freshFolder("java");
+    const auto install = [&](const fs::path& home, const char* release) {
+        writeFileAtomic(home / "release", release);
+        writeFileAtomic(home / "bin" / "java.exe", "");
+        writeFileAtomic(home / "bin" / "java", "");
+    };
+    install(dir / "jdk-21", "JAVA_VERSION=\"21.0.2\"\nMODULES=\"java.base jdk.compiler\"");
+    install(dir / "jre-25", "JAVA_VERSION=\"25.0.3\"\nMODULES=\"java.base\"");  // (without the compiler)
+    CHECK(javaIn(dir).empty() && javaIn(dir / "none").empty());
+    install(dir / "epsilon" / "windows-x64" / "epsilon", "JAVA_VERSION=\"25.0.1\"\nMODULES=\"java.base jdk.compiler\"");
+    CHECK(javaIn(dir).parent_path().parent_path() == dir / "epsilon" / "windows-x64" / "epsilon");
+}
+
 void test_game_files() {
     const fs::path dir = freshFolder("game");
     const std::string jar = makeZip({{"assets/minecraft/a.json", "{}"}, {"data/minecraft/b.json", "[]"}, {"com/mojang/Code.class", "code"}, {"assets/../../evil", "no"}});
-    const std::string tables = makeZip({{"registries.json", "{\"r\":1}"}});
     const std::string sound = "a sound", hash = sha1Hex(sound);
     const std::string index = R"({"objects":{"minecraft/sounds/x.ogg":{"hash":")" + hash + R"(","size":7},"minecraft/lang/de_de.json":{"hash":")" + hash + R"(","size":7},"icons/i.png":{"hash":")" + hash +
                               R"(","size":7},"minecraft/../../y":{"hash":")" + hash + R"(","size":7}}})";
     const GameVersion version{"1.0", "https://v/client.jar", sha1Hex(jar), "7", "https://v/7.json", sha1Hex(index)};
     const std::string object = "https://resources.download.minecraft.net/" + hash.substr(0, 2) + "/" + hash;
-    const Blob blob{reinterpret_cast<const unsigned char*>(tables.data()), tables.size()};
+    int madeTables = 0;
+    const TableMaker maker{"one", [&](const fs::path& from, const fs::path& into, const ProgressFn&, const std::atomic<bool>&) {
+                               ++madeTables;
+                               return sha1FileHex(from) == sha1Hex(jar) && writeFileAtomic(into / "registries.json", "{}") ? Result<bool>::success(true) : Result<bool>::fail("tables", "no");
+                           }};
     std::atomic<bool> cancel{false};
     std::string text;
 
@@ -256,14 +279,16 @@ void test_game_files() {
     http.on("GET", version.clientUrl, {FakeHttp::reply(200, "not the game"), FakeHttp::reply(200, jar)});
     http.on("GET", version.indexUrl, {FakeHttp::reply(200, index)});
     http.on("GET", object, {FakeHttp::reply(200, "changed!"), FakeHttp::reply(200, sound)});
-    GameFiles files(http, dir / "work", blob, version);
+    GameFiles files(http, dir / "work", maker, version);
     CHECK(files.prepare(nullptr, nullptr, cancel).error.code == "corrupt" && !fs::exists(dir / "work" / "client.jar"));  // a changed download is refused
     const auto made = files.prepare(nullptr, nullptr, cancel);
     CHECK(made.ok() && made->objects.size() == 1 && made->objects[0].first == "minecraft/sounds/x.ogg" && sha1FileHex(made->objects[0].second) == hash);
     CHECK(readFile(dir / "work" / "1.0" / "assets" / "minecraft" / "a.json", text) && text == "{}" && fs::exists(dir / "work" / "1.0" / "data" / "minecraft" / "b.json") && fs::exists(dir / "work" / "1.0" / "registries.json"));
     CHECK(!fs::exists(dir / "work" / "1.0" / "com") && !fs::exists(dir / "evil") && !fs::exists(dir / "work" / "evil"));
     const std::size_t before = http.calls().size();
-    CHECK(files.prepare(nullptr, nullptr, cancel).ok() && http.calls().size() == before);  // nothing is fetched twice
+    CHECK(files.prepare(nullptr, nullptr, cancel).ok() && http.calls().size() == before && madeTables == 1);  // nothing is fetched or made twice
+    const TableMaker broken{"two", [](const fs::path&, const fs::path&, const ProgressFn&, const std::atomic<bool>&) { return Result<bool>::fail("tables", "no"); }};
+    CHECK(GameFiles(http, dir / "work", broken, version).prepare(nullptr, nullptr, cancel).error.code == "tables" && files.prepare(nullptr, nullptr, cancel).ok() && madeTables == 2);
 
     // from a launcher's folder: nothing is downloaded
     writeFileAtomic(dir / "mc" / "versions" / "client.jar", jar);
@@ -271,11 +296,11 @@ void test_game_files() {
     writeFileAtomic(dir / "mc" / "assets" / "objects" / hash.substr(0, 2) / hash, sound);
     const GameInstance instance{"a launcher", dir / "mc" / "versions" / "client.jar", dir / "mc" / "assets"};
     FakeHttp silent;
-    const auto copied = GameFiles(silent, dir / "work2", blob, version).prepare(&instance, nullptr, cancel);
+    const auto copied = GameFiles(silent, dir / "work2", maker, version).prepare(&instance, nullptr, cancel);
     CHECK(copied.ok() && silent.calls().empty() && copied->objects[0].second == instance.assets / "objects" / hash.substr(0, 2) / hash);
     CHECK(instanceFromJar(instance.jar).error.code == "wrong_jar");
     cancel = true;
-    CHECK(GameFiles(silent, dir / "work3", blob, version).prepare(&instance, nullptr, cancel).error.code == "cancelled");
+    CHECK(GameFiles(silent, dir / "work3", maker, version).prepare(&instance, nullptr, cancel).error.code == "cancelled");
 }
 
 // A class file as javac makes the game's: one looping animation of 1.5 s, "body" turned (0, -22.5, 1) at 0.52 s and moved (0, 2, 0) by Catmull-Rom.
@@ -512,6 +537,7 @@ int main() {
     test_hash_and_encoding();
     test_safe_paths_and_urls();
     test_menu_pictures();
+    test_tables();
     test_game_files();
     test_animations();
     test_package();

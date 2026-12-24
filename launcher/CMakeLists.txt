@@ -5,7 +5,6 @@
 # Not part of the ordinary build: it carries the Wii's programs, which are built first (ports/wii/README.md), into FALCON_WII_BUILD_DIR.
 # On other systems there is no window, only what the tests and CI use: the logic, and falcon_fetch_game.
 set(FALCON_WII_BUILD_DIR "${CMAKE_SOURCE_DIR}/build-wii" CACHE PATH "Where falcon_wii_game.dol and falcon_wii_forwarder.dol are")
-set(FALCON_DATA_TABLES_FROM "" CACHE PATH "The folder with Falcon's data tables (empty: the newest complete export on this PC)")
 set(FALCON_LAUNCHER_DIST "${CMAKE_SOURCE_DIR}/dist-launcher" CACHE PATH "Where the finished builder is placed")
 
 # ---------------------------------------------------------------------------
@@ -16,6 +15,7 @@ add_library(falcon_launcher_core STATIC EXCLUDE_FROM_ALL
     src/url.cpp
     src/sha1.cpp
     src/game_files.cpp
+    src/tables.cpp
     src/legacy4j.cpp
     src/package.cpp
     src/packs.cpp
@@ -39,7 +39,7 @@ else()
     target_sources(falcon_launcher_core PRIVATE src/http_posix.cpp)  # (HTTP/1.1 over OpenSSL, with the game's src/platform/tls_http.cpp)
 endif()
 
-# The game's files as a player's computer would get them, for the tests that need them: falcon_fetch_game <folder> <tables.zip>
+# The game's files as a player's computer would get them, for the tests that need them: falcon_fetch_game <folder> <GameTables.java>
 add_executable(falcon_fetch_game EXCLUDE_FROM_ALL src/fetch_game.cpp)
 target_link_libraries(falcon_fetch_game PRIVATE falcon_launcher_core falcon_warnings)
 
@@ -69,25 +69,19 @@ FetchContent_MakeAvailable(webview2)
 set(WV2_LOADER "${webview2_SOURCE_DIR}/build/native/x64/WebView2Loader.dll")
 
 # ---------------------------------------------------------------------------
-# What the program carries: the page, the Wii's game, the contents of its channel, and the data tables.
+# What the program carries: the page, the Wii's game, the contents of its channel, and what makes the data tables.
 # ---------------------------------------------------------------------------
 find_package(Python3 COMPONENTS Interpreter)
 set(UI_PAGE     "${CMAKE_CURRENT_SOURCE_DIR}/ui/index.html")
 set(WII_GAME    "${FALCON_WII_BUILD_DIR}/falcon_wii_game.dol")
 set(WII_FORWARD "${FALCON_WII_BUILD_DIR}/falcon_wii_forwarder.dol")
 set(WII_CHANNEL "${CMAKE_CURRENT_BINARY_DIR}/wii_channel.bin")
-set(DATA_TABLES "${CMAKE_CURRENT_BINARY_DIR}/data_tables.zip")
+set(GAME_TABLES "${CMAKE_CURRENT_SOURCE_DIR}/tables/GameTables.java")
 set(PC_GAME     "${CMAKE_BINARY_DIR}/Falcon.exe")  # (falcon_client)
 add_custom_command(OUTPUT "${WII_CHANNEL}"
     COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_SOURCE_DIR}/ports/wii/make_wad.py" --dol "${WII_FORWARD}" --contents "${WII_CHANNEL}"
     DEPENDS "${WII_FORWARD}" "${CMAKE_SOURCE_DIR}/ports/wii/make_wad.py"
     COMMENT "Packing the Wii channel's contents"
-    VERBATIM)
-add_custom_command(OUTPUT "${DATA_TABLES}"
-    COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File "${CMAKE_SOURCE_DIR}/tools/make_data_tables.ps1" -Out "${DATA_TABLES}" "$<$<BOOL:${FALCON_DATA_TABLES_FROM}>:-From;${FALCON_DATA_TABLES_FROM}>"
-    DEPENDS "${CMAKE_SOURCE_DIR}/tools/make_data_tables.ps1"
-    COMMENT "Packing Falcon's data tables"
-    COMMAND_EXPAND_LISTS
     VERBATIM)
 
 set(LAUNCHER_RC "${CMAKE_CURRENT_BINARY_DIR}/falcon_builder.rc")
@@ -97,7 +91,7 @@ file(GENERATE OUTPUT "${LAUNCHER_RC}" CONTENT
 BUILDER_UI RCDATA \"${UI_PAGE}\"
 WII_GAME RCDATA \"${WII_GAME}\"
 WII_CHANNEL RCDATA \"${WII_CHANNEL}\"
-DATA_TABLES RCDATA \"${DATA_TABLES}\"
+GAME_TABLES RCDATA \"${GAME_TABLES}\"
 PC_GAME RCDATA \"${PC_GAME}\"
 WEBVIEW2_LOADER RCDATA \"${WV2_LOADER}\"
 
@@ -124,9 +118,9 @@ PRODUCTVERSION ${PROJECT_VERSION_MAJOR},${PROJECT_VERSION_MINOR},${PROJECT_VERSI
 }
 ")
 set_source_files_properties("${LAUNCHER_RC}" PROPERTIES GENERATED TRUE
-    OBJECT_DEPENDS "${UI_PAGE};${WII_GAME};${WII_CHANNEL};${DATA_TABLES};${PC_GAME};${WV2_LOADER};${FALCON_ICO}")
+    OBJECT_DEPENDS "${UI_PAGE};${WII_GAME};${WII_CHANNEL};${GAME_TABLES};${PC_GAME};${WV2_LOADER};${FALCON_ICO}")
 # (Its own target so windres gets no -I flags, as with the game's resource file.)
-add_custom_target(falcon_launcher_parts DEPENDS "${WII_CHANNEL}" "${DATA_TABLES}")
+add_custom_target(falcon_launcher_parts DEPENDS "${WII_CHANNEL}")
 add_library(falcon_launcher_rc OBJECT EXCLUDE_FROM_ALL "${LAUNCHER_RC}")
 add_dependencies(falcon_launcher_rc falcon_launcher_parts falcon_client)
 

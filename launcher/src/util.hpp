@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -34,6 +35,9 @@ bool writeFileAtomic(const std::filesystem::path& path, std::string_view content
 [[nodiscard]] bool readFile(const std::filesystem::path& path, std::string& out);
 // Starts a program with these arguments. False when it did not start, or stopped with an error within two seconds. (Windows)
 [[nodiscard]] bool startProgram(const std::filesystem::path& program, const std::vector<std::filesystem::path>& arguments);
+// Runs a program without a window, in `folder`, and waits for it: its exit code, or -1 when it did not start, was cancelled or took over ten minutes. What
+// it prints goes to `output`.
+[[nodiscard]] int runHidden(const std::filesystem::path& program, const std::vector<std::string>& arguments, const std::filesystem::path& folder, const std::filesystem::path& output, const std::atomic<bool>& cancel);
 
 // "https://..." only, no spaces or control characters: what may be handed to the system browser.
 [[nodiscard]] bool isSafeWebUrl(std::string_view url);

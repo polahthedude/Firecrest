@@ -3,6 +3,7 @@
 #include "legacy4j.hpp"
 #include "package.hpp"
 #include "packs.hpp"
+#include "tables.hpp"
 #include "util.hpp"
 #include "wii.hpp"
 
@@ -419,7 +420,7 @@ void App::play() {
     if (options_.pcGame.empty()) return stop({"game", "The PC game is missing from this program."});
     say("working", "Getting the game ready");
     const ProgressFn progress = sparing([&](const Progress& p) { set([&](json& s) { s["play"]["text"] = p.label, s["play"]["done"] = p.done, s["play"]["total"] = p.total; }); });
-    GameFiles games(http_, workFolder(), options_.tables);
+    GameFiles games(http_, workFolder(), tableMaker(http_, workFolder() / "tables", options_.tables));
     const auto content = games.prepare(&*instance_, progress, cancel_);
     if (!content) return stop(content.error);
     // The game reads its sounds beside its other files. (Copies: a link would let a later unpacking write into the player's own Minecraft.)
@@ -472,7 +473,7 @@ void App::build() {
         input.pictures = std::move(found->pictures);
         input.sounds = std::move(found->sounds);
     }
-    GameFiles games(http_, workFolder(), options_.tables);
+    GameFiles games(http_, workFolder(), tableMaker(http_, workFolder() / "tables", options_.tables));
     const auto content = games.prepare(&*instance_, progress, cancel_);
     if (!content) return stop(content.error);
     const auto files = wiiPackage(input, *content, workFolder(), http_, progress, cancel_);

@@ -11,6 +11,7 @@
 #include <openssl/rand.h>
 #include <spawn.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <ctime>
@@ -273,6 +274,57 @@ bool startProgram(const fs::path& program, const std::vector<fs::path>& argument
 #else
     (void)program, (void)arguments;
     return false;
+#endif
+}
+
+int runHidden(const fs::path& program, const std::vector<std::string>& arguments, const fs::path& folder, const fs::path& output, const std::atomic<bool>& cancel) {
+#ifdef _WIN32
+    std::wstring command = L"\"" + program.wstring() + L"\"";
+    for (const std::string& a : arguments) command += L" \"" + widen(a) + L"\"";  // (ours: no quotes or final backslash in them)
+    SECURITY_ATTRIBUTES shared{sizeof(shared), nullptr, TRUE};
+    const HANDLE log = CreateFileW(output.c_str(), GENERIC_WRITE, FILE_SHARE_READ, &shared, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (log == INVALID_HANDLE_VALUE) return -1;
+    // (A job, so that it ends with this program.)
+    const HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit{};
+    limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof(limit));
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = si.hStdError = log;
+    PROCESS_INFORMATION pi{};
+    DWORD code = static_cast<DWORD>(-1);
+    if (CreateProcessW(program.c_str(), command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, folder.c_str(), &si, &pi)) {
+        AssignProcessToJobObject(job, pi.hProcess);
+        ResumeThread(pi.hThread);
+        for (int waited = 0; !cancel.load() && waited < 600; ++waited) {
+            if (WaitForSingleObject(pi.hProcess, 1000) != WAIT_OBJECT_0) continue;
+            GetExitCodeProcess(pi.hProcess, &code);
+            break;
+        }
+        CloseHandle(pi.hThread);
+        TerminateJobObject(job, 1);
+        WaitForSingleObject(pi.hProcess, 5000);  // (its files are let go)
+        CloseHandle(pi.hProcess);
+    }
+    CloseHandle(job);
+    CloseHandle(log);
+    return static_cast<int>(code);
+#else
+    const pid_t child = fork();
+    if (child == 0) {
+        std::vector<char*> words{const_cast<char*>(program.c_str())};
+        for (const std::string& a : arguments) words.push_back(const_cast<char*>(a.c_str()));
+        words.push_back(nullptr);
+        const int log = open(output.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (log < 0 || dup2(log, 1) < 0 || dup2(log, 2) < 0 || chdir(folder.c_str()) != 0) _exit(127);
+        execv(program.c_str(), words.data());
+        _exit(127);
+    }
+    (void)cancel;
+    int status = 0;
+    return child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 #endif
 }
 

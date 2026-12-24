@@ -43,8 +43,8 @@ cmake --preset release
 cmake --build --preset release
 ```
 
-The game ends up in `dist/`. It also needs data tables made from the game, which are not in this repository; [tools/make_data_tables.ps1](tools/make_data_tables.ps1)
-lists them. For the other parts, see [Firecrest Builder](launcher/README.md) and [the Wii version](ports/wii/README.md).
+The game ends up in `dist/`. It also needs tables made from your own copy of the game: [launcher/tables/GameTables.java](launcher/tables/GameTables.java)
+makes them, and Firecrest Builder runs it for you. For the other parts, see [Firecrest Builder](launcher/README.md) and [the Wii version](ports/wii/README.md).
 
 ## Credits and licence
 

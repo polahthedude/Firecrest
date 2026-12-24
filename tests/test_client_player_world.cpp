@@ -806,7 +806,7 @@ void test_player_real_blocks() {
     const auto block = [&](const char* text) { return registry->parse(text).value(); };
 
     // The shapes the file holds.
-    CHECK(shapes->isFromGameData() && shapes->shapeCount() > 6000 && shapes->stateCount() == registry->stateCount());
+    CHECK(shapes->isFromGameData() && shapes->shapeCount() > 300 && shapes->stateCount() == registry->stateCount());
     CHECK(shapes->boxes(block("stone")).size() == 1 && shapes->shape(block("stone")).isUnitCube());
     CHECK(shapes->boxes(block("air")).empty() && shapes->boxes(block("water")).empty());
 

@@ -64,6 +64,16 @@ player's own `.jar` into `falcon/data/keyframe-animations.txt` (`tools/animation
 For the PC game's data folder: `falcon_make_animations <client .jar> <data folder>/keyframe-animations.txt`. Without the file the game runs and says so
 in the log, and those mobs move less.
 
+## The data tables
+
+Firecrest reads some 17 tables that no file of the game holds: what each block and item is, block shapes, the mobs' models, the creative inventory. They are
+made on the player's PC from the player's own copy. `tables/GameTables.java` asks the game's own classes and writes them; the builder
+(`src/tables.cpp`) runs it once, hidden, in about 10 seconds. It needs the game's libraries and a Java 25 with its compiler. Both come from the player's
+launcher if it has them, else from Mojang (up to 75 MB and 100 MB, checked against their hashes, deleted afterwards). The first time needs the internet.
+`FALCON_LAUNCHER_FETCH_JAVA=1` always fetches Java (for tests).
+
+For development, `falcon_fetch_game <folder> launcher/tables/GameTables.java` makes a whole data folder, with the game's files and sounds.
+
 ## Build
 
 Build the Wii's programs first (`ports/wii/README.md`), so that `build-wii/` has `falcon_wii_game.dol` and `falcon_wii_forwarder.dol`. Then,
@@ -74,8 +84,8 @@ cmake --preset release
 cmake --build --preset launcher
 ```
 
-The result is `dist-launcher\FirecrestBuilder.exe` (16 MB, one file). It carries the page, the Wii's programs, WebView2's loader and Firecrest's data
-tables (`tools/make_data_tables.ps1`; from a complete export on this PC, or `-DFALCON_DATA_TABLES_FROM=<folder>`). It carries nothing of the
+The result is `dist-launcher\FirecrestBuilder.exe` (25 MB, one file). It carries the page, the PC game, the Wii's programs, WebView2's loader and the source of
+the table maker (below). It carries nothing of the
 game, no console keys and no certificates: Nintendo's public certificates are fetched from its update server and checked against a hash.
 
 **It closes at once:** a file built from a sandboxed tool in a folder labelled "low" runs with low rights and cannot write its settings. After each such build:

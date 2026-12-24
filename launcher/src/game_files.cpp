@@ -159,33 +159,30 @@ Result<std::vector<GameFiles::AssetObject>> GameFiles::parseAssetIndex(const std
     return R::success(std::move(objects));
 }
 
-// The jar's assets and data, and the data tables, into work_/<version>. The marker is written last.
+// The data tables, then the jar's assets and data, into work_/<version>. The marker is written last.
 Result<bool> GameFiles::unpack(const fs::path& jar, const ProgressFn& progress, const std::atomic<bool>& cancel) {
     using R = Result<bool>;
-    const std::vector<unsigned char> tableBytes(tables_.data, tables_.data + tables_.size);
     const fs::path dir = work_ / version_.id, marker = dir / "unpacked.json";
-    const std::string wanted = json{{"jar", version_.clientSha1}, {"animations", 1}, {"tables", sha1Hex({reinterpret_cast<const char*>(tableBytes.data()), tableBytes.size()})}}.dump();
+    const std::string wanted = json{{"jar", version_.clientSha1}, {"animations", 1}, {"tables", tables_.id}}.dump();
     std::string have;
     if (readFile(marker, have) && have == wanted) return R::success(true);
     std::error_code ec;
     fs::remove_all(dir, ec);  // (another version of the tables, or an unpacking that was broken off)
     const auto game = falcon::ZipArchive::open(jar);
-    const auto tables = falcon::ZipArchive::fromBytes(tableBytes);
-    if (!game || !tables) return R::fail("corrupt", !game ? "The game's .jar could not be opened." : "Firecrest's data tables are missing from this program.");
+    if (!game) return R::fail("corrupt", "The game's .jar could not be opened.");
+    fs::create_directories(dir, ec);
+    if (const auto made = tables_.make(jar, dir, progress, cancel); !made) return made;
     Throttle throttle(progress);
-    std::vector<std::pair<const falcon::ZipArchive*, std::string>> todo;
+    std::vector<std::string> todo;
     for (std::string& name : game->entryNames()) {
-        if ((name.starts_with("assets/") || name.starts_with("data/")) && isSafeRelativePath(name)) todo.emplace_back(&*game, std::move(name));
-    }
-    for (std::string& name : tables->entryNames()) {
-        if (isSafeRelativePath(name)) todo.emplace_back(&*tables, std::move(name));
+        if ((name.starts_with("assets/") || name.starts_with("data/")) && isSafeRelativePath(name)) todo.push_back(std::move(name));
     }
     for (std::size_t i = 0; i < todo.size(); ++i) {
         if (cancel.load()) return R::fail("cancelled", "Cancelled.");
         throttle.report({"Unpacking the game's files", i, todo.size()});
-        const auto bytes = todo[i].first->read(todo[i].second);
-        if (!bytes) return R::fail("corrupt", "Could not unpack " + todo[i].second + ".");
-        if (!writeFile(dir / fs::path(widen(todo[i].second)), *bytes)) return R::fail("disk", "Cannot write to " + narrow(dir.wstring()) + " (is the disk full?).");
+        const auto bytes = game->read(todo[i]);
+        if (!bytes) return R::fail("corrupt", "Could not unpack " + todo[i] + ".");
+        if (!writeFile(dir / fs::path(widen(todo[i])), *bytes)) return R::fail("disk", "Cannot write to " + narrow(dir.wstring()) + " (is the disk full?).");
     }
     std::string error;
     const auto animations = falcon::readAnimations(*game, error);  // (the mobs' keyframes, which the game keeps in its code)

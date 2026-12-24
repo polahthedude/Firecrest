@@ -21,7 +21,7 @@
 namespace launcher {
 
 struct AppOptions {
-    Blob wiiGame, wiiChannel, tables, pcGame;
+    Blob wiiGame, wiiChannel, tables, pcGame;  // (tables: launcher/tables/GameTables.java, what makes them)
 };
 
 // What the app asks of its window. All may be empty (the tests, a build from the command line).

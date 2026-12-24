@@ -89,7 +89,7 @@ void whenLoaded(WebHost& host, const std::function<void()>& then, int waited = 0
 int run(HINSTANCE instance, const Args& args) {
     logLine("Firecrest Builder " FALCON_LAUNCHER_VERSION " starting");
     const std::unique_ptr<HttpClient> http = makeSystemHttpClient("FirecrestBuilder/" FALCON_LAUNCHER_VERSION);
-    AppOptions options{embeddedResource(L"WII_GAME"), embeddedResource(L"WII_CHANNEL"), embeddedResource(L"DATA_TABLES"), embeddedResource(L"PC_GAME")};
+    AppOptions options{embeddedResource(L"WII_GAME"), embeddedResource(L"WII_CHANNEL"), embeddedResource(L"GAME_TABLES"), embeddedResource(L"PC_GAME")};
     if (!args.build.empty()) {
         App app(*http, options, {});
         return buildOnly(app, args);

@@ -1,7 +1,8 @@
-// falcon_fetch_game <folder> <tables.zip>: Minecraft's files from Mojang, as the builder gets them, laid out in <folder>\<version> as the PC
+// falcon_fetch_game <folder> <launcher/tables/GameTables.java>: Minecraft's files from Mojang, as the builder gets them, laid out in <folder>\<version> as the PC
 // game takes them (--data, and assets/ in it): the checks of the world generator against the game's own data need them (CI).
 #include "game_files.hpp"
 
+#include "tables.hpp"
 #include "util.hpp"
 
 #include <cstdio>
@@ -9,7 +10,7 @@
 int main(int argc, char** argv) {
     using namespace launcher;
     if (argc != 3) {
-        std::fputs("usage: falcon_fetch_game <folder> <tables.zip>\n", stderr);
+        std::fputs("usage: falcon_fetch_game <folder> <GameTables.java>\n", stderr);
         return 2;
     }
     std::string tables;
@@ -18,7 +19,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     const auto http = makeSystemHttpClient("FirecrestBuilder/" FALCON_LAUNCHER_VERSION);
-    GameFiles files(*http, argv[1], {reinterpret_cast<const unsigned char*>(tables.data()), tables.size()});
+    GameFiles files(*http, argv[1], tableMaker(*http, std::filesystem::path(argv[1]) / "tables", {reinterpret_cast<const unsigned char*>(tables.data()), tables.size()}));
     const std::atomic<bool> cancel{false};
     const auto content = files.prepare(nullptr, nullptr, cancel);
     if (!content) {
