@@ -17,7 +17,7 @@ public:
         if (r < 0) return false;
         m_.rootRule = r;
         // Each sequence child's reach (MaterialSystem::Impl::childReach)
-        using Reach = MaterialSystem::Impl::Reach;
+        using Reach = Reach;
         std::vector<Reach> memo(m_.rules.size());
         std::vector<char> done(m_.rules.size(), 0);
         const auto condReach = [&](std::int32_t ci) {

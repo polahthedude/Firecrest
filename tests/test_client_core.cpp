@@ -518,6 +518,15 @@ void test_world_sounds() {
 // same kind, and are gone after five minutes.
 void test_item_entities() {
     falcon::Level level = makeFlatLevel();  // the ground's surface is at y = -60
+    {  // a chunk put in another's place, or taken away, is what the next look finds (Level keeps the last ones found)
+        falcon::Level copy = level;
+        const auto other = std::make_shared<falcon::Chunk>();
+        CHECK(copy.chunk({0, 0}) == level.chunk({0, 0}) && copy.chunk({0, 0}) != nullptr);
+        copy.putChunk({0, 0}, other);
+        CHECK(copy.chunk({0, 0}) == other.get() && level.chunk({0, 0}) != other.get() && copy.chunk({4, 0}) == level.chunk({4, 0}));
+        copy.removeChunk({0, 0});
+        CHECK(copy.chunk({0, 0}) == nullptr && level.chunk({0, 0}) != nullptr);
+    }
     const falcon::Item stone = falcon::itemRegistry().find("stone").value();
     falcon::ItemEntities items;
     falcon::ItemEntity& a = items.spawn(falcon::ItemStack(stone, 1), 0.5, -57.0, 0.5, 0.0, 0.0, 0.0, 10, 0.0f);

@@ -162,6 +162,7 @@ struct OverworldGenerator::Workspace {
             } else {
                 for (const std::uint8_t b : cache_) present_[b >> 6] |= std::uint64_t{1} << (b & 63);
             }
+            one_ = std::all_of(cache_.begin(), cache_.end(), [&](std::uint8_t b) { return b == cache_[0]; }) ? cache_[0] : std::uint8_t{0xFF};
         }
         [[nodiscard]] bool mayContain(const std::array<std::uint64_t, 4>& set) const override {
             for (std::size_t i = 0; i < 4; ++i) {
@@ -177,6 +178,7 @@ struct OverworldGenerator::Workspace {
             const bool inside = lx >= 0 && lx + 1 < kW && lz >= 0 && lz + 1 < kW && ly >= 0 && ly + 1 < kQ;
             const int first = (lz * kW + lx) * kQ + ly;
             if (inside) {
+                if (one_ != 0xFF) return one_;
                 const std::uint8_t* c = &cache_[static_cast<std::size_t>(first)];
                 const std::uint8_t b = c[0];
                 if (b != 0xFF && b == c[1] && b == c[kQ] && b == c[kQ + 1] && b == c[kW * kQ] && b == c[kW * kQ + 1] && b == c[(kW + 1) * kQ] && b == c[(kW + 1) * kQ + 1]) return b;
@@ -207,6 +209,7 @@ struct OverworldGenerator::Workspace {
         BiomeSource::Context* ctx_ = nullptr;
         int baseQx_ = 0, baseQz_ = 0;
         std::array<std::uint64_t, 4> present_{};
+        std::uint8_t one_ = 0xFF;  // the biome of every cell, 0xFF where there are more
         std::array<std::uint8_t, static_cast<std::size_t>(kW) * kW * kQ> cache_{};
         std::array<std::uint32_t, static_cast<std::size_t>(kW) * kW * kQ> corners_{};  // zoomCorner of each cell, 0: not asked for yet
     };

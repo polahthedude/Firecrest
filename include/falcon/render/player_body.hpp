@@ -117,7 +117,9 @@ private:
     std::array<EntityPart, 4> armorModelsSlim_;
     std::array<bool, 4> haveArmorSlim_{};
     std::map<int, std::unique_ptr<Texture2D>> skins_;  // the default skins, loaded when a player wears one; null for one that cannot be read
-    const Texture2D& skinTexture(int index);
+public:
+    const Texture2D& skinTexture(int index);  // (BodyPose::skin's)
+private:
     EntityPart capeModel_;          // the cape (ns:player#cape)
     bool haveCape_ = false;
     EntityPart elytraModel_;        // the wings (ns:elytra#main)

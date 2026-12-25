@@ -425,12 +425,16 @@ struct Mesher {
         // Where the light is uneven the quad's diagonal follows the brighter pair of corners, as in the game, so the
         // dark corner does not smear across the face.
         const int first = (corners[0].ao + corners[2].ao > corners[1].ao + corners[3].ao) ? 1 : 0;
+        // A merged face laps an eighth of a pixel of its picture over what is beside it. Its long edges run past the corners of smaller faces, and where
+        // a corner is rounded to the screen's grid (a 16th of a pixel on the Wii) a hole can open: by count some 90 pixels a frame, 0.2 so. (Counted
+        // in a model of it; Dolphin never showed one: Ty's Wii has to say.) See-through ones stay as they are: a lap would be blended twice.
+        const double lap = type == RenderType::Opaque && (w > 1 || h > 1) ? 1.0 / 128.0 : 0.0;
         for (int k = 0; k < 4; ++k) {
             const int i = (first + k) & 3;
             const int* sel = kFaceCorners[face][i];
-            const double x = sel[0] ? hi[0] : lo[0];
-            const double y = sel[1] ? hi[1] : lo[1];
-            const double z = sel[2] ? hi[2] : lo[2];
+            const double x = sel[0] ? hi[0] + (f.n == 0 ? 0.0 : lap) : lo[0] - (f.n == 0 ? 0.0 : lap);
+            const double y = sel[1] ? hi[1] + (f.n == 1 ? 0.0 : lap) : lo[1] - (f.n == 1 ? 0.0 : lap);
+            const double z = sel[2] ? hi[2] + (f.n == 2 ? 0.0 : lap) : lo[2] - (f.n == 2 ? 0.0 : lap);
             double u = 0, v = 0;
             naturalUv(face, x, y, z, u, v);
             const Corner& c = corners[i];

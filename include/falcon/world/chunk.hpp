@@ -129,8 +129,8 @@ struct ChunkPosHash {
 // The chunks that are loaded. Only the main thread touches it; other threads work on SectionPtr snapshots.
 class Level {
 public:
-    void putChunk(ChunkPos pos, std::shared_ptr<Chunk> chunk) { chunks_[pos] = std::move(chunk); }
-    void removeChunk(ChunkPos pos) { chunks_.erase(pos); }
+    void putChunk(ChunkPos pos, std::shared_ptr<Chunk> chunk) { recent_.clear(), chunks_[pos] = std::move(chunk); }
+    void removeChunk(ChunkPos pos) { recent_.clear(), chunks_.erase(pos); }
     [[nodiscard]] Chunk* chunk(ChunkPos pos);
     [[nodiscard]] const Chunk* chunk(ChunkPos pos) const;
     [[nodiscard]] bool isLoaded(int blockX, int blockZ) const;
@@ -167,7 +167,24 @@ public:
     }
 
 private:
+    // The chunks found last, by the low bits of their place: a mob asks for the same one dozens of times a tick. A copy starts without any.
+    struct Recent {
+        struct Entry {
+            ChunkPos pos;
+            Chunk* chunk = nullptr;
+        };
+        std::array<Entry, 16> at{};
+        Recent() = default;
+        Recent(const Recent&) {}
+        Recent(Recent&& o) noexcept { o.clear(); }
+        Recent& operator=(const Recent&) { return clear(), *this; }
+        Recent& operator=(Recent&& o) noexcept { return clear(), o.clear(), *this; }
+        void clear() { at.fill({}); }
+    };
+    [[nodiscard]] Chunk* find(ChunkPos pos) const;
+
     std::unordered_map<ChunkPos, std::shared_ptr<Chunk>, ChunkPosHash> chunks_;
+    mutable Recent recent_;
 };
 
 // Floor division by 16 (so -1 is chunk -1, not 0).

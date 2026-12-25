@@ -1271,6 +1271,9 @@ void test_local_containers() {
         plain.components = "[enchantment_glint_override=true]";
         pick.components = "{\"minecraft:enchantments\":{\"minecraft:efficiency\":1},\"minecraft:enchantment_glint_override\":0b}";
         CHECK(hasFoil(plain) && !hasFoil(pick));
+        for (const char* bottle : {"potion", "splash_potion", "lingering_potion"}) {  // (a potion shines, one without an effect does not)
+            CHECK(hasFoil(makePotionStack(bottle, "healing")) && !hasFoil(makePotionStack(bottle, "water")) && !hasFoil(makePotionStack(bottle, "awkward")));
+        }
 
         const auto id = [](const char* n) { return itemId(itemNamed(n)); };
         std::vector<EnchantmentDef> defs(3);

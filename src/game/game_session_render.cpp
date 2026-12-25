@@ -1,3 +1,4 @@
+#include "falcon/net/session_auth.hpp"
 #include "falcon/game/game_session.hpp"
 #include "falcon/world/hazards.hpp"
 #include "falcon/platform/control_schemes.hpp"
@@ -852,9 +853,23 @@ void GameSession::renderWorld(int framebufferWidth, int framebufferHeight) {
             frame.useOffhand = usedSlot_ == Inventory::kOffhand;
             frame.useRemaining = static_cast<float>(useTicksLeft_) - static_cast<float>(partialTick_) + 1.0f;
         }
+        BodyPose worn;
+        wearOwnSkin(worn);
+        const Texture2D* const skin = worn.customSkin != nullptr ? worn.customSkin : body_ ? &body_->skinTexture(worn.skin) : nullptr;
+        hand_.setSkin(skin, worn.customSkin != nullptr ? worn.customSlim : worn.skin >= 0 && worn.skin < 9);
         hand_.render(renderer_, frame);
     }
     renderer_.endFrame();
+}
+
+// The account's own skin once it has come; until then (and with no network) the default one its id gives, as the game picks it. No account: the plain Steve.
+void GameSession::wearOwnSkin(BodyPose& pose) {
+    if (net::Uuid id{}; net::parseUuid(services_.playerUuid, id)) pose.skin = net::defaultSkinOf(id);
+    if (const char* skin = std::getenv("FALCON_BODY_SKIN")) pose.skin = std::atoi(skin);  // (tests: one of the default skins, 0-17)
+    if (const auto texture = skinTextures_.find(localSkinHash_); !localSkinHash_.empty() && texture != skinTextures_.end()) {
+        pose.customSkin = texture->second.get();
+        pose.customSlim = skinSlim_[localSkinHash_];
+    }
 }
 
 // How the player stands and what they wear (AvatarRenderState): for F5, and for the inventory's figure.
@@ -890,13 +905,7 @@ BodyPose GameSession::selfPose() {
     }
     pose.ageTicks = playerAgeTicks_ + partialTick_;
     pose.parts = services_.options.modelParts;
-    if (const char* skin = std::getenv("FALCON_BODY_SKIN")) pose.skin = std::atoi(skin);  // (tests: one of the default skins, 0-17)
-    if (!localSkinHash_.empty()) {  // the account's own skin
-        if (const auto texture = skinTextures_.find(localSkinHash_); texture != skinTextures_.end()) {
-            pose.customSkin = texture->second.get();
-            pose.customSlim = skinSlim_[localSkinHash_];
-        }
-    }
+    wearOwnSkin(pose);
     pose.swimAmount = swimAmountOld_ + (swimAmount_ - swimAmountOld_) * t;
     pose.visuallySwimming = player_.isVisuallySwimming();
     if (player_.fallFlying) poseGliding(pose, static_cast<float>(player_.fallFlyTicks) + t, player_.yaw, player_.pitch, player_.vx, player_.vy, player_.vz);

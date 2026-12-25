@@ -1637,6 +1637,7 @@ private:
     // What is worn on a head and is no helmet (a skull, a pumpkin, a banner): CustomHeadLayer.
     void drawWornHead(const ItemStack& worn, const BodyHands& body, int sky, int block, const Matrix4f* viewProj = nullptr);
     [[nodiscard]] BodyPose selfPose();
+    void wearOwnSkin(BodyPose& pose);  // the skin this player is seen in: the body, the screens' figure and the hand all take it from here
     void drawSelfItems(const Matrix4f& viewProj, const BodyHands& hands, int sky, int block);
     // Models drawn in a screen: `scale` GUI units a block, the point (0, 0, 0) `down` blocks under the middle of the box, turned by `turn`.
     void drawInScreen(GuiGraphics& g, int x0, int y0, int x1, int y1, float scale, float down, const Matrix4f& turn,
@@ -1754,7 +1755,7 @@ private:
     std::unique_ptr<net::SkinFetcher> localSkins_;                                   // the signed-in account's own skin, looked up at the platform vendor
     std::map<std::string, std::unique_ptr<Texture2D>> skinTextures_;                  // downloaded skins by their hash
     std::map<std::string, bool> skinSlim_;
-    std::string localSkinHash_;                                                        // the skin of this player (empty: the plain Steve)
+    std::string localSkinHash_;                                                        // the skin of this player (empty: not here yet)
     std::unique_ptr<RemoteMenu> remoteMenu_;  // the container a server opened (kept after it is closed, so that nothing points at a menu that is gone)
     std::string remoteMenuTitle_;
     BlockStorages storages_;                                // what the chests, furnaces ... of this world hold

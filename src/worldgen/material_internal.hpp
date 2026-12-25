@@ -102,6 +102,18 @@ struct DeepZone {
     std::vector<DeepLayer> layers;  // of `at`
 };
 
+// Per sequence child: the y it can give a block at, at most, from the vertical gradients, ore veins and
+// above_preliminary_surface in it. A block outside skips it (it would give kNone): ~60k stone blocks a chunk went through every one.
+struct Reach {
+    int lo = std::numeric_limits<int>::min(), hi = std::numeric_limits<int>::max();
+    bool abovePreliminary = false;  // and only at or over the column's preliminary surface
+};
+// A child of a sequence that can give a block in this chunk.
+struct LiveChild {
+    std::int32_t rule = -1;
+    Reach reach;
+};
+
 }  // namespace material_detail
 using namespace material_detail;
 
@@ -124,6 +136,10 @@ struct MaterialSystem::Workspace::Impl {
     DeepZone deep, buried;                      // for the condPossible they were made with
     std::vector<std::int32_t> depths;           // the stone depth conditions that `buried` counts as not met
     std::vector<std::uint8_t> deepFor;
+    // The children of every sequence without those that wait for a biome the chunk has not got (each block asked them all), for the same
+    // condPossible: a sequence's start where they start in childIndex, and `liveCount` says how many are left, by rule.
+    std::vector<LiveChild> live;
+    std::vector<std::int32_t> liveCount;
     std::vector<DensityCells> volumeCells;      // by volume: its cells without a vein (their values are not written)
 };
 
@@ -155,13 +171,7 @@ struct MaterialSystem::Impl {
     std::vector<OreVein> veins;
     std::vector<VolumeSlot> volumeSlots;  // unique density functions evaluated over (part of) the chunk volume
     std::int32_t rootRule = -1;
-    // Per sequence child (parallel to childIndex): the y it can give a block at, at most, from the vertical gradients, ore veins and
-    // above_preliminary_surface in it. A block outside skips it (it would give kNone): ~60k stone blocks a chunk went through every one.
-    struct Reach {
-        int lo = std::numeric_limits<int>::min(), hi = std::numeric_limits<int>::max();
-        bool abovePreliminary = false;  // and only at or over the column's preliminary surface
-    };
-    std::vector<Reach> childReach;
+    std::vector<Reach> childReach;  // (parallel to childIndex)
     enum class Flat { NoBlock, Gives, Unknown };
     // `depths`: null under the preliminary surface; else the zone is `buried`, and it takes the stone depth conditions met.
     [[nodiscard]] Flat flattenDeep(std::int32_t ri, int y, const std::vector<std::uint8_t>& condPossible, DeepRule& out, std::vector<std::int32_t>* depths) const {
@@ -343,15 +353,37 @@ struct MaterialSystem::Impl {
         return v.filler;
     }
 
+    // Whether a rule can give a block anywhere in a chunk with those biomes.
+    [[nodiscard]] bool canGive(std::int32_t ri, const std::vector<std::uint8_t>& condPossible) const {
+        const RuleNode& r = rules[static_cast<std::size_t>(ri)];
+        if (r.kind == RuleKind::Condition) return condPossible[static_cast<std::size_t>(r.a)] != 0 && canGive(r.b, condPossible);
+        if (r.kind != RuleKind::Sequence) return true;
+        for (std::int32_t i = 0; i < r.b; ++i) {
+            if (canGive(childIndex[static_cast<std::size_t>(r.a + i)], condPossible)) return true;
+        }
+        return false;
+    }
+    void findLive(Workspace::Impl& w) const {
+        w.live.resize(childIndex.size());
+        w.liveCount.assign(rules.size(), 0);
+        for (std::size_t ri = 0; ri < rules.size(); ++ri) {
+            const RuleNode& r = rules[ri];
+            if (r.kind != RuleKind::Sequence) continue;
+            std::int32_t& n = w.liveCount[ri];
+            for (std::int32_t i = r.a; i < r.a + r.b; ++i) {
+                if (canGive(childIndex[static_cast<std::size_t>(i)], w.condPossible)) w.live[static_cast<std::size_t>(r.a + n++)] = {childIndex[static_cast<std::size_t>(i)], childReach[static_cast<std::size_t>(i)]};
+            }
+        }
+    }
+
     [[nodiscard]] Block apply(std::int32_t ri, Ctx& c) const {
         const RuleNode& r = rules[static_cast<std::size_t>(ri)];
         switch (r.kind) {
             case RuleKind::Sequence: {
-                const std::int32_t* kids = &childIndex[static_cast<std::size_t>(r.a)];
-                const Reach* reach = &childReach[static_cast<std::size_t>(r.a)];
-                for (std::int32_t i = 0; i < r.b; ++i) {
-                    if (c.y < reach[i].lo || c.y > reach[i].hi || (reach[i].abovePreliminary && c.y < c.minSurface)) continue;
-                    const Block b = apply(kids[i], c);
+                const LiveChild* kid = c.ws->live.data() + r.a;
+                for (const LiveChild* const end = kid + c.ws->liveCount[static_cast<std::size_t>(ri)]; kid != end; ++kid) {
+                    if (c.y < kid->reach.lo || c.y > kid->reach.hi || (kid->reach.abovePreliminary && c.y < c.minSurface)) continue;
+                    const Block b = apply(kid->rule, c);
                     if (b != kNone) return b;
                 }
                 return kNone;

@@ -14,6 +14,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <string_view>
+#include <unordered_map>
+#include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace falcon {
@@ -190,10 +194,13 @@ constexpr MobSpec kMobs[] = {
 };
 
 const MobSpec* specOf(const std::string& type) {
-    for (const MobSpec& spec : kMobs) {
-        if (type == spec.type) return &spec;
-    }
-    return nullptr;
+    static const std::unordered_map<std::string_view, const MobSpec*> byType = [] {  // (asked several times a frame for each mob)
+        std::unordered_map<std::string_view, const MobSpec*> out;
+        for (const MobSpec& spec : kMobs) out.emplace(spec.type, &spec);
+        return out;
+    }();
+    const auto it = byType.find(type);
+    return it == byType.end() ? nullptr : it->second;
 }
 
 // A layer of a model (a sheep's fleece) follows the limbs of the body: every part takes the pose of the part of the same name.

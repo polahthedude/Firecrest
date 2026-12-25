@@ -515,9 +515,9 @@ void HandRenderer::drawArm(const HandFrame& frame, float side, float swing, floa
 void HandRenderer::drawHand(const HandFrame& frame, bool right, const std::array<double, 16>& placed) {
     M4 pose;
     pose.m = placed;
-    // The arm and its sleeve, from the player model: pivot (+-5, 2 or 2.5, 0), arm 4 (3 slim) wide, 12 tall, 4 deep.
+    // The arm and its sleeve, from the player model: pivot (+-5, 2, 0), arm 4 (3 slim) wide, 12 tall, 4 deep.
     const double w = slim_ ? 3.0 : 4.0;
-    const double pivotY = slim_ ? 2.5 : 2.0;
+    const double pivotY = 2.0;
     const double px = right ? -5.0 : 5.0;
     const double bx = right ? (slim_ ? -2.0 : -3.0) : -1.0;
     std::vector<BoxFace> faces = boxFaces(right ? 40 : 32, right ? 16 : 48, bx, -2.0, -2.0, w, 12.0, 4.0, 0.0);
@@ -562,7 +562,7 @@ void HandRenderer::drawHand(const HandFrame& frame, bool right, const std::array
     gl::UniformMatrix4fv(uProj_, 1, 0, proj.m.data());
     const auto color = lightMapColor(frame.sky, frame.block, frame.brightness);
     gl::Uniform3f(uLight_, color[0], color[1], color[2]);
-    skin_.bind(0);
+    (ownSkin_ != nullptr ? *ownSkin_ : skin_).bind(0);
     gl::Uniform1i(uSkin_, 0);
     gl::BindVertexArray(armVao_);
     gl::BindBuffer(gl::ARRAY_BUFFER, armVbo_);

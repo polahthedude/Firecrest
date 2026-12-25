@@ -66,7 +66,9 @@ void test_mesher() {
     // The block's quads touch only its own cube.
     for (const auto& v : single.opaque) CHECK(v.x >= 5 * kMeshScale && v.x <= 6 * kMeshScale && v.y >= 6 * kMeshScale && v.y <= 7 * kMeshScale && v.z >= 7 * kMeshScale && v.z <= 8 * kMeshScale);
 
-    // A whole layer merges into one top quad that repeats the texture 16x16 times; the sides are 16x1 strips.
+    // A whole layer merges into one top quad that repeats the texture 16x16 times; the sides are 16x1 strips. (Merged faces lap over what is beside
+    // them by a 128th of a block: no holes along their edges.)
+    constexpr int kLap = kMeshScale / 128;
     falcon::SectionBuilder layer;
     layer.fillLayers(0, 1, cb.grassBlock);
     const auto flat = mesh(around(layer.build()));
@@ -77,11 +79,12 @@ void test_mesher() {
         if (v.layer == FakeModels::kGrassTop) {
             ++tops;
             for (std::size_t i = q; i < q + 4; ++i) {
-                CHECK(flat.opaque[i].y == kMeshScale && (flat.opaque[i].u == 0 || flat.opaque[i].u == 16 * kMeshScale) && (flat.opaque[i].v == 0 || flat.opaque[i].v == 16 * kMeshScale));
+                CHECK(flat.opaque[i].y == kMeshScale && (flat.opaque[i].u == -kLap || flat.opaque[i].u == 16 * kMeshScale + kLap) && (flat.opaque[i].v == -kLap || flat.opaque[i].v == 16 * kMeshScale + kLap));
+                CHECK((flat.opaque[i].x == -kLap || flat.opaque[i].x == 16 * kMeshScale + kLap) && (flat.opaque[i].z == -kLap || flat.opaque[i].z == 16 * kMeshScale + kLap));
             }
         } else if (v.layer == FakeModels::kGrassSide) {
             ++sides;
-            for (std::size_t i = q; i < q + 4; ++i) CHECK(flat.opaque[i].v == 15 * kMeshScale || flat.opaque[i].v == 16 * kMeshScale);  // one block tall, from the top down
+            for (std::size_t i = q; i < q + 4; ++i) CHECK(flat.opaque[i].v == 15 * kMeshScale - kLap || flat.opaque[i].v == 16 * kMeshScale + kLap);  // one block tall, from the top down
         } else if (v.layer == FakeModels::kGrassBottom) {
             ++bottoms;
         }

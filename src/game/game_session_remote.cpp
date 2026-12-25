@@ -541,7 +541,7 @@ bool GameSession::connectRemote(const std::string& host, int port, const std::st
     return true;
 }
 
-// Skins that finished downloading are put on the graphics card (here, where there is a context), and the account's own skin goes on the hand too.
+// Skins that finished downloading are put on the graphics card (here, where there is a context), and the account's own skin is noted (wearOwnSkin).
 // What a click hits (MultiPlayerGameMode.attack, the reference game.pick): the nearest of the players and mobs whose box the line from the eye meets within reach. A player's box is 0.6 wide
 // and 1.8 high (1.5 sneaking), a mob's is its type's; arrows in the air are not hit.
 int GameSession::entityUnderCrosshair(const std::array<double, 3>& eye, const std::array<double, 3>& look, double maxDistance, double* distance) const {
@@ -763,7 +763,6 @@ void GameSession::pumpSkins() {
                     localCapeHash_ = d.hash;
                 } else if (!d.cape && own->hash == d.hash) {
                     localSkinHash_ = d.hash;
-                    if (!d.slim) hand_.setSkin(d.image);
                 }
             }
         }

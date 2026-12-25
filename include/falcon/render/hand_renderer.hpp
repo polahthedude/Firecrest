@@ -171,9 +171,10 @@ private:
     ItemIcons& icons_;
     bool slim_ = false;
     Texture2D skin_;
+    const Texture2D* ownSkin_ = nullptr;
 public:
-    // The arm in a skin of the player's own (wide arms: the hand is drawn with the wide arm).
-    void setSkin(const Image& skin) { skin_ = Texture2D(skin, FilterMode::Nearest); }
+    // The skin the arm is drawn in (kept by the caller; null: the plain Steve) and whether its arms are slim: the same the body has (GameSession::selfSkin).
+    void setSkin(const Texture2D* skin, bool slim) { ownSkin_ = skin, slim_ = skin != nullptr && slim; }
 private:
     ShaderProgram armShader_;
     gl::GLint uProj_ = -1, uLight_ = -1, uSkin_ = -1;

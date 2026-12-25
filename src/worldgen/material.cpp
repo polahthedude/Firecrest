@@ -214,6 +214,7 @@ void MaterialSystem::buildSurface(Workspace& ws, const SurfaceTarget& t) const {
             }
         }
         w.deepFor = w.condPossible;
+        m.findLive(w);
         for (DeepZone* const zone : {&w.deep, &w.buried}) {
             zone->layers.assign(static_cast<std::size_t>(m.height / kLayer), DeepLayer{});
             for (std::size_t i = 0; i < zone->layers.size(); ++i) {

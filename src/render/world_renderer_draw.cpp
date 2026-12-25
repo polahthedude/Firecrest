@@ -126,11 +126,12 @@ void WorldRenderer::renderTranslucent() {
     } else {
         std::uint16_t bound = 0;  // (the page whose vertex array is bound)
         gl::BindVertexArray(arenaVao_);
+        const float seconds = secondsNow();  // (asked once: the clock is a 64-bit division)
         float faded = 1.0f;
         for (const VisibleSection* v : translucentOrder_) {
             if (v->section->page != bound) gl::BindVertexArray(vaoOf(bound = v->section->page));
             gl::Uniform3f(uOffset_, v->ox, v->oy, v->oz);
-            if (const float now = fadeOf(*v->section); now != faded) gl::Uniform1f(uFade_, faded = now);
+            if (const float now = fadeOf(*v->section, seconds); now != faded) gl::Uniform1f(uFade_, faded = now);
             if (SortedQuads* sorted = v->section->sorted.get(); sorted != nullptr) {
                 drawSorted(*v, *sorted);
                 continue;
@@ -343,6 +344,7 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
     // with) and then water and other see-through blocks, back to front, blended and without writing depth. Their faces are seen from both
     // sides (the underside of the sea surface): the mesher makes that surface a second, reversed quad, so back faces stay culled.
     gl::Uniform1f(uGamma_, brightness_);
+    const float seconds = secondsNow();
     if (useMultiDraw_) {
         // Every pass's commands are made first and sent to the GPU in one go; then each pass is one call.
         commands_.clear();
@@ -352,7 +354,7 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
             commandOffsets_.push_back(v.ox);
             commandOffsets_.push_back(v.oy);
             commandOffsets_.push_back(v.oz);
-            commandOffsets_.push_back(fadeOf(*v.section));
+            commandOffsets_.push_back(fadeOf(*v.section, seconds));
         };
         for (const VisibleSection& v : visible_) {
             if (v.section->opaqueVertices == 0) continue;
@@ -407,7 +409,7 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
         gl::Uniform1f(uAlphaCut_, 0.0f);
         float faded = 1.0f;  // (what uFade is: told only when it changes)
         const auto fade = [&](const VisibleSection& v) {
-            if (const float now = fadeOf(*v.section); now != faded) gl::Uniform1f(uFade_, faded = now);
+            if (const float now = fadeOf(*v.section, seconds); now != faded) gl::Uniform1f(uFade_, faded = now);
         };
         for (const VisibleSection& v : visible_) {  // opaque, nearest first: hidden pixels are rejected early
             if (v.section->opaqueVertices == 0) continue;
@@ -894,6 +896,8 @@ void WorldRenderer::heldDrawState(const Matrix4f& mvp) {
     gl::ActiveTexture(gl::TEXTURE0);
     gl::Uniform1i(uLightmap_, 2);
     gl::Uniform1f(uInstanced_, 0.0f);
+    gl::Enable(gl::BLEND);  // (stained glass, ice, slime: what is behind shows through; opaque pixels come out as they are)
+    gl::BlendFuncSeparate(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA, gl::ONE, gl::ONE_MINUS_SRC_ALPHA);
 }
 
 void WorldRenderer::drawHeld(const Matrix4f& mvp, const std::vector<MeshVertex>& vertices) {
@@ -916,6 +920,7 @@ void WorldRenderer::drawHeld(const Matrix4f& mvp, const std::vector<MeshVertex>&
     gl::BufferData(gl::ARRAY_BUFFER, static_cast<gl::GLsizeiptr>(packed.size() * sizeof(PackedVertex)), packed.data(), gl::STREAM_DRAW);
     gl::DrawElements(gl::TRIANGLES, static_cast<gl::GLsizei>(quads * 6), gl::UNSIGNED_INT, nullptr);
     gl::BindVertexArray(0);
+    gl::Disable(gl::BLEND);
 }
 
 void WorldRenderer::drawHeldKept(const Matrix4f& mvp, std::uint32_t id, const std::vector<MeshVertex>& vertices, int sky, int block) {
@@ -955,6 +960,7 @@ void WorldRenderer::drawHeldKept(const Matrix4f& mvp, std::uint32_t id, const st
     gl::BindVertexArray(kept.vao);
     gl::DrawElementsBaseVertex(gl::TRIANGLES, static_cast<gl::GLsizei>(kept.quads * 6), gl::UNSIGNED_INT, nullptr, 0);  // (on the Wii: its kept display list)
     gl::BindVertexArray(0);
+    gl::Disable(gl::BLEND);
 }
 
 // A section counts as reached for a few walks after the last one that got to it, so the edge of what the camera can reach does not let

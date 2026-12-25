@@ -268,15 +268,17 @@ std::size_t Chunk::memoryBytes() const {
     return bytes;
 }
 
-Chunk* Level::chunk(ChunkPos pos) {
+Chunk* Level::find(ChunkPos pos) const {
+    Recent::Entry& e = recent_.at[static_cast<std::size_t>((pos.x & 3) | (pos.z & 3) << 2)];
+    if (e.chunk != nullptr && e.pos == pos) return e.chunk;
     const auto it = chunks_.find(pos);
-    return it == chunks_.end() ? nullptr : it->second.get();
+    if (it == chunks_.end()) return nullptr;
+    e = {pos, it->second.get()};
+    return e.chunk;
 }
 
-const Chunk* Level::chunk(ChunkPos pos) const {
-    const auto it = chunks_.find(pos);
-    return it == chunks_.end() ? nullptr : it->second.get();
-}
+Chunk* Level::chunk(ChunkPos pos) { return find(pos); }
+const Chunk* Level::chunk(ChunkPos pos) const { return find(pos); }
 
 bool Level::isLoaded(int blockX, int blockZ) const { return chunk({chunkOf(blockX), chunkOf(blockZ)}) != nullptr; }
 

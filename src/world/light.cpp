@@ -4,8 +4,11 @@
 #include "falcon/world/block_render.hpp"  // (Face)
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cstring>
 #include <deque>
+#include <memory>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -57,13 +60,51 @@ bool shapesOcclude(const LightShapes& shapes, std::uint8_t a, std::uint8_t b, in
     return true;
 }
 
+// First in, first out, in pages that are used again (a deque makes and frees one every 128 cells, under the heap's lock).
+class CellQueue {
+public:
+    [[nodiscard]] bool empty() const { return head_ == tail_ && first_ == last_; }
+    void push_back(std::uint32_t cell) {
+        if (tail_ == kPage) {
+            if (++last_ == pages_.size()) pages_.push_back(std::make_unique<Page>());
+            tail_ = 0;
+        }
+        (*pages_[last_])[tail_++] = cell;
+    }
+    std::uint32_t pop() {
+        if (head_ == kPage) {
+            // (the page read to its end goes behind the last one)
+            std::rotate(pages_.begin(), pages_.begin() + 1, pages_.end());
+            --last_;
+            head_ = 0;
+        }
+        return (*pages_[first_])[head_++];
+    }
+    void clear() {
+        head_ = tail_ = 0;
+        last_ = 0;
+        if (pages_.size() > kKept) pages_.resize(kKept);  // (a lava sea's worth is not held for good)
+    }
+
+private:
+    static constexpr std::size_t kPage = 1024, kKept = 8;
+    using Page = std::array<std::uint32_t, kPage>;
+    std::vector<std::unique_ptr<Page>> pages_ = [] {
+        std::vector<std::unique_ptr<Page>> v;
+        v.push_back(std::make_unique<Page>());
+        return v;
+    }();
+    std::size_t head_ = 0, tail_ = 0, last_ = 0;
+    static constexpr std::size_t first_ = 0;
+};
+
 struct Scratch {
     // (The grids are workerScratch's: a cell's light level (low four bits: the sky light, then the block light once the sky's is packed) and what it
     // takes off light passing through (high four bits), then every cell's shape, packed (kShapeUses | face set), when shapes are installed.)
     std::vector<std::int16_t> top;  // per column: y index of the highest cell that blocks any light, -1 if none
     // (deques: they grow in small blocks. Next to the Nether's lava sea a chunk has tens of thousands of emitters, and a list of them in one
     // block wanted more than the Wii's heap had in one piece: the chunk never got its light, and the world never finished loading.)
-    std::deque<std::uint32_t> queue;
+    CellQueue queue;
     std::deque<std::uint32_t> emitters;  // cell | emission << 24 (a cell index fits in 20 bits)
     std::vector<Block> decoded;
     Scratch() : top(kColumns), decoded(kSectionVolume) {}
@@ -72,11 +113,10 @@ struct Scratch {
 // Spreads light from the cells in `queue` (already holding their level in `level`). `skyMode`: the sky rule that full
 // light goes straight down through clear blocks without losing a level.
 // `shape`/`shapes`: the cells' face shapes (null: none installed), so light does not cross the faces two shapes close between them.
-void flood(std::uint8_t* level, std::deque<std::uint32_t>& queue, bool skyMode,
+void flood(std::uint8_t* level, CellQueue& queue, bool skyMode,
            const std::uint8_t* shape, const LightShapes* shapes) {
     while (!queue.empty()) {
-        const std::uint32_t idx = queue.front();
-        queue.pop_front();
+        const std::uint32_t idx = queue.pop();
         const int l = level[idx] & 15;
         if (l <= 1) continue;
         const std::uint32_t col = idx / kStride;
@@ -238,6 +278,22 @@ std::shared_ptr<const ChunkLight> lightWith(Scratch& s, const LightInput& input)
                     }
                     auto* const unpacked = reinterpret_cast<std::uint8_t*>(s.decoded.data());
                     sec->decodeKinds(unpacked);
+                    const auto known = static_cast<std::ptrdiff_t>(sec->palette.size());
+                    if (std::all_of(kinds.begin(), kinds.begin() + known, [&](const Kind& k) { return k.emission == 0 && (k.shape == 0 || shape == nullptr); })) {
+                        // Nothing but how dark each block is (most sections): four cells are written at once.
+                        std::array<std::uint8_t, 256> dark{};
+                        for (std::size_t k = 0; k < sec->palette.size(); ++k) dark[k] = kinds[k].level;
+                        for (int column = 0; column < 256; ++column) {
+                            const std::uint8_t* from = unpacked + column;
+                            std::uint8_t* to = &level[cellIndex(column & 15, 0, column >> 4)];
+                            for (int y = 0; y < 16; y += 4, from += 1024, to += 4) {
+                                const std::uint32_t a = dark[from[0]], b = dark[from[256]], c = dark[from[512]], d = dark[from[768]];
+                                const std::uint32_t four = std::endian::native == std::endian::big ? a << 24 | b << 16 | c << 8 | d : d << 24 | c << 16 | b << 8 | a;
+                                std::memcpy(to, &four, 4);
+                            }
+                        }
+                        continue;
+                    }
                     for (int column = 0; column < 256; ++column) {
                         const std::size_t base = cellIndex(column & 15, 0, column >> 4);
                         for (int y = 0; y < 16; ++y) {

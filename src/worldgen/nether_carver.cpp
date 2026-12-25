@@ -51,14 +51,18 @@ void NetherCarver::carveEllipsoid(Context& c, double x, double y, double z, doub
     const int x0 = std::max(javaFloor(x - hr) - c.minX - 1, 0), x1 = std::min(javaFloor(x + hr) - c.minX, 15);
     const int y0 = std::max(javaFloor(y - vr) - 1, 1), y1 = std::min(javaFloor(y + vr) + 1, kMaxY - 7);  // (from one above the bottom, exclusive, to 7 below the top)
     const int z0 = std::max(javaFloor(z - hr) - c.minZ - 1, 0), z1 = std::min(javaFloor(z + hr) - c.minZ, 15);
+    if (y1 <= y0) return;
+    std::array<double, kMaxY + 1> heights;  // (one for every column: a division is 31 cycles on the Wii)
+    for (int wy = y1; wy > y0; --wy) heights[static_cast<std::size_t>(wy)] = (wy - 0.5 - y) / vr;
     for (int lx = x0; lx <= x1; ++lx) {
         const double dx = (c.minX + lx + 0.5 - x) / hr;
         for (int lz = z0; lz <= z1; ++lz) {
             const double dz = (c.minZ + lz + 0.5 - z) / hr;
             if (dx * dx + dz * dz >= 1.0) continue;
             for (int wy = y1; wy > y0; --wy) {
-                const double dy = (wy - 0.5 - y) / vr;
-                if (dy <= kFloorLevel || dx * dx + dy * dy + dz * dz >= 1.0) continue;  // (shouldSkip)
+                const double dy = heights[static_cast<std::size_t>(wy)];
+                if (dy <= kFloorLevel) break;  // (the lower ones are too)
+                if (dx * dx + dy * dy + dz * dz >= 1.0) continue;  // (shouldSkip)
                 c.mask.set(lx, wy, lz);
             }
         }

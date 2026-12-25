@@ -792,7 +792,7 @@ private:
     int filtering_ = 0, anisotropy_ = 1, biomeBlend_ = 2;
     gl::GLuint sortedBuffer_ = 0;
     [[nodiscard]] static float secondsNow();
-    [[nodiscard]] float fadeOf(const GpuSection& s) const { return fadeSeconds_ <= 0.0f ? 1.0f : std::clamp((secondsNow() - s.born) / fadeSeconds_, 0.0f, 1.0f); }
+    [[nodiscard]] float fadeOf(const GpuSection& s, float now) const { return fadeSeconds_ <= 0.0f ? 1.0f : std::clamp((now - s.born) / fadeSeconds_, 0.0f, 1.0f); }
     gl::GLint uInstanced_ = -1;
 
     // ---- The light map as a 16 x 16 picture (sky light x block light), made again when the Brightness option changes ----------------

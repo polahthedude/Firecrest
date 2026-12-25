@@ -28,7 +28,7 @@ class ItemTags;
 // Puts these enchantments on (ItemStack.enchant; a book's go into stored_enchantments), keeping the stack's other components.
 void setEnchantments(ItemStack& stack, const std::vector<std::pair<std::string, int>>& list, bool stored = false);
 [[nodiscard]] inline bool isEnchanted(const ItemStack& s) { return !enchantmentList(s).empty(); }
-// ItemStack.hasFoil: the stack's enchantment_glint_override, else the item's own (enchanted books ...), else enchanted.
+// ItemStack.hasFoil: the stack's enchantment_glint_override, else the item's own (enchanted books ...), else enchanted, or a potion with an effect (as before 1.19.4).
 [[nodiscard]] bool hasFoil(const ItemStack& s);
 // The armour trim of a stack as "pattern/material" ("coast/gold"); "" for none.
 [[nodiscard]] std::string armorTrim(const ItemStack& s);

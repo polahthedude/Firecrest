@@ -1,6 +1,8 @@
 // Enchantments: the stack's component, the game's definitions, the enchanting table's picks (docs/horizon-parity-gaps.md, Stage 6).
 #include "falcon/world/enchantments.hpp"
 
+#include "falcon/world/brewing.hpp"
+#include "falcon/world/effects.hpp"
 #include "falcon/world/item_registry.hpp"
 #include "falcon/world/recipes.hpp"
 
@@ -117,7 +119,11 @@ bool hasFoil(const ItemStack& s) {
             if (name == "enchantment_glint_override") return entry.find("true") != std::string::npos || entry.ends_with("1b");
         }
     }
-    return s.type().glint || isEnchanted(s);
+    if (s.type().glint || isEnchanted(s)) return true;
+    // A potion with an effect shines (PotionItem.isFoil until 1.19.4, when the game took it away: Ty wants it, 2026-12-24).
+    const std::string& name = s.type().name;
+    return (name == "potion" || name == "splash_potion" || name == "lingering_potion") &&
+           (!potionEffects(potionNameOf(s)).empty() || s.components.find("custom_effects") != std::string::npos);
 }
 
 std::array<float, 2> glintUv(float u, float v, float scale, double millis, float speed) {
