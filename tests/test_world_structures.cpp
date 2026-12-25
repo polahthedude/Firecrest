@@ -226,6 +226,21 @@ int testStructureLoot(const std::filesystem::path& dataDir, const std::filesyste
         const auto found = fresh->locate(fresh->structures().structuresNamed("minecraft:stronghold"), x, 32, z);
         check(found && found->x >> 4 == nearest.first && found->z >> 4 == nearest.second, "not the nearest one", "strongholds");
     }
+    {   // the biomes made with a chunk, which the renderer puts in it, are the generator's own (GameSession::madeBiomeAt reads them there).
+        // (after the pipelines above are gone: a chunk is still made, with the carvers one of them gave the generator)
+        worldgen::ChunkExtras extras;
+        const auto chunk = pipeline->generate(3, -2, extras);
+        int wrong = chunk ? 0 : 1, asked = 0;
+        for (int i = 0; wrong == 0 && i < 24 * 24; ++i) {
+            for (int y = -70; y < 330; y += 13) {
+                const int x = 3 * 16 - 4 + i % 24, z = -2 * 16 - 4 + i / 24;
+                const auto cell = generator->biomeSource().zoom(x, y, z);
+                if (cell.x >> 2 != 3 || cell.z >> 2 != -2) continue;
+                ++asked, wrong += extras.biomes.at(cell.x & 3, cell.y, cell.z & 3) != generator->biomeAt(x, y, z);
+            }
+        }
+        check(wrong == 0 && asked > 1000, "not the generator's", "a chunk's biomes");
+    }
     {   // what a place is part of, asked chunk by chunk: the same whether the chunk was asked about before or not, and nothing outside a structure's box
         const auto village = pipeline->locate(pipeline->structures().structuresNamed("#minecraft:village"), 0, 64, 0);
         int inside = 0, outside = 0, pieces = 0;

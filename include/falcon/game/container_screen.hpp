@@ -2,7 +2,9 @@
 
 #include "falcon/game/recipe_book_component.hpp"
 #include "falcon/game/screen_services.hpp"
+#include "falcon/platform/second_screen.hpp"
 #include "falcon/ui/screen.hpp"
+#include "falcon/ui/widgets.hpp"
 #include "falcon/world/menu.hpp"
 
 #include <memory>
@@ -19,6 +21,11 @@ class GameSession;
 // key over a slot, Q over a slot, E to close.
 class ContainerScreen : public Screen {
 public:
+    // Filling a second screen (scaleBelow): the picture's middle 160 is shown; from slot to slot; the inventory's first row.
+    static constexpr int kSecondShift = -8, kSecondPitch = 17, kSecondRows = 69;
+    // Where the player's `i`-th slot (the hotbar's nine first) is then, on the screen of 160 x 120.
+    [[nodiscard]] static constexpr Rect secondSlot(int i) { return {4 + i % 9 * kSecondPitch, i < 9 ? 1 : kSecondRows + (i / 9 - 1) * kSecondPitch, 16, 16}; }
+
     [[nodiscard]] bool alwaysShowsPointer() const override { return true; }
     ContainerScreen(ScreenNavigator& navigator, ScreenServices& services, int imageWidth, int imageHeight);
 
@@ -33,6 +40,11 @@ public:
     [[nodiscard]] bool keepsWorldTicking() const override { return true; }
     [[nodiscard]] const char* prompts() const override { return prompt_.c_str(); }
     void onClose() override;
+    // On a second screen: the window over all of it at twice the size, as Minecraft: New Nintendo 3DS Edition has it. The hotbar is along the
+    // top (where it is while playing), the inventory's rows at the foot, what is the window's own between them, and the name and the lines of
+    // what is pointed at are on the first screen.
+    [[nodiscard]] int scaleBelow() const override { return secondScreen.there() && consoleStyle && fillsSecond() ? 2 : 1; }
+    void renderAbove(GuiGraphics& graphics, int width, int height, const FrameTime& time) override;
 
     // The slot under the point (GUI coordinates), or null.
     [[nodiscard]] const SlotView* hoveredSlot(double x, double y) const;
@@ -46,6 +58,15 @@ protected:
     [[nodiscard]] virtual std::string morePrompts() const { return {}; }
     void init() override;
     void addNavTargets(std::vector<NavTarget>& out) override;  // the slots (the d-pad goes one slot at a time)
+
+    // Whether this window's own part fits between the hotbar and the inventory there: y 17 to 69 of the game's picture.
+    [[nodiscard]] virtual bool fillsSecond() const { return true; }
+    [[nodiscard]] virtual std::string titleAbove() const { return {}; }
+    [[nodiscard]] bool filling() const { return secondScreen.menu && scaleBelow() == 2; }
+    // The player's own slots where they are there (window coordinates), whatever the window.
+    virtual void settle(std::vector<SlotView>& views) const;
+    // Lines about what is pointed at: a tooltip, or on the first screen when the window fills the second.
+    void tell(GuiGraphics& graphics, std::vector<TooltipLine> lines, int mouseX, int mouseY);
 
     // What a subclass provides.
     virtual ContainerMenu& menu() = 0;
@@ -81,6 +102,8 @@ protected:
     void addRecipeBook(RecipeBookComponent::Setup setup);
 
 private:
+    std::vector<SlotView> placedViews();
+    std::vector<TooltipLine> above_;  // the tooltip, on the first screen
     void drawSlots(GuiGraphics& graphics);
     void drawCarried(GuiGraphics& graphics, int mouseX, int mouseY);
     void recalculateQuickCraftRemaining();

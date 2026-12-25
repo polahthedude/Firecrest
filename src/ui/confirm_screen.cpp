@@ -1,5 +1,6 @@
 #include "falcon/ui/confirm_screen.hpp"
 
+#include "falcon/platform/second_screen.hpp"
 #include "falcon/text/text_layout.hpp"
 
 #include <algorithm>
@@ -25,6 +26,9 @@ void ConfirmScreen::answer(bool yes) {
     if (callback_) callback_(yes);
 }
 
+// (from one of the console look's buttons to the next: taller where a finger presses them)
+static int confirmStep() { return secondScreen.roomy() ? 30 : 22; }
+
 void ConfirmScreen::init() {
     using namespace metrics;
     if (consoleStyle) {  // LCE's dialog: a panel with the title and message at its left, then No over Yes, full width
@@ -32,13 +36,13 @@ void ConfirmScreen::init() {
         titleLines_ = wrapText(font(), title_, inner);
         lines_ = wrapText(font(), message_, inner);
         if (lines_.size() > kMaxRows) lines_.resize(kMaxRows);
-        const int h = 12 + 9 * static_cast<int>(titleLines_.size()) + 8 + 9 * static_cast<int>(lines_.size()) + 12 + 2 * 22 + 10;
+        const int h = 12 + 9 * static_cast<int>(titleLines_.size()) + 8 + 9 * static_cast<int>(lines_.size()) + 12 + 2 * confirmStep() + 10;
         titleX_ = messageX_ = width_ / 2 - w / 2 + 12;
         titleY_ = height_ / 2 - h / 2 + 12;
         messageY_ = titleY_ + 9 * static_cast<int>(titleLines_.size()) + 8;
         const int buttonY = messageY_ + 9 * static_cast<int>(lines_.size()) + 12;
-        addButton(noLabel_, {titleX_, buttonY, inner, kButtonHeight}, [this] { answer(false); });
-        addButton(yesLabel_, {titleX_, buttonY + 22, inner, kButtonHeight}, [this] { answer(true); });
+        addButton(noLabel_, {titleX_, buttonY, inner, confirmStep() - 2}, [this] { answer(false); });
+        addButton(yesLabel_, {titleX_, buttonY + confirmStep(), inner, confirmStep() - 2}, [this] { answer(true); });
         return;
     }
     lines_ = wrapText(font(), message_, std::max(1, width_ - 50));
@@ -70,7 +74,7 @@ void ConfirmScreen::render(GuiGraphics& graphics, int mouseX, int mouseY, const 
     ui().drawBackdrop(graphics, width_, height_, time.deltaTicks);
     if (consoleStyle) {
         const int w = std::min(260, width_ - 20);
-        const int h = messageY_ - titleY_ + 12 + 9 * static_cast<int>(lines_.size()) + 12 + 2 * 22 + 10;
+        const int h = messageY_ - titleY_ + 12 + 9 * static_cast<int>(lines_.size()) + 12 + 2 * confirmStep() + 10;
         consolePanel(graphics, width_ / 2 - w / 2, titleY_ - 12, w, h);
         int y = titleY_;
         for (const std::string& line : titleLines_) {

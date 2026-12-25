@@ -6,6 +6,7 @@
 #include "falcon/world/brewing.hpp"
 #include "falcon/world/day_cycle.hpp"
 #include "falcon/world/enchantments.hpp"
+#include "falcon/util/console.hpp"
 
 #include "entity_draw.hpp"
 
@@ -25,7 +26,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#elif !defined(GEKKO)  // (the Wii: libogc threads, no nice values)
+#elif !defined(FALCON_CONSOLE)  // (the Wii: libogc threads, no nice values)
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -95,17 +96,55 @@ bool contextMatches(const json& when, const std::string& context) {
     return false;
 }
 
-void resolveNode(const json& node, const BlockModels* colors, ResolvedItemModel& out, int depth, const std::string& context) {
+using Mat34 = std::array<double, 12>;
+
+Mat34 mul(const Mat34& a, const Mat34& b) {
+    Mat34 r{};
+    for (std::size_t i = 0; i < 3; ++i) {
+        for (std::size_t j = 0; j < 4; ++j) {
+            r[i * 4 + j] = a[i * 4] * b[j] + a[i * 4 + 1] * b[4 + j] + a[i * 4 + 2] * b[8 + j] + (j == 3 ? a[i * 4 + 3] : 0.0);
+        }
+    }
+    return r;
+}
+
+Mat34 turned(const json& q) {  // (a quaternion: x, y, z, w)
+    if (!q.is_array() || q.size() != 4) return {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    const double x = q[0].get<double>(), y = q[1].get<double>(), z = q[2].get<double>(), w = q[3].get<double>();
+    return {1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w), 0, 2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w), 0,
+            2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y), 0};
+}
+
+// A definition's "transformation": moved, turned, scaled and turned again, or the matrix itself (16 numbers, row major).
+Mat34 readTransformation(const json& t) {
+    Mat34 m{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    if (t.is_array() && t.size() == 16) {
+        for (std::size_t i = 0; i < 12; ++i) m[i] = t[i].get<double>();
+        return m;
+    }
+    if (!t.is_object()) return m;
+    const auto three = [&](const char* name, double otherwise, std::size_t i) {
+        const auto v = t.find(name);
+        return v != t.end() && v->is_array() && v->size() == 3 ? (*v)[i].get<double>() : otherwise;
+    };
+    for (std::size_t i = 0; i < 3; ++i) m[i * 4 + 3] = three("translation", 0.0, i);
+    const Mat34 scale{three("scale", 1.0, 0), 0, 0, 0, 0, three("scale", 1.0, 1), 0, 0, 0, 0, three("scale", 1.0, 2), 0};
+    return mul(mul(mul(m, turned(t.value("left_rotation", json()))), scale), turned(t.value("right_rotation", json())));
+}
+
+void resolveNode(const json& node, const BlockModels* colors, ResolvedItemModel& out, int depth, const std::string& context, Mat34 at) {
     if (!node.is_object() || depth > 12) return;
+    if (const auto t = node.find("transformation"); t != node.end()) at = mul(at, readTransformation(*t));
     const std::string type = stripNamespace(node.value("type", std::string()));
     if (type == "model") {
         IconPart part;
         part.model = stripNamespace(node.value("model", std::string()));
         part.tints = readTints(node, colors, part.fromStack);
+        part.at = at;
         if (!part.model.empty()) out.parts.push_back(std::move(part));
     } else if (type == "condition") {
         // Nothing is being used, selected or broken: the "off" branch.
-        if (const auto f = node.find("on_false"); f != node.end()) resolveNode(*f, colors, out, depth + 1, context);
+        if (const auto f = node.find("on_false"); f != node.end()) resolveNode(*f, colors, out, depth + 1, context, at);
     } else if (type == "select") {
         const std::string property = stripNamespace(node.value("property", std::string()));
         const json* chosen = nullptr;
@@ -127,7 +166,7 @@ void resolveNode(const json& node, const BlockModels* colors, ResolvedItemModel&
                 chosen = &(*cases)[0]["model"];
             }
         }
-        if (chosen != nullptr) resolveNode(*chosen, colors, out, depth + 1, context);
+        if (chosen != nullptr) resolveNode(*chosen, colors, out, depth + 1, context, at);
     } else if (type == "range_dispatch") {
         const json* chosen = nullptr;
         if (const auto f = node.find("fallback"); f != node.end()) {
@@ -142,10 +181,10 @@ void resolveNode(const json& node, const BlockModels* colors, ResolvedItemModel&
                 }
             }
         }
-        if (chosen != nullptr) resolveNode(*chosen, colors, out, depth + 1, context);
+        if (chosen != nullptr) resolveNode(*chosen, colors, out, depth + 1, context, at);
     } else if (type == "composite") {
         if (const auto models = node.find("models"); models != node.end() && models->is_array()) {
-            for (const json& m : *models) resolveNode(m, colors, out, depth + 1, context);
+            for (const json& m : *models) resolveNode(m, colors, out, depth + 1, context, at);
         }
     } else if (type == "special") {
         IconPart part;
@@ -155,7 +194,9 @@ void resolveNode(const json& node, const BlockModels* colors, ResolvedItemModel&
             part.specialDetail = stripNamespace(m->value("color", m->value("kind", std::string())));
             if (part.special == "player_head") part.special = "head", part.specialDetail = "player";  // (a type of its own, for the skin)
             part.specialTexture = stripNamespace(m->value("texture", std::string()));  // a chest's: "normal", "trapped", "ender", "copper" ...
+            part.specialPose = m->value("pose", std::string());
         }
+        part.at = at;
         if (!part.model.empty()) out.parts.push_back(std::move(part));
     } else if (type == "empty") {
         out.empty = true;
@@ -294,6 +335,19 @@ Image firstFrame(const Image& image) {
     return frame;
 }
 
+// The picture moved by a display transform's translation (sixteenths of it, y up).
+Image moved(const Image& image, const std::array<float, 3>& by) {
+    const int dx = static_cast<int>(std::lround(by[0] * static_cast<float>(image.width) / 16.0f)), dy = static_cast<int>(std::lround(-by[1] * static_cast<float>(image.height) / 16.0f));
+    if (dx == 0 && dy == 0) return image;
+    Image out = blankImage(image.width);
+    for (int y = std::max(0, dy); y < std::min(image.height, image.height + dy); ++y) {
+        for (int x = std::max(0, dx); x < std::min(image.width, image.width + dx); ++x) {
+            std::copy_n(&image.rgba[static_cast<std::size_t>((y - dy) * image.width + x - dx) * 4], 4, &out.rgba[static_cast<std::size_t>(y * image.width + x) * 4]);
+        }
+    }
+    return out;
+}
+
 // `top` drawn over `bottom` (straight alpha).
 void drawOver(Image& bottom, const Image& top) {
     for (std::size_t i = 0; i + 3 < bottom.rgba.size() && i + 3 < top.rgba.size(); i += 4) {
@@ -319,102 +373,6 @@ void tintImage(Image& image, std::uint32_t rgb) {
     }
 }
 
-void fillRect(Image& image, int x0, int y0, int x1, int y1, std::uint32_t rgb) {
-    for (int y = std::max(0, y0); y < std::min(image.height, y1); ++y) {
-        for (int x = std::max(0, x0); x < std::min(image.width, x1); ++x) {
-            unsigned char* p = &image.rgba[(static_cast<std::size_t>(y) * static_cast<std::size_t>(image.width) + static_cast<std::size_t>(x)) * 4];
-            p[0] = static_cast<unsigned char>(rgb >> 16);
-            p[1] = static_cast<unsigned char>(rgb >> 8);
-            p[2] = static_cast<unsigned char>(rgb);
-            p[3] = 255;
-        }
-    }
-}
-
-// DyeColor.getTextureDiffuseColor.
-std::uint32_t dyeColor(const std::string& name) {
-    static const struct {
-        const char* name;
-        std::uint32_t rgb;
-    } kDyes[] = {{"white", 0xF9FFFE},  {"orange", 0xF9801D},     {"magenta", 0xC74EBD}, {"light_blue", 0x3AB3DA}, {"yellow", 0xFED83D}, {"lime", 0x80C71F},
-                 {"pink", 0xF38BAA},   {"gray", 0x474F52},       {"light_gray", 0x9D9D97}, {"cyan", 0x169C9C},    {"purple", 0x8932B8}, {"blue", 0x3C44AA},
-                 {"brown", 0x835432},  {"green", 0x5E7C16},      {"red", 0xB02E26},     {"black", 0x1D1D21}};
-    for (const auto& d : kDyes) {
-        if (name == d.name) return d.rgb;
-    }
-    return 0xF9FFFE;
-}
-
-// A banner: a cloth hanging from a crossbar, in its dye colour (the game draws the real one with code).
-Image bannerStandIn(int size, const std::string& color) {
-    Image image = blankImage(size);
-    const auto u = [&](double f) { return static_cast<int>(std::lround(f * size)); };
-    const std::uint32_t cloth = dyeColor(color);
-    fillRect(image, u(0.28), u(0.12), u(0.72), u(0.84), cloth);
-    for (int y = u(0.66); y < u(0.84); ++y) {  // the notch at the bottom
-        const int cut = (y - u(0.66)) * 2;
-        fillRect(image, u(0.5) - cut / 2, y, u(0.5) + cut / 2, y + 1, 0);
-        for (int x = u(0.5) - cut / 2; x < u(0.5) + cut / 2; ++x) {
-            if (x >= 0 && x < size) image.rgba[(static_cast<std::size_t>(y) * static_cast<std::size_t>(size) + static_cast<std::size_t>(x)) * 4 + 3] = 0;
-        }
-    }
-    fillRect(image, u(0.22), u(0.06), u(0.78), u(0.13), 0x7A5C34);  // the crossbar
-    return image;
-}
-
-// The rectangle [x0,x0+w) x [y0,y0+h) of a picture, as a new w x h picture (out-of-bounds pixels are transparent).
-Image cropImage(const Image& src, int x0, int y0, int w, int h) {
-    Image out;
-    out.width = w;
-    out.height = h;
-    out.rgba.assign(static_cast<std::size_t>(std::max(0, w)) * static_cast<std::size_t>(std::max(0, h)) * 4, 0);
-    for (int y = 0; y < h; ++y) {
-        const int sy = y0 + y;
-        if (sy < 0 || sy >= src.height) continue;
-        for (int x = 0; x < w; ++x) {
-            const int sx = x0 + x;
-            if (sx < 0 || sx >= src.width) continue;
-            std::copy_n(&src.rgba[(static_cast<std::size_t>(sy) * static_cast<std::size_t>(src.width) + static_cast<std::size_t>(sx)) * 4], 4,
-                        &out.rgba[(static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x)) * 4]);
-        }
-    }
-    return out;
-}
-
-// A shield (drawn by code in the game): its real front face — the wooden board with its metal rim and boss — standing upright,
-// its true 12:22 proportions kept, filling most of the icon. `front` is that face already cut from the shield texture; if it is
-// empty (the texture could not be read) a plain wood-and-metal board is drawn instead.
-Image shieldStandIn(int size, const Image& front) {
-    Image image = blankImage(size);
-    if (!front.empty() && front.width > 0 && front.height > 0) {
-        const int h = std::max(1, static_cast<int>(std::lround(size * 0.94)));
-        const int w = std::max(1, static_cast<int>(std::lround(static_cast<double>(h) * front.width / front.height)));
-        const int ox = (size - w) / 2, oy = (size - h) / 2;
-        for (int y = 0; y < h; ++y) {
-            const int sy = std::min(front.height - 1, y * front.height / h);
-            for (int x = 0; x < w; ++x) {
-                const int sx = std::min(front.width - 1, x * front.width / w);
-                const std::size_t si = (static_cast<std::size_t>(sy) * static_cast<std::size_t>(front.width) + static_cast<std::size_t>(sx)) * 4;
-                if (front.rgba[si + 3] == 0) continue;
-                const int dx = ox + x, dy = oy + y;
-                if (dx < 0 || dy < 0 || dx >= size || dy >= size) continue;
-                std::copy_n(&front.rgba[si], 4, &image.rgba[(static_cast<std::size_t>(dy) * static_cast<std::size_t>(size) + static_cast<std::size_t>(dx)) * 4]);
-            }
-        }
-        return image;
-    }
-    const auto u = [&](double f) { return static_cast<int>(std::lround(f * size)); };
-    for (int y = u(0.10); y < u(0.92); ++y) {
-        const double t = static_cast<double>(y - u(0.10)) / static_cast<double>(u(0.82));
-        const double half = t < 0.55 ? 0.30 : 0.30 * (1.0 - (t - 0.55) / 0.45) + 0.02;
-        const int x0 = u(0.5 - half), x1 = u(0.5 + half);
-        fillRect(image, x0, y, x1, y + 1, 0xA0A0A8);
-        fillRect(image, x0 + 2, y, x1 - 2, y + 1, 0x8F6A3D);
-    }
-    fillRect(image, u(0.20), u(0.10), u(0.80), u(0.14), 0xA0A0A8);
-    return image;
-}
-
 struct Vtx {
     double sx, sy, depth;  // screen position (pixels) and depth (bigger: nearer)
     double u, v;           // picture coordinates, 0..1
@@ -438,10 +396,37 @@ Vec3 rotateXYZ(Vec3 p, const std::array<float, 3>& degrees) {
     return {x, y3, z3};
 }
 
-// Draws baked quads like the GUI draws an item with a display transform, into a `size` x `size` picture. The image is made at
-// twice the size and averaged down so the edges are smooth.
-Image rasterize(const BlockModels& models, const std::vector<ModelQuad>& quads, const DisplayTransform& display, bool litLikeBlock,
-                const std::vector<std::uint32_t>& tints, int size, const Image* textureOverride = nullptr) {
+// The game's light on an item in a menu (Lighting.ITEMS_3D for a model with gui_light "side", ITEMS_FLAT for "front", with light.glsl): two lamps,
+// normalize(0.2, 1, -0.7) and normalize(-0.2, 1, 0.7), turned as each setup says, fixed to the screen: the face's normal is the one it has once
+// the display transform has turned it. A block at (30, 225, 0) comes out at 1.0 on top, 0.74 and 0.50 on its two sides.
+double guiShade(const Vec3& normal, bool side) {
+    struct Lamps {
+        Vec3 at[2];
+    };
+    const auto lamps = [](bool sideLit) {
+        constexpr double kDegrees = 180.0 / kPi;
+        const auto turn = [](Vec3 v, double yRadians, double xRadians) {  // (about x, then about y)
+            v = rotateXYZ(v, {static_cast<float>(xRadians * kDegrees), 0.0f, 0.0f});
+            return rotateXYZ(v, {0.0f, static_cast<float>(yRadians * kDegrees), 0.0f});
+        };
+        const double length = std::sqrt(0.2 * 0.2 + 1.0 + 0.7 * 0.7);
+        Lamps l{{{0.2 / length, 1.0 / length, -0.7 / length}, {-0.2 / length, 1.0 / length, 0.7 / length}}};
+        for (Vec3& v : l.at) {
+            v = turn(v, -kPi / 8.0, kPi * 3.0 / 4.0);
+            if (sideLit) v = turn(v, 1.0821041, 3.2375858);
+            else v[1] = -v[1];  // (the screen's y goes down, and only this setup is not turned over for it: put in ours, up)
+        }
+        return l;
+    };
+    static const Lamps kSide = lamps(true), kFront = lamps(false);
+    double sum = 0.0;
+    for (const Vec3& v : (side ? kSide : kFront).at) sum += std::max(0.0, v[0] * normal[0] + v[1] * normal[1] + v[2] * normal[2]);
+    return std::min(1.0, sum * 0.6 + 0.4);
+}
+
+// Draws quads like the GUI draws an item with a display transform, into a `size` x `size` picture. The image is made at
+// twice the size and averaged down so the edges are smooth. `twoSided`: a model of the game's code, whose thin parts are seen from behind.
+Image rasterize(const BlockModels& models, const std::vector<ExtraQuad>& quads, const DisplayTransform& display, bool sideLit, int size, bool twoSided) {
     constexpr int kSuper = 2;
     const int w = size * kSuper;
     Image out = blankImage(size);
@@ -459,22 +444,17 @@ Image rasterize(const BlockModels& models, const std::vector<ModelQuad>& quads, 
     std::vector<float> depth(static_cast<std::size_t>(w) * static_cast<std::size_t>(w), -1e9f);
     std::vector<unsigned char> color(static_cast<std::size_t>(w) * static_cast<std::size_t>(w) * 4, 0);
 
-    for (const ModelQuad& quad : quads) {
-        Image layerCopy;
-        const Image* tilePtr = textureOverride;  // an entity model brings its own picture (a 64 x 64 chest texture), not a block texture layer
-        if (tilePtr == nullptr) {
-            layerCopy = models.layerImage(quad.layer);
-            tilePtr = &layerCopy;
-        }
-        const Image& tile = *tilePtr;
+    for (const ExtraQuad& extra : quads) {
+        const ModelQuad& quad = extra.quad;
+        const Image tile = models.layerImage(quad.layer);
         if (tile.empty()) continue;
         Vtx v[4];
         for (int i = 0; i < 4; ++i) {
             v[i] = project(quad.pos[static_cast<std::size_t>(i)], quad.uv[static_cast<std::size_t>(i)][0], quad.uv[static_cast<std::size_t>(i)][1]);
         }
         // The face's normal in view space (y up, z towards the viewer) from its corners: counter-clockwise seen from outside.
-        const double e1x = v[1].sx - v[0].sx, e1y = -(v[1].sy - v[0].sy), e1z = v[1].depth - v[0].depth;
-        const double e2x = v[2].sx - v[0].sx, e2y = -(v[2].sy - v[0].sy), e2z = v[2].depth - v[0].depth;
+        const double e1x = v[1].sx - v[0].sx, e1y = -(v[1].sy - v[0].sy), e1z = (v[1].depth - v[0].depth) * w;
+        const double e2x = v[2].sx - v[0].sx, e2y = -(v[2].sy - v[0].sy), e2z = (v[2].depth - v[0].depth) * w;
         double nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
         const double length = std::sqrt(nx * nx + ny * ny + nz * nz);
         if (length < 1e-9) continue;
@@ -482,37 +462,9 @@ Image rasterize(const BlockModels& models, const std::vector<ModelQuad>& quads, 
         ny /= length;
         nz /= length;
         const bool front = nz > 0;
-        const bool twoSided = quad.type != RenderType::Opaque;
         if (!front && !twoSided) continue;
-        // The game's own GUI lighting for block models (Lighting.ITEMS_3D with light.glsl): two lamps,
-        // normalize(0.2, 1, -0.7) and normalize(-0.2, 1, 0.7), placed in the model's own space, and
-        //   shade = min(1, (max(0, dot(L0, n)) + max(0, dot(L1, n))) * 0.6 + 0.4).
-        // A cube comes out at 1.0 on top, 0.74 on north and south, 0.50 on east and west and 0.4 underneath.
-        double shade = 1.0;
-        if (litLikeBlock && quad.shade) {
-            const auto& q0 = quad.pos[0];
-            const auto& q1 = quad.pos[1];
-            const auto& q2 = quad.pos[2];
-            const double a[3] = {q1[0] - q0[0], q1[1] - q0[1], q1[2] - q0[2]};
-            const double b[3] = {q2[0] - q0[0], q2[1] - q0[1], q2[2] - q0[2]};
-            double m[3] = {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
-            const double mlen = std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
-            if (mlen > 1e-9) {
-                for (double& c : m) c /= mlen;
-                constexpr double kL0[3] = {0.161696, 0.808479, -0.565936};
-                constexpr double kL1[3] = {-0.161696, 0.808479, 0.565936};
-                const double d0 = std::max(0.0, kL0[0] * m[0] + kL0[1] * m[1] + kL0[2] * m[2]);
-                const double d1 = std::max(0.0, kL1[0] * m[0] + kL1[1] * m[1] + kL1[2] * m[2]);
-                shade = std::min(1.0, (d0 + d1) * 0.6 + 0.4);
-            }
-        }
-        double tr = 1.0, tg = 1.0, tb = 1.0;
-        if (quad.tint >= 0 && static_cast<std::size_t>(quad.tint) < tints.size()) {
-            const std::uint32_t t = tints[static_cast<std::size_t>(quad.tint)];
-            tr = ((t >> 16) & 0xFF) / 255.0;
-            tg = ((t >> 8) & 0xFF) / 255.0;
-            tb = (t & 0xFF) / 255.0;
-        }
+        const double shade = guiShade({nx, ny, nz}, sideLit);
+        const double tr = ((extra.rgb >> 16) & 0xFF) / 255.0, tg = ((extra.rgb >> 8) & 0xFF) / 255.0, tb = (extra.rgb & 0xFF) / 255.0;
 
         const auto triangle = [&](const Vtx& a, const Vtx& b, const Vtx& c) {
             const double minX = std::min({a.sx, b.sx, c.sx}), maxX = std::max({a.sx, b.sx, c.sx});
@@ -537,10 +489,11 @@ Image rasterize(const BlockModels& models, const std::vector<ModelQuad>& quads, 
                     if (s[3] < 26) continue;
                     depth[at] = static_cast<float>(z);
                     unsigned char* d = &color[at * 4];
-                    d[0] = static_cast<unsigned char>(std::min(255.0, s[0] * shade * tr));
-                    d[1] = static_cast<unsigned char>(std::min(255.0, s[1] * shade * tg));
-                    d[2] = static_cast<unsigned char>(std::min(255.0, s[2] * shade * tb));
-                    d[3] = s[3];
+                    // (over what is there: stained glass, a banner's soft patterns)
+                    const double sa = s[3] / 255.0, da = d[3] / 255.0 * (1.0 - sa), oa = sa + da;
+                    const double lit[3] = {s[0] * shade * tr, s[1] * shade * tg, s[2] * shade * tb};
+                    for (int c2 = 0; c2 < 3; ++c2) d[c2] = static_cast<unsigned char>(std::min(255.0, (lit[c2] * sa + d[c2] * da) / oa));
+                    d[3] = static_cast<unsigned char>(oa * 255.0 + 0.5);
                 }
             }
         };
@@ -573,7 +526,7 @@ Image rasterize(const BlockModels& models, const std::vector<ModelQuad>& quads, 
 }
 
 // A unit cube whose six faces show one picture: the stand-in for models the game draws with code.
-std::vector<ModelQuad> cubeQuads(std::uint16_t layer) {
+std::vector<ExtraQuad> cubeQuads(std::uint16_t layer) {
     struct FaceCorners {
         int sel[4][3];
     };
@@ -586,7 +539,7 @@ std::vector<ModelQuad> cubeQuads(std::uint16_t layer) {
         /* north */ {{{1, 1, 0}, {1, 0, 0}, {0, 0, 0}, {0, 1, 0}}},
     };
     static constexpr float kUv[4][2] = {{0, 0}, {0, 1}, {1, 1}, {1, 0}};
-    std::vector<ModelQuad> out;
+    std::vector<ExtraQuad> out;
     for (int face = 0; face < kFaceCount; ++face) {
         ModelQuad q;
         q.layer = layer;
@@ -597,7 +550,7 @@ std::vector<ModelQuad> cubeQuads(std::uint16_t layer) {
                                                   static_cast<float>(kCorners[face].sel[i][2])};
             q.uv[static_cast<std::size_t>(i)] = {kUv[i][0], kUv[i][1]};
         }
-        out.push_back(q);
+        out.push_back({q});
     }
     return out;
 }
@@ -619,7 +572,7 @@ ResolvedItemModel resolveItemModel(const json& definition, const BlockModels* co
         out.missing = true;
         return out;
     }
-    resolveNode(definition["model"], colors, out, 0, context);
+    resolveNode(definition["model"], colors, out, 0, context, IconPart().at);
     if (out.parts.empty()) out.empty = true;
     return out;
 }
@@ -648,7 +601,7 @@ ItemIcons::~ItemIcons() {
 void ItemIcons::workerLoop() {
 #ifdef _WIN32
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);  // pictures can wait; a game running beside this one cannot
-#elif !defined(GEKKO)
+#elif !defined(FALCON_CONSOLE)
     setpriority(PRIO_PROCESS, static_cast<id_t>(syscall(SYS_gettid)), 5);  // (on Linux a "nice" value belongs to a thread: this one only)
 #endif
     int made = 0;  // (since the queue was last empty: the log's line)
@@ -788,6 +741,8 @@ void ItemIcons::readBakedIndex() {
         const char* path = std::getenv("FALCON_BAKED_ICONS");
 #ifdef __wii__
         if (path == nullptr) path = "sd:/falcon/icons.bin";
+#elif defined(__3DS__)
+        if (path == nullptr) path = "sdmc:/3ds/falcon/icons.bin";
 #endif
         if (path != nullptr && (bakedFile_ = std::fopen(path, "rb")) != nullptr) {
             const auto u32 = [&](std::uint32_t& v) {
@@ -824,10 +779,32 @@ void ItemIcons::readBakedIndex() {
     }
 }
 
+// Four pixels made one, each counting for as much as it can be seen.
+static Image halved(const Image& from) {
+    Image to;
+    to.width = from.width / 2, to.height = from.height / 2;
+    to.rgba.resize(static_cast<std::size_t>(to.width) * static_cast<std::size_t>(to.height) * 4);
+    for (int y = 0; y < to.height; ++y) {
+        for (int x = 0; x < to.width; ++x) {
+            unsigned sum[4] = {};
+            for (int i = 0; i < 4; ++i) {
+                const std::uint8_t* p = &from.rgba[static_cast<std::size_t>((y * 2 + i / 2) * from.width + x * 2 + i % 2) * 4];
+                for (int c = 0; c < 3; ++c) sum[c] += static_cast<unsigned>(p[c]) * p[3];
+                sum[3] += p[3];
+            }
+            std::uint8_t* q = &to.rgba[static_cast<std::size_t>(y * to.width + x) * 4];
+            for (int c = 0; c < 3; ++c) q[c] = static_cast<std::uint8_t>(sum[3] == 0 ? 0 : (sum[c] + sum[3] / 2) / sum[3]);
+            q[3] = static_cast<std::uint8_t>((sum[3] + 2) / 4);
+        }
+    }
+    return to;
+}
+
 bool ItemIcons::baked(const std::string& key, Image* out) {
     if (usePackIcons_) return false;
     readBakedIndex();
-    if (bakedSize_ != iconPixels_.load(std::memory_order_relaxed)) return false;
+    const int wanted = iconPixels_.load(std::memory_order_relaxed);
+    if (bakedSize_ != wanted && bakedSize_ != wanted * 2) return false;  // (twice as large: a 3DS's screen, at GUI scale 1)
     const auto it = bakedIndex_.find(key);
     if (it == bakedIndex_.end()) return false;
     if (out == nullptr) return true;
@@ -849,7 +826,7 @@ bool ItemIcons::baked(const std::string& key, Image* out) {
     const unsigned char* const from = bakedWindow_.data() + (at - bakedWindowAt_);
     if (b.length == 0) std::copy_n(from, image.rgba.size(), image.rgba.data());
     else if (stbi_zlib_decode_buffer(reinterpret_cast<char*>(image.rgba.data()), static_cast<int>(image.rgba.size()), reinterpret_cast<const char*>(from), b.length) != static_cast<int>(image.rgba.size())) return false;
-    *out = std::move(image);
+    *out = bakedSize_ == wanted ? std::move(image) : halved(image);
     return true;
 }
 
@@ -878,15 +855,33 @@ const ResolvedItemModel& ItemIcons::resolvedLocked(const std::string& itemModel,
     return resolved_.emplace(cacheKey, std::move(result)).first->second;
 }
 
-ItemIcons::Rendered ItemIcons::renderPart(const IconPart& part, int size, int stackColor) {
+std::vector<ExtraQuad> IconPart::geometry(const BlockModels& models, const ItemModelInfo& info, const std::vector<std::uint32_t>& colors, const ItemStack* stack) const {
+    if (!special.empty()) return models.specialItemQuads({special, specialDetail, specialTexture, specialPose, at}, stack);
+    std::vector<ExtraQuad> out;
+    if (!info.quads) return out;
+    for (const ModelQuad& q : *info.quads) {
+        out.push_back({q, q.tint >= 0 && static_cast<std::size_t>(q.tint) < colors.size() ? colors[static_cast<std::size_t>(q.tint)] : 0xFFFFFFu});
+        for (auto& p : out.back().quad.pos) {
+            const double x = p[0], y = p[1], z = p[2];
+            for (std::size_t r = 0; r < 3; ++r) p[r] = static_cast<float>(at[r * 4] * x + at[r * 4 + 1] * y + at[r * 4 + 2] * z + at[r * 4 + 3]);
+        }
+    }
+    return out;
+}
+
+// The picture of parts[from] and, for one with geometry, of those after it that have some too: they are one shape (a bed's two halves), each
+// hiding what is behind it. `used`: how many were drawn.
+ItemIcons::Rendered ItemIcons::renderParts(const std::vector<IconPart>& parts, std::size_t from, std::size_t& used, int size, int stackColor) {
+    const IconPart& part = parts[from];
     const std::vector<std::uint32_t> tints = part.tintsFor(stackColor);
+    used = 1;
     Rendered r;
     r.image = blankImage(size);
     const auto info = models_.itemModelInfo(part.model);
 
     const auto missingCube = [&] {
         r.kind = "missing";
-        r.image = rasterize(models_, cubeQuads(models_.layerFor("missingno")), defaultGui(), true, {}, size);
+        r.image = rasterize(models_, cubeQuads(models_.layerFor("missingno")), defaultGui(), true, size, false);
     };
     if (!info) {
         missingCube();
@@ -907,113 +902,38 @@ ItemIcons::Rendered ItemIcons::renderPart(const IconPart& part, int size, int st
             }
             Image layer = resizeNearest(it->second, size);
             if (i < tints.size()) tintImage(layer, tints[i]);
+            if (const auto gui = info->display.find("gui"); gui != info->display.end()) layer = moved(layer, gui->second.translation);  // (an amethyst bud)
             drawOver(r.image, layer);
         }
         return r;
     }
-    if (!part.special.empty() || info->builtinEntity || !info->quads || info->quads->empty()) {
-        // The chests: the game draws the chest model itself (ChestSpecialRenderer: the closed chest, as it stands in the world with its front on
-        // the south side, which the item's display transform turns to face the viewer). The model comes from entity-models.json and its
-        // picture from textures/entity/chest/<name>.png.
-        if (part.special == "chest") {
-            if (!chestModelTried_) {
-                chestModelTried_ = true;
-                std::string error;
-                chestModel_ = loadEntityModel(models_.resources().dataRoot(), "minecraft:chest#main", error);
-                if (!chestModel_) falcon::log::line("chest icon: %s\n", error.c_str());
-            }
-            const std::string textureName = "entity/chest/" + (part.specialTexture.empty() ? std::string("normal") : part.specialTexture);
-            auto it = textures_.find(textureName);
-            if (it == textures_.end()) {
-                Image image;
-                if (const auto bytes = models_.resources().readBytes(ResourceLocation("minecraft", "textures/" + textureName + ".png"))) {
-                    if (auto decoded = decodePng(*bytes); decoded && !decoded->empty()) image = firstFrame(*decoded);
-                }
-                it = textures_.emplace(textureName, std::move(image)).first;
-            }
-            if (chestModel_ && !it->second.empty()) {
-                std::vector<ModelQuad> quads;
-                const auto addPart = [&](const auto& self, const EntityPart& p, float ox, float oy, float oz) -> void {
-                    // (The lid is shut, so the parts only need their offsets; block entity models are y-up and in 1/16 blocks.)
-                    const float px = ox + p.offset[0], py = oy + p.offset[1], pz = oz + p.offset[2];
-                    for (const EntityPolygon& poly : p.polygons) {
-                        ModelQuad q;
-                        for (std::size_t i = 0; i < 4; ++i) {
-                            q.pos[i] = {(poly.vertex[i][0] + px) / 16.0f, (poly.vertex[i][1] + py) / 16.0f, (poly.vertex[i][2] + pz) / 16.0f};
-                            q.uv[i] = {poly.vertex[i][3], poly.vertex[i][4]};
-                        }
-                        quads.push_back(q);
-                    }
-                    for (const EntityPart& c : p.children) self(self, c, px, py, pz);
-                };
-                addPart(addPart, *chestModel_, 0.0f, 0.0f, 0.0f);
-                r.kind = "entity";
-                r.image = rasterize(models_, quads, info->display.count("gui") != 0 ? info->display.at("gui") : defaultGui(), true, {}, size, &it->second);
-                return r;
-            }
-        }
-        // Shulker boxes, heads and decorated pots: the block as the world draws it (BlockModels' block entity quads), in the item's gui transform.
-        if (part.special == "shulker_box" || part.special == "head" || part.special == "decorated_pot" || part.special == "banner") {
-            std::string name = stripNamespace(part.model);
-            if (name.rfind("item/", 0) == 0) name.erase(0, 5);
-            if (part.special == "head") name = part.specialDetail + (part.specialDetail.ends_with("skeleton") ? "_skull" : "_head");  // (kind "wither_skeleton" -> wither_skeleton_skull)
-            if (part.special == "banner") name = part.specialDetail + "_banner";  // (the colour)
-            if (const auto block = models_.registry().findBlock(name)) {
-                const Block state = models_.registry().defaultState(*block);
-                const std::string skin = tDrawing() != nullptr ? models_.headPicture(*tDrawing()) : std::string();
-                std::vector<ModelQuad> quads = skin.empty() ? models_.iconQuads(state) : models_.posedQuads(state, {.skin = skin});
-                // (a banner: no upright pole, which the icon drew over the middle of the cloth; the cloth hangs from its crossbar.
-                // ponytail: the pole is told from the bar by its height)
-                if (part.special == "banner") {
-                    std::erase_if(quads, [](const ModelQuad& q) {
-                        const auto [low, high] = std::minmax({q.pos[0][1], q.pos[1][1], q.pos[2][1], q.pos[3][1]});
-                        return q.tint < 0 && high - low > 0.5f;
-                    });
-                }
-                if (!quads.empty()) {
-                    r.kind = "entity";
-                    std::vector<std::uint32_t> blockTints;  // (a banner's flag: the dye)
-                    if (models_.render(state).tintSource == static_cast<std::uint8_t>(TintSource::Constant)) blockTints.push_back(models_.render(state).tintConstant);
-                    if (part.special == "banner" && tDrawing() != nullptr && !blockTints.empty()) {  // its patterns, each in its dye (BannerRenderer.renderPatterns)
-                        for (const auto& [pattern, color] : bannerPatterns(*tDrawing())) {
-                            for (ExtraQuad& e : models_.bannerPatternQuads(state, {{pattern, 0xFFFFFF}})) {
-                                e.quad.tint = static_cast<std::int8_t>(blockTints.size());
-                                quads.push_back(e.quad);
-                            }
-                            blockTints.push_back(dyeDiffuseColor(color));
-                        }
-                    }
-                    r.image = rasterize(models_, quads, info->display.count("gui") != 0 ? info->display.at("gui") : defaultGui(), true, blockTints, size);
-                    return r;
-                }
-            }
-        }
-        // A model the game draws with code (or one without any geometry): a stand-in picture.
-        r.kind = "stand-in";
-        if (part.special == "banner") {
-            r.image = bannerStandIn(size, part.specialDetail);
-            return r;
-        }
-        if (part.special == "shield") {
-            Image front;  // the shield's front face: pixels [1,13) x [1,23) of the 64x64 shield texture (iron rim + wood grain)
-            if (const auto bytes = models_.resources().readBytes(ResourceLocation("minecraft", "textures/entity/shield/shield_base_nopattern.png"))) {
-                if (auto decoded = decodePng(*bytes); decoded && !decoded->empty()) front = cropImage(*decoded, 1, 1, 12, 22);
-            }
-            r.image = shieldStandIn(size, front);
-            return r;
-        }
-        std::uint16_t layer = info->particle.empty() ? std::uint16_t{0} : models_.layerFor(info->particle);
-        if (layer == 0) {  // nothing to take a picture from
+    const DisplayTransform gui = info->display.count("gui") != 0 ? info->display.at("gui") : part.special.empty() ? DisplayTransform{} : defaultGui();
+    std::vector<ExtraQuad> quads = part.geometry(models_, *info, tints, tDrawing());
+    if (quads.empty()) {  // a type of special model that is not known: a stand-in, a cube of its particle's picture
+        const std::uint16_t layer = info->particle.empty() ? std::uint16_t{0} : models_.layerFor(info->particle);
+        if (layer == 0) {
             missingCube();
             return r;
         }
-        r.image = rasterize(models_, cubeQuads(layer), defaultGui(), true, tints, size);
+        r.kind = "stand-in";
+        r.image = rasterize(models_, cubeQuads(layer), defaultGui(), true, size, false);
         return r;
     }
-    r.kind = "block";
-    const DisplayTransform gui = info->display.count("gui") != 0 ? info->display.at("gui") : DisplayTransform{};
-    r.image = rasterize(models_, *info->quads, gui, info->guiLight != "front", tints, size);
+    r.kind = part.special.empty() ? "block" : "entity";
+    for (std::size_t i = from + 1; i < parts.size() && part.special.empty() && parts[i].special.empty(); ++i) {
+        const auto next = models_.itemModelInfo(parts[i].model);
+        if (!next || next->generated) break;
+        const std::vector<ExtraQuad> more = parts[i].geometry(models_, *next, parts[i].tintsFor(stackColor), tDrawing());
+        quads.insert(quads.end(), more.begin(), more.end());
+        ++used;
+    }
+    r.image = rasterize(models_, quads, gui, info->guiLight != "front", size, !part.special.empty());
     return r;
+}
+
+ItemIcons::Rendered ItemIcons::renderPart(const IconPart& part, int size, int stackColor) {
+    std::size_t used = 0;
+    return renderParts({part}, 0, used, size, stackColor);
 }
 
 // What a picture is kept under: the item model, and the colour of the stack when it has one of its own (so dyed leather of two colours are two pictures).
@@ -1024,6 +944,7 @@ std::string ItemIcons::iconKey(const ItemStack& stack) {
     if (stack.components.find("banner_patterns") != std::string::npos) {  // (a banner of other patterns is another picture)
         for (const auto& [pattern, color] : bannerPatterns(stack)) key += "|" + pattern + "/" + color;
     }
+    for (const std::string& sherd : potDecorations(stack.components)) key += "|" + sherd;
     if (const std::size_t at = stack.components.find("base_color"); at != std::string::npos) key += "|" + stack.components.substr(at, 24);  // (a shield's)
     if (stack.charged) key += stack.components.find("firework_rocket") != std::string::npos ? "|rocket" : "|arrow";  // (items/crossbow.json: charge_type)
     if (const std::string trim = armorTrim(stack); !trim.empty()) key += "|" + trim.substr(trim.find('/') + 1);  // (the icon shows the material alone)
@@ -1071,7 +992,7 @@ Image ItemIcons::renderModel(const std::string& itemModel, int size, int stackCo
         part.model = "builtin/missing";
         return renderPart(part, size).image;
     }
-    for (const IconPart& part : model.parts) drawOver(out, renderPart(part, size, stackColor).image);
+    for (std::size_t i = 0, used = 0; i < model.parts.size(); i += used) drawOver(out, renderParts(model.parts, i, used, size, stackColor).image);
     return out;
 }
 

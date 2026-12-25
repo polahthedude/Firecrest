@@ -1,4 +1,5 @@
 #include "falcon/world/experience_orb.hpp"
+#include "falcon/util/floor.hpp"
 
 #include "falcon/world/player.hpp"
 
@@ -8,7 +9,7 @@
 namespace falcon {
 namespace {
 
-int blockFloor(double v) { return static_cast<int>(std::floor(v)); }
+int blockFloor(double v) { return falcon::floorToInt(v); }
 
 constexpr double kEyeHeight = ExperienceOrb::kSize * 0.85;  // (an entity's default eye height)
 constexpr int kSizes[] = {2477, 1237, 617, 307, 149, 73, 37, 17, 7, 3};

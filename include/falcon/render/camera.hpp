@@ -127,14 +127,21 @@ struct Frustum {
     return shift * rz * rx;
 }
 
+// How much further than the picture's sides counts as seen, as a part of half its width: with the 3DS's 3D on each eye's picture is moved that far.
+inline float frustumMargin = 0.0f;
+// Not null on a screen with 3D (the 3DS): called (true) before the world's sections that are 8 blocks off or more are drawn, and (false) after them,
+// when nothing nearer is drawn yet: of those both eyes see the same, only moved.
+inline void (*farWorld)(bool begins) = nullptr;
+// Not null where the GPU's time is measured by parts (the 3DS): what is drawn so far, since the last call, is `name` (text that stays).
+inline void (*gpuPart)(const char* name) = nullptr;
 // The planes of the view volume of `viewProjection`, in the space the matrix takes points from.
 [[nodiscard]] inline Frustum extractFrustum(const Matrix4f& vp) {
     const auto row = [&](int i) { return std::array<float, 4>{vp.m[static_cast<std::size_t>(i)], vp.m[static_cast<std::size_t>(4 + i)], vp.m[static_cast<std::size_t>(8 + i)], vp.m[static_cast<std::size_t>(12 + i)]}; };
     const auto r0 = row(0), r1 = row(1), r2 = row(2), r3 = row(3);
     Frustum f;
     for (int k = 0; k < 4; ++k) {
-        f.planes[0][static_cast<std::size_t>(k)] = r3[static_cast<std::size_t>(k)] + r0[static_cast<std::size_t>(k)];  // left
-        f.planes[1][static_cast<std::size_t>(k)] = r3[static_cast<std::size_t>(k)] - r0[static_cast<std::size_t>(k)];  // right
+        f.planes[0][static_cast<std::size_t>(k)] = r3[static_cast<std::size_t>(k)] * (1.0f + frustumMargin) + r0[static_cast<std::size_t>(k)];  // left
+        f.planes[1][static_cast<std::size_t>(k)] = r3[static_cast<std::size_t>(k)] * (1.0f + frustumMargin) - r0[static_cast<std::size_t>(k)];  // right
         f.planes[2][static_cast<std::size_t>(k)] = r3[static_cast<std::size_t>(k)] + r1[static_cast<std::size_t>(k)];  // bottom
         f.planes[3][static_cast<std::size_t>(k)] = r3[static_cast<std::size_t>(k)] - r1[static_cast<std::size_t>(k)];  // top
         f.planes[4][static_cast<std::size_t>(k)] = r3[static_cast<std::size_t>(k)] + r2[static_cast<std::size_t>(k)];  // near

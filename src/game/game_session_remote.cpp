@@ -688,9 +688,10 @@ void GameSession::openTestContainer() {
     RemoteMenuKind menuKind;
     int rows = 0;
     if (!remoteMenuKindOf(kind, menuKind, rows)) return;
-    remoteMenu_ = std::make_unique<RemoteMenu>(inventoryMenu_->player(), menuKind, rows, 1);
+    const bool table = menuKind == RemoteMenuKind::Crafting;  // (as a crafting table here: the console look's crafting screen)
+    remoteMenu_ = std::make_unique<RemoteMenu>(inventoryMenu_->player(), menuKind, rows, 1, nullptr, table);
     const char* const things[] = {"stone", "oak_planks", "diamond", "iron_ingot", "coal", "apple", "cobblestone", "stick", "torch"};
-    for (int i = 0; i < remoteMenu_->containerSlots() && i < 9; ++i) {
+    for (int i = 0; !table && i < remoteMenu_->containerSlots() && i < 9; ++i) {
         if (const auto item = itemRegistry().find(things[i])) remoteMenu_->setFromServer(i, ItemStack(*item, 8 + i * 7));
     }
     remoteMenu_->setData(0, 120);

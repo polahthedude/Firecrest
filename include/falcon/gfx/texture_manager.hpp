@@ -3,6 +3,7 @@
 #include "falcon/assets/resource_manager.hpp"
 #include "falcon/gfx/texture.hpp"
 
+#include <chrono>
 #include <memory>
 #include <optional>
 #include <string>
@@ -17,7 +18,8 @@ class TextureManager {
 public:
     explicit TextureManager(const ResourceManager& resources) : resources_(resources) {}
 
-    // `path` is relative to textures/, e.g. "gui/title/logo.png". Throws if missing.
+    // `path` is relative to textures/, e.g. "gui/title/logo.png". Throws if missing. One that cannot be decoded (no memory for it, or a broken
+    // file) is a clear picture for now and is tried again a second later.
     [[nodiscard]] const Texture2D& get(const std::string& path);
 
     // Registers a texture built in code under `path`, replacing any cached one. Call before the
@@ -38,6 +40,8 @@ public:
 private:
     const ResourceManager& resources_;
     std::unordered_map<std::string, std::unique_ptr<Texture2D>> cache_;
+    std::unique_ptr<Texture2D> blank_;  // (what get() gives for one that did not decode)
+    std::chrono::steady_clock::time_point retryAt_{};
 };
 
 }  // namespace falcon

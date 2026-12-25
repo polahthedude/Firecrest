@@ -1,5 +1,6 @@
 // GameSession: the player's status effects (MobEffect and its kinds): what each does each tick or when it comes and goes, the effects a food
 // carries (the item's consumable component), and the icons in the corner of the screen (Gui.renderEffects).
+#include "falcon/platform/second_screen.hpp"
 #include "falcon/world/enchantments.hpp"
 #include "falcon/game/game_session.hpp"
 #include "falcon/world/hazards.hpp"
@@ -219,7 +220,7 @@ void GameSession::renderEffects(GuiGraphics& g, int guiWidth) {
         if (!e.showIcon) continue;
         const bool isGood = StatusEffects::beneficial(e.id);
         const int x = guiWidth - 25 * (isGood ? ++good : ++bad);
-        const int y = isGood ? 1 : 27;
+        const int y = (isGood ? 1 : 27) + (secondScreen.there() ? 28 : 0);  // (under the food bar and the bubbles there)
         g.blitSprite("hud/effect_background", x, y, 24, 24);
         float alpha = 1.0f;
         if (!e.infinite() && e.duration <= 200) {

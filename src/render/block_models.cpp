@@ -1,6 +1,8 @@
 #include "falcon/render/block_models.hpp"
 #include "falcon/world/mesher.hpp"
+#include "falcon/render/block_entity_quads.hpp"
 #include "falcon/render/entity_model.hpp"
+#include "falcon/world/item_stack.hpp"
 #include "falcon/util/log.hpp"
 
 #include <nlohmann/json.hpp>
@@ -38,6 +40,8 @@ Image blank(int size, std::uint32_t rgba) {
     }
     return image;
 }
+
+constexpr const char* kPlainPicture = "firecrest/plain";  // (made here, all white: plainLayer)
 
 // The game's "missing texture": magenta and black squares.
 Image missingTile(int size) {
@@ -283,6 +287,7 @@ BlockModels::BlockModels(const ResourceManager& resources, const BlockRegistry& 
     layerTypes_.push_back(RenderType::Opaque);
     layerOf_["missingno"] = 0;
     pendingFlag_.store(true);
+    plainLayer_ = layerFor(kPlainPicture);
 
     grassMap_ = colorMap(resources_, "grass");
     foliageMap_ = colorMap(resources_, "foliage");
@@ -418,6 +423,7 @@ std::uint16_t BlockModels::makeLayer(const std::string& name, int replace) const
             if (image->height > image->width && image->width > 0) strip = std::move(*image);
         }
     }
+    if (name == kPlainPicture) tile = blank(tile_, 0xFFFFFFFFu);
     const bool missing = tile.empty();
     if (missing) {
         falcon::log::line("block texture %s not found\n", name.c_str());
@@ -475,6 +481,13 @@ std::uint16_t BlockModels::makeLayer(const std::string& name, int replace) const
         animations_.push_back(std::move(anim));
     }
     std::vector<Image> mips = generateMipLevels(std::move(tile), kMipLevels, strategy, alphaBias);
+    std::array<std::uint32_t, 4> sum{};  // (what it looks like far off: the average of what is there of the smallest level)
+    for (std::size_t i = 0; i + 3 < mips.back().rgba.size(); i += 4) {
+        const std::uint32_t a = mips.back().rgba[i + 3];
+        for (std::size_t c = 0; c < 3; ++c) sum[c] += mips.back().rgba[i + c] * a;
+        sum[3] += a;
+    }
+    if (sum[3] != 0 && layer < plain_.size()) plain_[layer].store(sum[0] / sum[3] << 16 | sum[1] / sum[3] << 8 | sum[2] / sum[3], std::memory_order_relaxed);
     if (replace >= 0) {
         layerTypes_[layer] = kind;
         layerMips_[layer] = std::move(mips);
@@ -578,15 +591,26 @@ void BlockModels::uploadPending() {
 }
 
 void BlockModels::animate(double ticks) {
+    // (they change with the ticks: a frame between two has nothing to do once all of them have had their turn)
+    const auto tick = static_cast<std::uint64_t>(ticks);
+    if (tick == animatedTick_ && animationsLeft_ == 0) return;
     const auto lock = lockUnlessBusy(textureMutex_);
     if (!lock.owns_lock()) return;
-    for (Animation& a : animations_) {
+    // (FALCON_LOW_MEM: two a frame, in turn. Most change at once, every second or third tick: 1.7 ms of a 3DS's frame.)
+    static const std::size_t most = std::getenv("FALCON_LOW_MEM") != nullptr ? 2 : animations_.max_size();
+    std::size_t changed = 0;
+    if (tick != animatedTick_) animatedTick_ = tick, animationsLeft_ = animations_.size();
+    for (; animationsLeft_ > 0 && changed < most; --animationsLeft_) {
+        if (animations_.empty()) break;
+        nextAnimation_ = (nextAnimation_ + 1) % animations_.size();
+        Animation& a = animations_[nextAnimation_];
         if (static_cast<std::size_t>(a.layer) >= uploaded_ || a.total <= 0) continue;
-        int t = static_cast<int>(std::fmod(ticks, static_cast<double>(a.total)));
+        int t = static_cast<int>(tick % static_cast<std::uint64_t>(a.total));
         std::size_t shown = 0;
         for (; shown + 1 < a.order.size() && t >= a.ticks[shown]; ++shown) t -= a.ticks[shown];
         if (static_cast<int>(shown) == a.shown) continue;
         a.shown = static_cast<int>(shown);
+        ++changed;
         const std::vector<Image>& frame = a.frames[static_cast<std::size_t>(a.order[shown])];
         array_.setLayer(a.layer, frame[0]);
         array_.setLayerMips(a.layer, frame);
@@ -1086,6 +1110,80 @@ std::vector<ExtraQuad> BlockModels::bannerPatternQuads(Block block, const std::v
     return out;
 }
 
+// A head's parts with its animation at 0 (SkullModelBase.setupAnim): the dragon's jaw a little open, the piglin's ears hanging out.
+void BlockModels::headAtRest(const std::string& part, PartPose& p) {
+    if (part == "jaw") p.rotation[0] = 0.2f;
+    else if (part == "left_ear") p.rotation[2] = -0.7f;
+    else if (part == "right_ear") p.rotation[2] = 0.7f;
+}
+
+std::vector<ExtraQuad> BlockModels::specialItemQuads(const SpecialItem& item, const ItemStack* stack) const {
+    std::vector<ExtraQuad> out;
+    const std::string skin = item.type == "head" && stack != nullptr ? headPicture(*stack) : std::string();
+    std::lock_guard<std::mutex> lock(bakeMutex_);
+    const Mat34 at = mat34Mul(item.at, mat34Scale(1.0 / 16.0, 1.0 / 16.0, 1.0 / 16.0));
+    const auto add = [&](const std::string& model, const std::string& texture, std::uint32_t rgb = 0xFFFFFF, const PartAdjust& adjust = {}) {
+        const EntityPart* part = entityTextureSize(texture).first > 0 ? entityModel(model) : nullptr;
+        if (part == nullptr) return;
+        std::vector<ModelQuad> quads;
+        appendEntityQuads(*part, texture, at, adjust ? &adjust : nullptr, quads);
+        for (const ModelQuad& q : quads) out.push_back({q, rgb});
+    };
+    const std::string& t = item.type;
+    if (t == "chest") {
+        add("minecraft:chest#main", "entity/chest/" + (item.texture.empty() ? std::string("normal") : item.texture));
+    } else if (t == "shulker_box") {
+        add("minecraft:shulker_box#main", "entity/shulker/" + (item.texture.empty() ? std::string("shulker") : item.texture));
+    } else if (t == "conduit") {
+        add("minecraft:conduit#shell", "entity/conduit/base");
+    } else if (t == "trident") {
+        add("minecraft:trident#main", "entity/trident/trident");
+    } else if (t == "copper_golem_statue") {  // CopperGolemStatueModel.setupAnim: the root upright
+        std::string picture = item.texture;  // ("textures/entity/copper_golem/copper_golem.png")
+        if (picture.starts_with("textures/")) picture.erase(0, 9);
+        if (picture.ends_with(".png")) picture.erase(picture.size() - 4);
+        const std::string model = item.pose.empty() || item.pose == "standing" ? "copper_golem" : "copper_golem_" + item.pose;
+        add("minecraft:" + model + "#main", picture, 0xFFFFFF, [](const std::string& part, PartPose& p) {
+            if (part == "root") p.offset[1] = 0.0f, p.rotation[2] = static_cast<float>(kPiD);
+        });
+    } else if (t == "head") {
+        static const std::pair<const char*, const char*> kSkulls[] = {{"skeleton", "entity/skeleton/skeleton"}, {"wither_skeleton", "entity/skeleton/wither_skeleton"},
+                                                                       {"zombie", "entity/zombie/zombie"},       {"creeper", "entity/creeper/creeper"},
+                                                                       {"piglin", "entity/piglin/piglin"},       {"dragon", "entity/enderdragon/dragon"},
+                                                                       {"player", "entity/player/wide/steve"}};
+        for (const auto& [kind, texture] : kSkulls) {
+            if (item.detail != kind) continue;
+            add("minecraft:" + item.detail + (item.detail == "dragon" || item.detail.ends_with("skeleton") ? "_skull" : "_head") + "#main", skin.empty() ? std::string(texture) : skin, 0xFFFFFF, headAtRest);
+        }
+    } else if (t == "decorated_pot") {
+        add("minecraft:decorated_pot_base#main", "entity/decorated_pot/decorated_pot_base");
+        const std::vector<std::string> sherds = stack != nullptr ? potDecorations(stack->components) : std::vector<std::string>();
+        add("minecraft:decorated_pot_sides#main", "entity/decorated_pot/decorated_pot_side", 0xFFFFFF, [&](const std::string& part, PartPose& p) {
+            static const char* const kSides[4] = {"back", "left", "right", "front"};
+            for (std::size_t i = 0; i < 4 && i < sherds.size(); ++i) {
+                const std::string id = stripNamespace(sherds[i]);
+                if (part == kSides[i] && id.ends_with("_pottery_sherd")) p.texture = "entity/decorated_pot/" + id.substr(0, id.size() - 14) + "_pottery_pattern";
+            }
+        });
+    } else if (t == "banner") {  // the pole and its bar, the flag in the banner's dye, then each pattern in its own (BannerRenderer)
+        add("minecraft:standing_banner#main", "entity/banner/banner_base");
+        add("minecraft:standing_banner#flag", "entity/banner/base", dyeDiffuseColor(item.detail));
+        if (stack != nullptr) {
+            for (const auto& [pattern, dye] : bannerPatterns(*stack)) add("minecraft:standing_banner#flag", "entity/banner/" + pattern, dyeDiffuseColor(dye));
+        }
+    } else if (t == "shield") {  // with a base colour or patterns (from a banner): the plain plate with the banner's layers over it
+        std::string base = stack != nullptr ? componentValue(stack->components, "base_color") : std::string();
+        if (!base.empty() && base.front() == '"') base = base.substr(1, base.size() - 2);
+        base = stripNamespace(base);
+        const auto patterns = stack != nullptr ? bannerPatterns(*stack) : std::vector<std::pair<std::string, std::string>>();
+        const bool decorated = !base.empty() || !patterns.empty();
+        add("minecraft:shield#main", decorated ? "entity/shield/shield_base" : "entity/shield/shield_base_nopattern");
+        if (decorated) add("minecraft:shield#main", "entity/shield/base", dyeDiffuseColor(base.empty() ? std::string("white") : base));
+        for (const auto& [pattern, dye] : patterns) add("minecraft:shield#main", "entity/shield/" + pattern, dyeDiffuseColor(dye));
+    }
+    return out;
+}
+
 // The blocks the game draws with a block entity renderer, drawn here as part of the chunk with the renderer's placement; with a `pose`, as the
 // renderer draws them at one moment (the quads are made afresh, not kept).
 bool BlockModels::blockEntityParts(const BlockType& type, Block block, StateRender& out, const BlockEntityPose* pose) const {
@@ -1133,7 +1231,9 @@ bool BlockModels::blockEntityParts(const BlockType& type, Block block, StateRend
         for (const auto& [name, texture] : kSkulls) {
             if (kind == name) models.emplace_back("minecraft:" + kind + "#main", pose && !pose->skin.empty() ? pose->skin : std::string(texture));
         }
-        if (models.empty()) return false;  // (the dragon's head: not done)
+        if (kind == "dragon_head") models.emplace_back("minecraft:dragon_skull#main", "entity/enderdragon/dragon");
+        if (models.empty()) return false;
+        if (kind == "dragon_head" || kind == "piglin_head") adjust = headAtRest;  // ponytail: they do not move when powered
         double degrees = 0.0;
         Mat34 at = mat34Translate(0.5, 0.0, 0.5);
         if (wall) {

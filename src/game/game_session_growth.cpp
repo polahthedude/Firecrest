@@ -431,20 +431,41 @@ bool GameSession::growWaterPlants(int x, int y, int z, int face) {
     return true;
 }
 
+std::optional<nlohmann::json> GameSession::dataFileSoon(const std::string& file) {
+    const auto read = [path = dataRoot_ / "data" / "minecraft" / file] {
+        std::ifstream in(path);
+        return nlohmann::json::parse(in, nullptr, false);
+    };
+#ifdef __3DS__
+    std::future<nlohmann::json>& coming = filesComing_[file];
+    if (!coming.valid()) coming = std::async(std::launch::async, read);
+    if (coming.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return std::nullopt;
+    nlohmann::json doc = coming.get();
+    filesComing_.erase(file);
+    return doc;
+#else
+    return read();
+#endif
+}
+
 // A biome's natural spawns (attributes "minecraft:gameplay/natural_mob_spawns" of its file): per category, the species, weights and group sizes.
 const std::vector<MobSpawnChoice>* GameSession::biomeSpawns(const char* category, int x, int y, int z) {
+    static const std::vector<MobSpawnChoice> none;
     if (biomes() == nullptr) return nullptr;
     // NaturalSpawner.mobsAt: a structure's spawn_overrides for the category take the biome's place where they apply (its "full" box, or
     // its pieces' boxes for "piece"): a monument's guardians, a fortress's blazes and wither skeletons, a witch hut's witches, an
     // outpost's pillagers, and none at all in a trial chamber.
     if (const WorldPipeline* pipeline = dims_[static_cast<std::size_t>(dimension_)].pipeline.get()) {
-        for (const auto& [name, inPiece] : pipeline->structuresAt(x, y, z)) {
+        const auto in = pipeline->structuresSoonAt(x, y, z);
+        if (!in) return nullptr;  // (not known yet: nothing spawns there this time)
+        for (const auto& [name, inPiece] : *in) {
             auto found = structureSpawns_.find(name);
             if (found == structureSpawns_.end()) {
                 std::map<std::string, std::pair<bool, std::vector<MobSpawnChoice>>> overrides;
                 const std::string path = name.substr(name.find(':') == std::string::npos ? 0 : name.find(':') + 1);
-                std::ifstream in(dataRoot_ / "data" / "minecraft" / "worldgen" / "structure" / (path + ".json"));
-                const nlohmann::json doc = nlohmann::json::parse(in, nullptr, false);
+                const std::optional<nlohmann::json> file = dataFileSoon("worldgen/structure/" + path + ".json");
+                if (!file) return &none;  // (nothing spawns there this time)
+                const nlohmann::json& doc = *file;
                 if (doc.is_object() && doc.contains("spawn_overrides") && doc["spawn_overrides"].is_object()) {
                     for (const auto& [cat, o] : doc["spawn_overrides"].items()) {
                         std::vector<MobSpawnChoice> list;
@@ -475,8 +496,9 @@ const std::vector<MobSpawnChoice>* GameSession::biomeSpawns(const char* category
     if (it == biomeSpawns_.end()) {
         std::map<std::string, std::vector<MobSpawnChoice>> table;
         const std::string path = biome.substr(biome.find(':') == std::string::npos ? 0 : biome.find(':') + 1);
-        std::ifstream in(dataRoot_ / "data" / "minecraft" / "worldgen" / "biome" / (path + ".json"));
-        const nlohmann::json doc = nlohmann::json::parse(in, nullptr, false);
+        const std::optional<nlohmann::json> file = dataFileSoon("worldgen/biome/" + path + ".json");
+        if (!file) return &none;
+        const nlohmann::json& doc = *file;
         const auto strip = [](std::string n) { return n.rfind("minecraft:", 0) == 0 ? n.substr(10) : n; };
         if (doc.is_object() && doc.contains("attributes") && doc["attributes"].contains("minecraft:gameplay/natural_mob_spawns")) {
             const nlohmann::json& spawns = doc["attributes"]["minecraft:gameplay/natural_mob_spawns"];
@@ -498,7 +520,6 @@ const std::vector<MobSpawnChoice>* GameSession::biomeSpawns(const char* category
         }
         it = biomeSpawns_.emplace(biome, std::move(table)).first;
     }
-    static const std::vector<MobSpawnChoice> none;
     const auto found = it->second.find(category);
     return found == it->second.end() ? &none : &found->second;
 }
@@ -590,7 +611,7 @@ void GameSession::tickAmbience() {
     {
         int sky = 15, block = 0;
         renderer_.lightAt(static_cast<int>(std::floor(player_.x)), static_cast<int>(std::floor(player_.eyeY())), static_cast<int>(std::floor(player_.z)), sky, block);
-        const float dark = (timeline_ ? timeline_->sky(static_cast<double>(dayTime_)) : daycycle::sky(static_cast<double>(dayTime_))).darkSteps;
+        const float dark = (timeline_ ? timeline_->darkSteps(static_cast<double>(dayTime_)) : daycycle::sky(static_cast<double>(dayTime_)).darkSteps);
         particles_.setSkyDark(dark);
         const float f = std::max(static_cast<float>(block), dimension_ == 0 ? static_cast<float>(sky) - dark : 0.0f) / 15.0f;
         const float ambient = dimension_ == 1 ? 0.1f : dimension_ == 2 ? 0.25f : 0.0f;  // (the dimension types' ambient_light)

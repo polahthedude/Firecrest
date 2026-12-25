@@ -1,6 +1,7 @@
 // What the world does to the mobs in it: water over the head, a block round it, powder snow, fire, cacti and the like; and what a hurt
 // zombie or a robbed piglin makes of it.
 #include "falcon/world/hazards.hpp"
+#include "falcon/util/floor.hpp"
 #include "falcon/world/mob.hpp"
 #include "falcon/world/player.hpp"
 
@@ -13,7 +14,7 @@
 namespace falcon {
 namespace {
 
-int fl(double v) { return static_cast<int>(std::floor(v)); }
+int fl(double v) { return falcon::floorToInt(v); }
 
 enum class Touch : std::uint8_t { None, Fire, SoulFire, Magma, Cactus, Berries, Campfire, SoulCampfire, WitherRose, PowderSnow, Cauldron, LavaCauldron };
 

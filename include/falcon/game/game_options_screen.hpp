@@ -26,6 +26,12 @@ protected:
                                                               int width = kSmallWidth);
     // "Narrator: Not Available": this client has no narrator, so the button is shown but inactive.
     [[nodiscard]] std::unique_ptr<CycleButton> makeNarratorButton();
+    // Rows that the PC's pages and the console look's both have.
+    [[nodiscard]] std::unique_ptr<Widget> makeHighContrast();
+    [[nodiscard]] std::unique_ptr<Widget> makeDisplayTime();
+    [[nodiscard]] std::unique_ptr<Widget> makeTextBackground();
+    [[nodiscard]] std::unique_ptr<Widget> makeSprintWindow();
+    [[nodiscard]] std::unique_ptr<Widget> squaredSlider(const std::string& captionKey, double GameOptions::*field, const std::string& tip);
 
     ScreenServices& services_;
 };

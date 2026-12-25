@@ -530,6 +530,7 @@ void test_block_physics_real(const std::filesystem::path& dataDir, const BlockRe
     // Pointed dripstone under a dripstone block with water over it drips into the cauldron below its tip, and grows (down, or a stalagmite up).
     for (int x = 0; x < 16; ++x) {
         for (int z = 0; z < 16; ++z) {
+            level.setBlock(x, 60, z, stone);  // (the blasts above may have made holes in the floor)
             for (int y = 61; y <= 75; ++y) level.setBlock(x, y, z, air);
         }
     }
@@ -1993,6 +1994,77 @@ void test_mob_gaps(const BlockRegistry& blocks) {
 
 int runRedstoneScript(const char* script, const char* output, const std::filesystem::path& dataDir, const BlockRegistry& blocks);  // (redstone_script.cpp)
 
+// The short ways of collision against the long ones, bit for bit: a whole block's collide against any shape's, and collideAabb (which passes most blocks
+// over by their place) against every block round about asked in turn.
+void test_collision_shortcuts(const BlockRegistry& blocks) {
+    // (the table of whole cubes these tests use has no fence that sticks out of its block, nor stairs)
+    installCollisionShapes(CollisionShapes::makeFromBoxes(blocks, {{*blocks.find("oak_fence"), {{0.375, 0.0, 0.375, 0.625, 1.5, 0.625}}},
+                                                                   {*blocks.find("oak_stairs"), {{0.0, 0.0, 0.0, 1.0, 0.5, 1.0}, {0.0, 0.5, 0.0, 1.0, 1.0, 0.5}}},
+                                                                   {*blocks.find("stone_slab"), {{0.0, 0.0, 0.0, 1.0, 0.5, 1.0}}}}));
+    const CollisionShapes& shapes = collisionShapes();
+    const VoxelShape cube = shapes.unitCube();
+    std::mt19937 random(7);
+    const auto pick = [&](int n) { return static_cast<int>(random() % static_cast<unsigned>(n)); };
+    const auto near = [&] { return pick(33) / 16.0 - 0.5 + (pick(3) - 1) * (pick(2) ? 1.0e-7 : pick(2) ? 5.0e-8 : 0.0); };  // (often right at an edge)
+    int wrong = 0;
+    for (int i = 0; i < 200000; ++i) {
+        const int bx = pick(3) - 1, by = pick(3) - 1, bz = pick(3) - 1;
+        const double x = near(), y = near(), z = near();
+        const Aabb box{x, y, z, x + 0.6, y + pick(4) * 0.5 + 0.3, z + 0.6};
+        const double d = pick(9) == 0 ? 0.0 : (pick(65) - 32) / 16.0 + (pick(3) - 1) * 1.0e-7;
+        for (int axis = 0; axis < 3; ++axis) {
+            if (cube.collide(axis, box, d, bx, by, bz) != cube.collideCells(axis, box, d, bx, by, bz)) ++wrong;
+        }
+    }
+    CHECK(wrong == 0);
+
+    Level level;
+    const auto chunk = std::make_shared<Chunk>();
+    SectionBuilder section;
+    const Block kinds[] = {*blocks.find("stone"), *blocks.find("oak_fence"), *blocks.find("oak_stairs"), *blocks.find("stone_slab"), *blocks.find("short_grass")};
+    for (int i = 0; i < 900; ++i) section.set(pick(16), pick(16), pick(16), kinds[pick(5)]);
+    chunk->sections[static_cast<std::size_t>(sectionOf(64))] = section.build();
+    SectionBuilder without;  // the section above has no fence: nothing in it sticks out of its block (CollisionShapes::anyLarge)
+    for (int i = 0; i < 900; ++i) without.set(pick(16), pick(16), pick(16), kinds[pick(4) == 0 ? 0 : 2 + pick(3)]);
+    chunk->sections[static_cast<std::size_t>(sectionOf(80))] = without.build();
+    level.putChunk({0, 0}, chunk);  // (its neighbours are not loaded: solid)
+    wrong = 0;
+    for (int i = 0; i < 8000; ++i) {
+        const double x = 0.4 + pick(250) / 16.0 * 0.97, y = 63.0 + pick(540) / 16.0, z = 0.4 + pick(250) / 16.0 * 0.97;
+        const Aabb box{x - 0.3, y, z - 0.3, x + 0.3, y + 1.8, z + 0.3};
+        const double want[3] = {(pick(33) - 16) / 16.0, (pick(33) - 16) / 16.0, (pick(33) - 16) / 16.0};
+        const Aabb way = box.expandedTowards(want[0], want[1], want[2]);
+        struct Hit {
+            VoxelShape shape;
+            int x, y, z;
+        };
+        std::vector<Hit> hits;
+        for (int bz = static_cast<int>(std::floor(way.minZ)) - 2; bz <= way.maxZ + 2; ++bz) {
+            for (int by = static_cast<int>(std::floor(way.minY)) - 2; by <= way.maxY + 2; ++by) {
+                for (int bx = static_cast<int>(std::floor(way.minX)) - 2; bx <= way.maxX + 2; ++bx) {
+                    const VoxelShape s = level.isLoaded(bx, bz) ? shapes.shape(level.block(bx, by, bz)) : cube;
+                    if (!s.empty() && s.intersects(way, bx, by, bz)) hits.push_back({s, bx, by, bz});
+                }
+            }
+        }
+        std::array<double, 3> allowed{};
+        const bool zFirst = std::abs(want[0]) < std::abs(want[2]);
+        for (const int axis : {1, zFirst ? 2 : 0, zFirst ? 0 : 2}) {
+            double d = want[axis];
+            const Aabb moved = box.moved(allowed[0], allowed[1], allowed[2]);
+            for (const Hit& h : hits) {
+                if (std::abs(d) < 1.0e-7) d = 0.0;
+                else d = h.shape.collideCells(axis, moved, d, h.x, h.y, h.z);
+            }
+            allowed[static_cast<std::size_t>(axis)] = d;
+        }
+        if (collideAabb(level, box, want[0], want[1], want[2]) != allowed) ++wrong;
+    }
+    CHECK(wrong == 0);
+    CHECK(shapes.anyLarge(*chunk->sections[static_cast<std::size_t>(sectionOf(64))]) && !shapes.anyLarge(*chunk->sections[static_cast<std::size_t>(sectionOf(80))]));
+    installCollisionShapes(nullptr);
+}
+
 int main() {
     const auto assets = locateAssets(std::nullopt);
     if (!assets.location) {
@@ -2016,6 +2088,7 @@ int main() {
     installItemRegistry(items);
     if (const char* script = std::getenv("FALCON_REDSTONE_SCRIPT")) return runRedstoneScript(script, std::getenv("FALCON_REDSTONE_OUT"), dataDir, *blocks);
     test_mining_real(dataDir, *blocks, *items);
+    test_collision_shortcuts(*blocks);
     test_entity_loot_sequences(dataDir, *blocks);
     test_block_physics_real(dataDir, *blocks);
     test_commands_real(dataDir, *blocks);

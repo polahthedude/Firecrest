@@ -175,7 +175,7 @@ void CreateWorldScreen::init() {
     if (consoleStyle) {  // LCE's: tabs over one panel, Create at its foot (B cancels)
         const Rect f = consoleFrame();
         addConsoleTabs(f, {text("createWorld.tab.game.title"), text("createWorld.tab.world.title"), text("createWorld.tab.more.title")}, tab_, [this](int tab) { requestTab(tab, true); });
-        addButton(text("selectWorld.create"), {f.x + 12, f.y + f.height - 30, f.width - 24, 20}, [this] { create(); });
+        addButton(text("selectWorld.create"), secondScreen.roomy() ? Rect{f.x + 12, f.y + f.height - 34, f.width - 24, 28} : Rect{f.x + 12, f.y + f.height - 30, f.width - 24, 20}, [this] { create(); });
         contentStart_ = widgets_.size();
         buildContent();
         return;
@@ -213,16 +213,17 @@ void CreateWorldScreen::buildContent() {
 }
 
 void CreateWorldScreen::buildConsoleTab() {
-    constexpr int kBar = 16, kBarStep = 20, kTick = 15;
+    const bool roomy = secondScreen.roomy();
+    const int kBar = roomy ? 28 : 16, kBarStep = roomy ? 31 : 20, kTick = roomy ? 28 : 15;
     const Rect f = consoleFrame();
     const int x = f.x + 12, w = f.width - 24;
     int y = f.y + 9;
     const auto box = [&](const char* caption, const std::string& value, std::function<void(const std::string&)> onChange) -> EditBox& {
         addLabel(text(caption), x, y, kConsoleLabel);
-        auto& edit = addEditBox({x, y + 11, w, 18}, "", 32);
+        auto& edit = addEditBox({x, y + 11, w, roomy ? 22 : 18}, "", 32);
         edit.setText(value);
         edit.onChange = std::move(onChange);
-        y += 34;
+        y += roomy ? 36 : 34;
         return edit;
     };
     const auto tick = [&](const char* caption, bool on, std::function<void(bool)> onChange) -> CycleButton& {
@@ -231,7 +232,7 @@ void CreateWorldScreen::buildConsoleTab() {
         y += kTick + 1;
         return button;
     };
-    if (tab_ == kMoreTab) return addMoreButtons({x, y, w, 20}, 24);
+    if (tab_ == kMoreTab) return addMoreButtons({x, y, w, roomy ? 28 : 20}, roomy ? 33 : 24);
     if (tab_ == kWorldTab) {
         box("selectWorld.enterSeed", settings_.seedText, [this](const std::string& value) { settings_.seedText = value; });
         addLabel(text("selectWorld.seedInfo"), x, y - 2, kConsoleLabel);

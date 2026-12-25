@@ -3,12 +3,14 @@
 #include "falcon/audio/ogg.hpp"
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 struct ma_device;  // miniaudio
@@ -75,6 +77,7 @@ public:
     // A sound still being decoded: its voice is there (and can be panned, stopped, ...) but silent until giveSound brings the sound (null: it ends).
     std::uint64_t playLater(float volume, float pitch = 1.0f, bool loop = false);
     void giveSound(std::uint64_t id, std::shared_ptr<const PcmSound> sound);  // (any thread)
+    void giveStream(std::uint64_t id, std::unique_ptr<OggStream> stream);     // (the same, for one decoded as it plays)
     void stopSound(std::uint64_t id);
     void setSoundVolume(std::uint64_t id, float volume);
     void setSoundPitch(std::uint64_t id, float pitch);  // (the same scale as playSound's)
@@ -88,6 +91,9 @@ public:
 
     // Starts streaming music, replacing whatever music was playing.
     void playMusic(std::unique_ptr<OggStream> stream, float volume);
+    // The same where the track is still to be opened, by another thread: it counts as playing until giveMusic (nothing: it could not be opened).
+    std::uint64_t playMusicLater(float volume);
+    void giveMusic(std::uint64_t ticket, std::unique_ptr<OggStream> stream);
     void setMusicVolume(float volume);
     void stopMusic();
     [[nodiscard]] bool musicPlaying() const;
@@ -102,16 +108,31 @@ public:
     [[nodiscard]] Stats stats() const;
     // Loudest sample mixed since the previous call (0 if silent); for diagnostics and tests.
     [[nodiscard]] float takePeak();
+    [[nodiscard]] static unsigned lateFeeds() { return Feed::s_late; }  // blocks in which music or a long sound broke off, since the start
 
 private:
+    // A sound decoded as it plays: a ring of frames one thread decodes into and the mixer takes from, with no lock between them. (The mixer itself
+    // decoding held its lock while the card was read: on a New 3DS the sound broke off and the frame waited, 0.3 to 1 s, 2026-12-25.)
+#ifdef __3DS__
+    using FeedSample = std::int16_t;  // (half the memory: 256 KB for 1.5 s of music)
+#else
+    using FeedSample = float;
+#endif
+    static constexpr float kFeedOne = std::is_same_v<FeedSample, float> ? 1.0f : 32768.0f;
+    struct Feed {
+        std::unique_ptr<OggStream> stream;
+        std::size_t channels = 1, capacity = 0;  // (frames, a power of two)
+        std::vector<FeedSample> ring;          // interleaved
+        std::atomic<std::size_t> written{0}, read{0};  // frames since the start, so written - read are waiting
+        std::atomic<bool> end{false}, loop{false};
+        static inline std::atomic<unsigned> s_late{0};  // times one that had begun was not decoded in time
+        [[nodiscard]] const FeedSample* frame(std::size_t n) const { return ring.data() + (n & (capacity - 1)) * channels; }
+    };
     struct Voice {
         std::uint64_t id = 0;
         std::shared_ptr<const PcmSound> sound;  // a decoded sound, or
-        std::unique_ptr<OggStream> stream;      // one decoded as it plays, into `buffer` (interleaved)
-        std::vector<float> buffer;
-        std::size_t bufferFrames = 0;
-        bool endOfStream = false;
-        double position = 0.0;  // in source frames (of `buffer` when streamed)
+        std::shared_ptr<Feed> feed;             // one decoded as it plays
+        double position = 0.0;  // in source frames (from the feed's `read` when streamed)
         double step = 1.0;      // source frames per output frame
         float pitch = 1.0f;     // what `step` was made with
         float volume = 1.0f;
@@ -124,7 +145,13 @@ private:
 
     std::uint64_t startVoice(Voice voice, int sourceRate, float volume, float pitch, bool loop);
     void mixVoice(Voice& voice, float* out, int frames, bool& finished);
-    static void refill(Voice& voice);
+    static void mixFeed(Voice& voice, float* out, int frames, bool& finished);
+    static std::shared_ptr<Feed> makeFeed(std::unique_ptr<OggStream> stream, bool loop);
+    void addFeed(const std::shared_ptr<Feed>& feed);
+    bool decodeSome(Feed& feed);  // one chunk more, if there is room for it
+    void feedAll();
+    std::vector<float> decoded_;  // (that chunk)
+    void feedLoop();
 
     // Device worker: one background thread at a time runs queued refresh/select requests.
     void startWorkerLocked();  // deviceMutex_ must be held
@@ -136,6 +163,15 @@ private:
     mutable std::mutex mutex_;  // the mixer: voices_, music_ and the steps that depend on the rate
     std::vector<Voice> voices_;
     std::unique_ptr<Voice> music_;  // a streamed voice
+    bool musicComing_ = false;      // asked for by playMusicLater
+    float musicVolume_ = 1.0f;
+    std::uint64_t musicTicket_ = 0;
+
+    std::mutex feedsMutex_;  // (taken after mutex_ if both are)
+    std::vector<std::shared_ptr<Feed>> feeds_;  // those that play, and those no voice has any more, which are closed here (not by the mixer)
+    std::condition_variable feedsWake_;
+    bool feedsStop_ = false;
+    std::thread feeder_;  // decodes them on a New 3DS; elsewhere the mixer does, before it takes its lock
 
     ma_device* device_ = nullptr;  // touched only by the constructor, the worker and the destructor
     bool offline_ = false;

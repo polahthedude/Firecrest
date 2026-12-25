@@ -1,8 +1,11 @@
 #include "falcon/gfx/panorama_renderer.hpp"
 
 #include "falcon/util/math.hpp"
+#include "falcon/util/replace_file.hpp"
 
+#include <algorithm>
 #include <array>
+#include <fstream>
 #include <stdexcept>
 #include <string>
 
@@ -113,6 +116,44 @@ std::optional<Image> PanoramaRenderer::decodeFace(const ResourceManager& resourc
     // The game stores each face vertically flipped; the view matrix compensates.
     image->flipVertical();
     return image;
+}
+
+std::optional<Image> PanoramaRenderer::smallFace(const ResourceManager& resources, const std::filesystem::path& cache, unsigned face) {
+    constexpr int kSide = 256;
+    const ResourceLocation loc = faceLocation(face);
+    const auto packs = resources.packs();
+    if (std::any_of(packs.begin(), packs.end(), [&](const auto& p) { return p->contains(loc); })) return decodeFace(resources, face);
+    std::error_code ec;
+    const auto source = static_cast<std::uint64_t>(std::filesystem::file_size(resources.resolve(loc), ec));  // (another picture: made again)
+    const std::filesystem::path file = cache / ("panorama_" + std::to_string(face) + ".bin");
+    Image small{kSide, kSide, std::vector<unsigned char>(static_cast<std::size_t>(kSide) * kSide * 4)};
+    const auto bytes = static_cast<std::streamsize>(small.rgba.size());
+    if (std::ifstream in(file, std::ios::binary); !ec && in) {
+        std::uint64_t of = 0;
+        if (in.read(reinterpret_cast<char*>(&of), sizeof of) && of == source && in.read(reinterpret_cast<char*>(small.rgba.data()), bytes)) return small;
+    }
+    auto image = decodeFace(resources, face);
+    if (!image || image->width != image->height || image->width % kSide != 0) return image;
+    const int step = image->width / kSide;
+    for (int y = 0; y < kSide; ++y) {
+        for (int x = 0; x < kSide; ++x) {
+            for (int k = 0; k < 4; ++k) {
+                unsigned sum = 0;
+                for (int j = 0; j < step; ++j)
+                    for (int i = 0; i < step; ++i) sum += image->rgba[static_cast<std::size_t>(((y * step + j) * image->width + x * step + i) * 4 + k)];
+                small.rgba[static_cast<std::size_t>((y * kSide + x) * 4 + k)] = static_cast<unsigned char>(sum / static_cast<unsigned>(step * step));
+            }
+        }
+    }
+    image.reset();
+    std::filesystem::create_directories(cache, ec);
+    std::filesystem::path fresh = file;
+    fresh += ".tmp";
+    std::ofstream out(fresh, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(&source), sizeof source).write(reinterpret_cast<const char*>(small.rgba.data()), bytes);
+    out.close();
+    if (out) replaceFile(fresh, file, ec);
+    return small;
 }
 
 PanoramaRenderer::PanoramaRenderer(const ResourceManager& resources)

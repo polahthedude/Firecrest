@@ -195,7 +195,8 @@ void test_remote_menu() {
     CHECK(remoteMenuKindOf("generic_9x6", kind, rows) && rows == 6);
     CHECK(remoteMenuKindOf("furnace", kind, rows) && kind == RemoteMenuKind::Furnace);
     CHECK(remoteMenuKindOf("hopper", kind, rows) && kind == RemoteMenuKind::Hopper);
-    CHECK(!remoteMenuKindOf("beacon", kind, rows) && !remoteMenuKindOf("generic_9x7", kind, rows) && !remoteMenuKindOf("", kind, rows));
+    CHECK(remoteMenuKindOf("beacon", kind, rows) && kind == RemoteMenuKind::Beacon);
+    CHECK(!remoteMenuKindOf("generic_9x7", kind, rows) && !remoteMenuKindOf("", kind, rows));
 
     Inventory inventory;
     MenuPlayer player;

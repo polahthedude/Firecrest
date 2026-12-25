@@ -42,6 +42,9 @@ class StatisticsScreen : public Screen {
 public:
     StatisticsScreen(ScreenNavigator& navigator, ScreenServices& services) : Screen(navigator), services_(services) {}
     void render(GuiGraphics& graphics, int mouseX, int mouseY, const FrameTime& time) override;
+    bool mouseClicked(double x, double y, int button) override;
+    void mouseDragged(double x, double y) override;
+    void mouseReleased(double x, double y, int button) override;
     bool mouseScrolled(double x, double y, double dy) override;
 
 protected:
@@ -57,7 +60,8 @@ private:
     ScreenServices& services_;
     std::vector<Row> list_;
     int tab_ = 0;  // 0 General, 1 Items, 2 Mobs
-    double scroll_ = 0.0;
+    double scroll_ = 0.0, lastY_ = 0.0;
+    bool dragged_ = false;
 };
 
 // "World Options": difficulty, game mode, cheats and the game rules.

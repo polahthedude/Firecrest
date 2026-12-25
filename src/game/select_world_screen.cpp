@@ -99,8 +99,7 @@ public:
                    unknown.width(), unknown.height());
         }
         if (consoleStyle) {  // LCE: the picture and the name alone (the screen says the rest at the panel's foot)
-            return g.text(clipText(g, summary_->displayName(), r.width - 38), static_cast<float>(r.x + 33), static_cast<float>(r.y + (r.height - 8) / 2),
-                          state.hovered ? 0xFFFFFF40u : kWhite);
+            return rowText(g, clipText(g, summary_->displayName(), r.width - 38), r.x + 33, r.y + r.height / 2, r.width - 38, state.hovered ? 0xFFFFFF40u : kWhite);
         }
 
         const int textX = r.x + 37;
@@ -218,7 +217,10 @@ void openPlayGameTab(ScreenNavigator& navigator, ScreenServices& services, int t
     }
 }
 
-Rect playGameList(int width, int height) { return {0, 32, width, height - 32 - 8}; }
+Rect playGameList(int width, int height) {
+    if (secondScreen.roomy()) return {0, 36, width, height - 36 - 12};  // (the tabs along the top edge)
+    return {0, 32, width, height - 32 - 8};
+}
 int playGameRowWidth(int width) { return std::min(270, width - 2 * ScrollList::kConsolePad - 4); }
 
 SelectWorldScreen::SelectWorldScreen(ScreenNavigator& navigator, ScreenServices& services, int tab)

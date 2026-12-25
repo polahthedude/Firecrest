@@ -1,0 +1,32 @@
+; The title's panorama, a cube round the camera, its picture looked up in the direction of each point; and the End portal, its picture looked up by
+; where the point is on the screen (c3d_gl.cpp's drawPortal). Both go from the point's place by `look`, and the GPU divides each pixel's.
+; eye.x: how far this eye's picture is moved (c3d_gl.cpp's presenter sets it; first, so that it is the same register in every program);
+; deep.xy: by how much of that a corner is, distance * x + y
+.fvec eye
+.fvec deep
+.fvec toClip[4], look[3]
+.constf myconst(0.0, 1.0, 0.0, 0.0)
+
+.out outpos position
+.out outtc0 texcoord0.st
+.out - texcoord0w outtc0.p
+
+.proc main
+    mov r0.xyz, v0
+    mov r0.w, myconst.yyyy
+    dp4 outpos.x, toClip[0], r0
+    dp4 r7.y, toClip[1], r0
+    dp4 r7.w, toClip[3], r0
+    mul r8.x, deep.xxxx, r7.wwww
+    add r8.x, deep.yyyy, r8.xxxx
+    mul r8.x, eye.xxxx, r8.xxxx
+    add outpos.y, r7.yyyy, r8.xxxx
+    dp4 outpos.z, toClip[2], r0
+    mov outpos.w, r7.wwww
+    dp4 r1.x, look[0], r0
+    dp4 r1.y, look[1], r0
+    dp4 r1.z, look[2], r0
+    mov r1.w, myconst.yyyy
+    mov outtc0, r1
+    end
+.end

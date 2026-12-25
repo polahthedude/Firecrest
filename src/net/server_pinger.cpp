@@ -1,4 +1,5 @@
 #include "falcon/net/server_pinger.hpp"
+#include "falcon/util/console.hpp"
 
 #include "falcon/util/base64.hpp"
 #include "falcon/util/server_address.hpp"
@@ -27,7 +28,7 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
-#ifndef GEKKO  // (the Wii has no resolver call for SRV records)
+#ifndef FALCON_CONSOLE  // (a console has no resolver call for SRV records)
 #include <arpa/nameser.h>
 #include <resolv.h>
 #endif
@@ -37,8 +38,8 @@
 #endif
 
 namespace falcon {
-#ifdef GEKKO
-// ports/wii/net_wii.cpp: the best SRV record of `name` (its target and port), asked of a DNS server over UDP.
+#ifdef FALCON_CONSOLE
+// (the port's own: ports/wii/net_wii.cpp) the best SRV record of `name` (its target and port), asked of a DNS server over UDP.
 bool wiiLookupSrv(const std::string& name, std::string& target, int& port);
 #endif
 namespace {
@@ -239,7 +240,7 @@ void applyStatus(const nlohmann::json& status, PingSnapshot& out) {
 // ---- name resolution and connecting ---------------------------------------------------------
 
 bool isIpLiteral(const std::string& host) {
-    unsigned char buffer[sizeof(struct in6_addr)];
+    unsigned char buffer[16];  // (an in6_addr: the 3DS has none)
     return inet_pton(AF_INET, host.c_str(), buffer) == 1 || inet_pton(AF_INET6, host.c_str(), buffer) == 1;
 }
 
@@ -270,7 +271,7 @@ std::optional<ServerAddress> lookupSrv(const std::string& host) {
     }
     DnsRecordListFree(records, DnsFreeRecordList);
     return best;
-#elif defined(GEKKO)
+#elif defined(FALCON_CONSOLE)
     ServerAddress found;
     if (!wiiLookupSrv("_minecraft._tcp." + host, found.host, found.port)) return std::nullopt;
     return found;
@@ -311,6 +312,9 @@ void setTimeouts(SocketHandle s, int milliseconds) {
     const DWORD ms = static_cast<DWORD>(milliseconds);
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&ms), sizeof(ms));
     setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&ms), sizeof(ms));
+#elif defined(__3DS__) && !defined(SO_RCVTIMEO)
+    // (its sockets have no time limits: ports/3ds/io brings its own. Without it there is no network at all)
+    (void)s, (void)milliseconds;
 #else
     timeval tv{milliseconds / 1000, (milliseconds % 1000) * 1000};
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));

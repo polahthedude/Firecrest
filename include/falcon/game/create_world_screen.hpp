@@ -1,5 +1,6 @@
 #pragma once
 
+#include "falcon/platform/second_screen.hpp"
 #include "falcon/game/screen_services.hpp"
 #include "falcon/ui/rect.hpp"
 #include "falcon/ui/screen.hpp"
@@ -75,6 +76,7 @@ private:
     [[nodiscard]] std::string targetFolder() const;
     void buildConsoleTab();  // LCE's rows: one column, the panel's width
     [[nodiscard]] Rect consoleFrame() const {  // (as wide as the option pages, the tabs over it)
+        if (secondScreen.roomy()) return {6, 30, width_ - 12, height_ - 36};
         const int w = std::min(260, width_ - 8), h = std::min(152, height_ - 30);
         return {(width_ - w) / 2, (height_ - h) / 2 + 9, w, h};
     }

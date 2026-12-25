@@ -47,6 +47,8 @@ struct SectionData {
     Packing packing = Packing::Uniform;
     std::vector<Block> palette;             // (not Uniform, not Wide): index -> block
     std::unique_ptr<std::uint8_t[]> data;   // packingBytes(packing): packedKind; Wide: little-endian 16-bit ids
+    mutable std::uint8_t large = 0;         // (CollisionShapes::anyLarge, main thread: the table asked, times 2, + 1 when a kind here is large; 0 not looked at yet)
+    mutable std::uint8_t ticking = 0;       // (BlockPhysics::randomTicks, main thread: 1 no kind here takes random ticks, 2 one does; 0 not looked at yet)
 
     [[nodiscard]] static constexpr int index(int x, int y, int z) { return (y << 8) | (z << 4) | x; }
     [[nodiscard]] Block at(int x, int y, int z) const { return atIndex(index(x, y, z)); }
@@ -111,8 +113,25 @@ struct Chunk {
     std::shared_ptr<const BiomeGrid> biomes;  // null for chunks that have no biome data (Superflat)
     std::shared_ptr<const ChunkLight> light;  // null until the light engine has done this chunk
     std::shared_ptr<const ChunkLight> sentLight;  // the light a server sent with the chunk, until it becomes `light` (WorldRenderer::requestLight)
-    [[nodiscard]] Block at(int x, int y, int z) const;  // x, z in 0..15, y a world height
+    [[nodiscard]] Block at(int x, int y, int z) const {  // x, z in 0..15, y a world height
+        if (y < kMinY || y >= kMaxY) return Block::Air;
+        const SectionPtr& s = sections[static_cast<std::size_t>((y - kMinY) >> 4)];
+        return s ? s->at(x, (y - kMinY) & 15, z) : Block::Air;
+    }
     [[nodiscard]] std::size_t memoryBytes() const;
+    // One above the column's highest block that is not Air (kMinY when it has none): where a search down from the sky starts. Looked for once and
+    // kept until Level::setBlock changes the column. For chunks of a Level, on the main thread: whoever fills `sections` itself does not ask.
+    [[nodiscard]] int top(int x, int z) const;
+
+private:
+    friend class Level;
+    struct Tops {  // (height - kMinY + 1; 0: not looked for yet. A copy starts without any: its sections may be changed next)
+        std::array<std::uint16_t, 256> at{};
+        Tops() = default;
+        Tops(const Tops&) {}
+        Tops& operator=(const Tops&) { return at.fill(0), *this; }
+    };
+    mutable Tops tops_;
 };
 
 struct ChunkPos {
@@ -131,11 +150,14 @@ class Level {
 public:
     void putChunk(ChunkPos pos, std::shared_ptr<Chunk> chunk) { recent_.clear(), chunks_[pos] = std::move(chunk); }
     void removeChunk(ChunkPos pos) { recent_.clear(), chunks_.erase(pos); }
-    [[nodiscard]] Chunk* chunk(ChunkPos pos);
-    [[nodiscard]] const Chunk* chunk(ChunkPos pos) const;
-    [[nodiscard]] bool isLoaded(int blockX, int blockZ) const;
+    [[nodiscard]] Chunk* chunk(ChunkPos pos) { return find(pos); }
+    [[nodiscard]] const Chunk* chunk(ChunkPos pos) const { return find(pos); }
+    [[nodiscard]] bool isLoaded(int blockX, int blockZ) const { return find({blockX >> 4, blockZ >> 4}) != nullptr; }
     // Air above and below the world and where nothing is loaded.
-    [[nodiscard]] Block block(int x, int y, int z) const;
+    [[nodiscard]] Block block(int x, int y, int z) const {
+        const Chunk* c = find({x >> 4, z >> 4});
+        return c != nullptr ? c->at(x & 15, y, z & 15) : Block::Air;
+    }
     // False if the block is outside the world or its chunk is not loaded.
     bool setBlock(int x, int y, int z, Block b);
     [[nodiscard]] const std::unordered_map<ChunkPos, std::shared_ptr<Chunk>, ChunkPosHash>& chunks() const { return chunks_; }
@@ -173,7 +195,7 @@ private:
             ChunkPos pos;
             Chunk* chunk = nullptr;
         };
-        std::array<Entry, 16> at{};
+        std::array<Entry, 256> at{};  // (16 x 16: all that is loaded at a console's render distances has a place of its own)
         Recent() = default;
         Recent(const Recent&) {}
         Recent(Recent&& o) noexcept { o.clear(); }
@@ -181,7 +203,11 @@ private:
         Recent& operator=(Recent&& o) noexcept { return clear(), o.clear(), *this; }
         void clear() { at.fill({}); }
     };
-    [[nodiscard]] Chunk* find(ChunkPos pos) const;
+    [[nodiscard]] Chunk* find(ChunkPos pos) const {
+        const Recent::Entry& e = recent_.at[static_cast<std::size_t>((pos.x & 15) | (pos.z & 15) << 4)];
+        return e.chunk != nullptr && e.pos == pos ? e.chunk : lookUp(pos);
+    }
+    [[nodiscard]] Chunk* lookUp(ChunkPos pos) const;
 
     std::unordered_map<ChunkPos, std::shared_ptr<Chunk>, ChunkPosHash> chunks_;
     mutable Recent recent_;

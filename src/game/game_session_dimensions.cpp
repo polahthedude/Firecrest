@@ -1,5 +1,6 @@
 // GameSession: the dimensions. The Overworld, the Nether and the End each have a generator, the blocks the player changed in them, the items, mobs and containers that are in them, and a
 // file of their own; the player is in one of them at a time, and travelling to another puts the loading screen up while its chunks are made.
+#include "falcon/util/slow_part.hpp"
 #include "falcon/game/game_session.hpp"
 #include "falcon/util/log.hpp"
 #include "game_session_internal.hpp"
@@ -138,33 +139,73 @@ void GameSession::redstoneFromNbt(const NbtTag* mobs) {
 }
 
 void GameSession::travelTo(int dimension, double x, double y, double z, bool portal) {
-    if (remote_ || dimension < 0 || dimension > 2 || (dimension == dimension_ && !arrival_.pending)) return;
-    const auto& leaving = dims_[static_cast<std::size_t>(dimension_)].pipeline;
-    if (dimension != dimension_) {
-        // The world being left goes before the next one's generator is made: both at once did not fit in the Wii's memory (going through a
-        // portal ended the game). Its chunks are made again (its caches from the card) if this fails or when the player comes back.
-        // (the workers stop first in any case: park() lets go of what they may be using)
-        renderer_.leaveDimension();
-        if (leaving) leaving->park();
+    if (remote_ || trip_.pending || dimension < 0 || dimension > 2 || (dimension == dimension_ && !arrival_.pending)) return;
+    if (ready_ && dimension != dimension_) return bookTrip(dimension, x, y, z, portal);  // (the tick that asked goes on in the world it began in)
+    if (dimension != dimension_) leaveForTrip();
+    arrive(dimension, x, y, z, portal, readForTrip(dimension));
+}
+
+void GameSession::bookTrip(int dimension, double x, double y, double z, bool portal) {
+    trip_.pending = true;
+    trip_.dimension = dimension, trip_.portal = portal, trip_.x = x, trip_.y = y, trip_.z = z;
+    ready_ = false;
+    loadElapsed_ = 0.0;
+    progress_ = smoothedProgress_ = 0.0f;
+    portalTicks_ = 0;
+    portalOverlay_ = 0.0f;
+    portalWait_ = kPortalWait;
+}
+
+bool GameSession::tripUnderWay() {
+    if (!trip_.pending) return false;
+    if (!trip_.ready.valid()) {
+        leaveForTrip();
+        nextThreadMakesChunks(0);  // (a New 3DS: on the chunk workers' own core, which has nothing to do now)
+        trip_.ready = std::async(std::launch::async, [this, dimension = trip_.dimension] {
+            const SlowPart slow("travel: read");
+            return readForTrip(dimension);
+        });
     }
+    if (trip_.ready.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return true;
+    const bool prepared = trip_.ready.get();
+    trip_.pending = false;
+    arrive(trip_.dimension, trip_.x, trip_.y, trip_.z, trip_.portal, prepared);
+    return true;
+}
+
+// The world being left goes before the next one's generator is made: both at once did not fit in the Wii's memory (going through a
+// portal ended the game). Its chunks are made again (its caches from the card) if the trip fails or when the player comes back.
+// (the workers stop first in any case: park() lets go of what they may be using)
+void GameSession::leaveForTrip() {
+    const SlowPart slow("travel: leave");
+    { const SlowPart workers("leave: the workers"); renderer_.leaveDimension(); }
+    const SlowPart park("leave: what is kept");
+    if (const auto& leaving = dims_[static_cast<std::size_t>(dimension_)].pipeline) leaving->park();
+}
+
+bool GameSession::readForTrip(int dimension) {
     const bool fresh = !dims_[static_cast<std::size_t>(dimension)].generator;
-    bool prepared = true;
+    if (const auto& leaving = dims_[static_cast<std::size_t>(dimension_)].pipeline; leaving && dimension != dimension_) leaving->finishParking();
     try {
-        prepared = dimension == 0 || prepareDimension(dimension);
-        if (prepared && dimension != dimension_) {  // (the one left lets go of its structures, then this one reads its own again)
-            if (leaving) leaving->release();
-            std::string wakeError;
-            if (const auto& arriving = dims_[static_cast<std::size_t>(dimension)].pipeline) prepared = arriving->wake(wakeError);
-        }
+        if (dimension != 0 && !prepareDimension(dimension)) return false;
+        if (dimension == dimension_) return true;
+        // (the one left lets go of its structures, then this one reads its own again)
+        if (const auto& leaving = dims_[static_cast<std::size_t>(dimension_)].pipeline) leaving->release();
+        std::string wakeError;
+        const auto& arriving = dims_[static_cast<std::size_t>(dimension)].pipeline;
+        return !arriving || arriving->wake(wakeError);
     } catch (const std::bad_alloc&) {
-        prepared = false;
         if (fresh) dims_[static_cast<std::size_t>(dimension)] = DimensionState{};  // (what was made of it so far)
+        return false;
     }
+}
+
+void GameSession::arrive(int dimension, double x, double y, double z, bool portal, bool prepared) {
     if (!prepared) {
-        if (leaving) leaving->settle();
+        if (const auto& leaving = dims_[static_cast<std::size_t>(dimension_)].pipeline) leaving->settle();
         portalWait_ = kPortalWait;  // (not tried again every tick while the player stands in the portal: once they have stepped out)
         addChatMessage(std::string(kSection) + "cThe game's data for that dimension cannot be read");
-        return;
+        return;  // (the world left loads again)
     }
     if (dimension == dimension_) return;
     gatewayTrip_ = {};
@@ -214,7 +255,7 @@ void GameSession::travelTo(int dimension, double x, double y, double z, bool por
         if (const auto exit = closestPortal(*edits_, x, y, z, dimension)) x = (*exit)[0] + 0.5, y = (*exit)[1], z = (*exit)[2] + 0.5;
         y = std::clamp(y, dimension == 1 ? 1.0 : kMinY + 1.0, dimension == 1 ? 126.0 : kMaxY - 2.0);
     }
-    player_.setPosition(x, y, z);
+    if (!pinnedPose_) player_.setPosition(x, y, z);
     player_.vx = player_.vy = player_.vz = 0.0;
     player_.fallDistance = 0.0;
     // The loading screen, as the game puts up the "Loading terrain" screen on the way through a portal.

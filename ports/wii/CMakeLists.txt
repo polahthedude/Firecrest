@@ -141,6 +141,9 @@ if(FALCON_WII_PROFILE STREQUAL "RECORD")
     set_property(SOURCE game.cpp APPEND PROPERTY COMPILE_DEFINITIONS FALCON_WII_RECORD)
     target_link_libraries(falcon_wii_game PRIVATE gcov)
 endif()
+# (a plain thread_local reads and writes over other data here, and the game crashes minutes later: use FALCON_THREAD_LOCAL. The link fails instead)
+add_custom_command(TARGET falcon_wii_game POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -DREADELF=${CMAKE_READELF} -DELF=$<TARGET_FILE:falcon_wii_game> -P ${CMAKE_CURRENT_SOURCE_DIR}/no_thread_local.cmake)
 ogc_create_dol(falcon_wii_game)
 
 # The Wii Menu channel's program (make_wad.py): starts the game's boot.dol from the SD card, so it sits above where that loads.

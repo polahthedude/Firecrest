@@ -106,6 +106,9 @@ public:
     // The tint colours of the columns of the section whose corner is at world y `originY` and whose chunk is the middle one of
     // `biomes` (the 3x3 chunks around it, index (dx+1) + 3*(dz+1); entries may be null). False: no biome data, use tintColor.
     virtual bool fillTints(const std::shared_ptr<const BiomeGrid>* /*biomes*/, int /*originX*/, int /*originY*/, int /*originZ*/, TintGrid& /*out*/) const { return false; }
+    // For blocks far off, drawn without a picture (meshSection's `plain`): a picture's average colour (0xRRGGBB), and a layer that is all white.
+    [[nodiscard]] virtual std::uint32_t plainColor(std::uint16_t /*layer*/) const { return 0xFFFFFF; }
+    [[nodiscard]] virtual std::uint16_t plainLayer() const { return 0; }
 };
 
 // How much of the light a face gets, by direction (the game's own constants: top full, bottom half,

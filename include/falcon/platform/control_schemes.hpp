@@ -29,7 +29,11 @@ constexpr std::size_t kPadActionCount = 14;
 
 // Kept in GameOptions.
 struct ControlSettings {
+#ifdef __3DS__
+    ControlScheme scheme = ControlScheme::Classic;  // (its buttons are the Classic Controller's, whatever a Wii's options say: GameOptions)
+#else
     ControlScheme scheme = ControlScheme::Standard;
+#endif
     bool gyro = false;       // Standard and Active: point with the Remote's gyro (Wii MotionPlus), not the sensor bar
     double gyroSpeed = 0.5;  // 0..1
     bool gyroMirror = false;  // the gyro's left and right swapped (a Remote or an emulator that counts the turn the other way)
@@ -37,6 +41,11 @@ struct ControlSettings {
     bool hop = true;         // Active: a hop on the board jumps
     double speaker = 1.0;    // Standard and Active: the Wii Remote's speaker, 0 (its sounds stay on the TV) .. 1
     bool rumble = true;      // Standard and Active
+    // The 3DS's sticks and its sneak button.
+    static constexpr double kMostDeadZone = 0.5;
+    double padDeadZone = 0.14, stickDeadZone = 0.14;  // how much of the Circle Pad's and the C-Stick's way does nothing, 0..kMostDeadZone
+    bool swapSticks = false;                          // the C-Stick walks and the Circle Pad looks
+    bool sneakByHolding = false;                      // sneaking only while its button is down; else a tap keeps it on
     // Controller Mapping: the button each PadAction was given in each scheme (button 0: the scheme's own). bindPad() writes it.
     std::array<std::array<PadButton, kPadActionCount>, kControlSchemeCount> buttons{};
 };
@@ -52,6 +61,7 @@ inline ControlSettings controlSettings;       // the platform's copy, set from G
 inline ControlStatus controlStatus;
 inline std::array<int, 4> remoteBattery{-1, -1, -1, -1};  // each Wii Remote's battery, 0..4 bars (-1: not connected); the platform's
 inline bool sneakKeyToggles = false;          // GameOptions::toggleCrouch: the game turns each press into a toggle itself
+inline bool sneakOnlyHeld = false;            // the game's: flying, swimming or riding, where a tap must not go on sinking (or sneaking once off)
 inline bool calibrateBoardRequested = false;  // the menu's: forget the player's weight and middle (the platform takes it)
 inline bool calibrateGyroRequested = false;   // the menu's: forget the gyro's resting offset and learn it again
 inline bool recentreGyroRequested = false;    // the menu's: the gyro's pointer back to the middle
@@ -132,6 +142,9 @@ constexpr char kTipGlyph = '\x01';
 [[nodiscard]] std::string controlPrompts(std::string_view prompts);
 [[nodiscard]] bool promptsAreClassic();  // whether it is
 
+// A stick's way (-1 .. 1, or a little past) without its dead zone: 0 in it, then up to 1 at the rim.
+[[nodiscard]] double pastDeadZone(double way, double deadZone);
+
 // The held buttons as held actions. A button pressed while another one changes its meaning (`with`) keeps that meaning until it is let go.
 class PadMapper {
 public:
@@ -147,7 +160,7 @@ private:
 // LCE's sneak button: a tap turns sneaking on or off, held it sneaks only as long as it is down.
 class SneakLatch {
 public:
-    [[nodiscard]] bool update(bool down, double dt);
+    [[nodiscard]] bool update(bool down, double dt, bool onlyHeld = false);  // (onlyHeld: no tap stays on)
     void reset() { *this = {}; }
 
 private:

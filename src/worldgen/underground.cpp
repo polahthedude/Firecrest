@@ -1,5 +1,6 @@
 #include "falcon/util/packed_key_hash.hpp"
 #include "falcon/worldgen/underground.hpp"
+#include "falcon/util/console.hpp"
 
 #include "falcon/worldgen/java_math.hpp"
 #include "falcon/worldgen/overworld_generator.hpp"
@@ -139,7 +140,7 @@ public:
 
 private:
     static constexpr std::size_t kShards = 16;
-#ifdef __wii__
+#ifdef FALCON_CONSOLE
     static constexpr std::size_t kPerShard = 32;  // 512 (~1.3 MB): what is being made at render distance 3 with the carvers' reach of 8 (6144 would be ~20 MB)
 #else
     static constexpr std::size_t kPerShard = 384;  // 6144 chunks' plans: more than the area the workers are making chunks in at any time

@@ -1,5 +1,6 @@
 #include "falcon/worldgen/overworld_generator.hpp"
 #include "falcon/util/thread_local.hpp"
+#include "falcon/util/console.hpp"
 
 #include "falcon/worldgen/java_math.hpp"
 
@@ -23,7 +24,7 @@ std::atomic<std::uint64_t> g_nextGeneratorId{1};
 constexpr int kProfileStages = 7;
 const char* const kProfileNames[kProfileStages] = {"biomes", "density", "fill (aquifer)", "surface level", "surface rules", "caves+ores", "chunk build"};
 struct StageProfile {
-#ifdef __wii__
+#ifdef FALCON_CONSOLE
     bool enabled = true;  // (no environment on a console; a lap is two clock reads per stage)
 #else
     bool enabled = std::getenv("FALCON_PROFILE_WORLDGEN") != nullptr;

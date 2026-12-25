@@ -1,5 +1,6 @@
 #pragma once
 
+#include "falcon/platform/second_screen.hpp"
 #include "falcon/ui/rect.hpp"
 
 #include <algorithm>
@@ -17,6 +18,7 @@ struct ConsoleLogo {
 
 // Full size on a large screen; on a small one, as tall as leaves room for six buttons.
 [[nodiscard]] inline ConsoleLogo consoleLogo(int width, int height) {
+    if (secondScreen.holds(width)) return {0.5f, width / 2, 4, 0, 0, 4};  // (it is on the first screen)
     ConsoleLogo l{};
     l.scale = std::clamp(std::min(static_cast<float>(width) / 290.0f, static_cast<float>(height) / 270.0f), 0.5f, 1.0f);
     l.w = static_cast<int>(256.0f * l.scale), l.h = static_cast<int>(44.0f * l.scale);
@@ -29,6 +31,10 @@ constexpr int kConsoleButtonHeight = 20;
 
 // The `index`-th of `count` wide buttons under the logo. The step is the same however many there are, up to six.
 [[nodiscard]] inline Rect consoleMenuButton(int width, int height, int count, int index) {
+    if (secondScreen.holds(width)) {  // (for fingers: as tall as leaves room for all of them)
+        const int step = std::min(36, (height - 6) / std::max(count, 6)), w = std::min(236, width - 16);
+        return {(width - w) / 2, (height - count * step) / 2 + index * step + 1, w, std::min(28, step - 2)};
+    }
     const int top = consoleLogo(width, height).bottom + 6, bottom = height - 4;
     const int step = std::clamp((bottom - top) / std::max(count, 6), 18, 25);
     const int y = std::max(top, std::min(height * 38 / 100, bottom - count * step));
@@ -38,6 +44,7 @@ constexpr int kConsoleButtonHeight = 20;
 
 // The panel of an option page: under the logo, over its badge (as LCE's longer pages).
 [[nodiscard]] inline Rect consolePage(int width, int height) {
+    if (secondScreen.roomy()) return {0, 30, width, height - 36};  // (under the title, which is a tab of it: consoleTitle)
     const ConsoleLogo l = consoleLogo(width, height);
     const int w = std::min(260, width - 8), y = l.y + l.h - 1;
     return {(width - w) / 2, y, w, height - 2 - y};

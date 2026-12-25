@@ -28,7 +28,10 @@ struct SurvivalLayout {
     int rowY = 0;         // y of the first row of hearts and of the food icons
     int rowHeight = 11;   // between rows of hearts (shrinks with many rows)
     int xpLeft = 0, xpTop = 0;
+    int xpWidth = 182;
     int levelBaselineY = 0;
+    int airY = 0;         // the bubbles, by the food bar
+    int armorY = 0;
     [[nodiscard]] int heartX(int heart) const { return left + (heart % 10) * 8; }
     [[nodiscard]] int heartY(int heart) const { return rowY - (heart / 10) * rowHeight; }
     [[nodiscard]] int foodX(int icon) const { return right - icon * 8 - 9; }
@@ -44,6 +47,21 @@ struct SurvivalLayout {
     l.xpLeft = (guiWidth - 182) / 2;
     l.xpTop = guiHeight - 24 - 5;
     l.levelBaselineY = guiHeight - 24 - 9 - 2;
+    l.airY = l.rowY - 10;
+    l.armorY = l.rowY - (rows - 1) * l.rowHeight - 10;
+    return l;
+}
+
+// With the hotbar on a second screen (platform/second_screen.hpp), as Minecraft: New Nintendo 3DS Edition has them: the experience bar along the
+// top edge, under it the hearts on the left (more rows go down) and the food on the right, the armour in the bottom left corner.
+[[nodiscard]] inline SurvivalLayout cornerSurvivalLayout(int guiWidth, int guiHeight) {
+    SurvivalLayout l;
+    l.left = 3, l.right = guiWidth - 3;
+    l.rowY = 8, l.rowHeight = -10;
+    l.xpLeft = 0, l.xpTop = 0, l.xpWidth = guiWidth;
+    l.levelBaselineY = 7;
+    l.airY = 18;
+    l.armorY = guiHeight - 12;
     return l;
 }
 

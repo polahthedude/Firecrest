@@ -1,6 +1,7 @@
 #include "falcon/platform/tls_http.hpp"
+#include "falcon/util/console.hpp"
 
-#ifndef __wii__  // (the Wii has its own TlsStream on mbedTLS: ports/wii/net_wii.cpp; the HTTP below is shared)
+#ifndef FALCON_CONSOLE  // (the Wii has its own TlsStream on mbedTLS: ports/wii/net_wii.cpp; the HTTP below is shared)
 #include <openssl/err.h>
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
@@ -35,7 +36,7 @@ std::string lowerAscii(std::string s) {
 
 }  // namespace
 
-#ifndef __wii__
+#ifndef FALCON_CONSOLE
 
 namespace {
 
@@ -236,7 +237,7 @@ bool TlsStream::readLine(std::string& line) {
     }
 }
 
-#endif  // __wii__
+#endif  // FALCON_CONSOLE
 
 std::string HttpHead::header(const std::string& name) const {
     const std::string wanted = lowerAscii(name);

@@ -30,7 +30,9 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -166,6 +168,43 @@ bool onCores(const std::vector<int>& cores, const std::function<void()>& work) {
     }
     for (const Thread t : threads) threadJoin(t, U64_MAX), threadFree(t);
     return all;
+}
+
+// cond_var.cpp: two threads on two cores wait on one queue, which gets one piece of work at a time. With libctru's own the notify_all at the end
+// left one asleep for good.
+void checkWakeUps(bool isNew) {
+    constexpr int kPieces = 20000;
+    std::mutex mutex;
+    std::condition_variable wake;
+    int waiting = 0;
+    bool stop = false;
+    std::atomic<int> done{0};
+    const u64 t = svcGetSystemTick();
+    std::atomic<bool> first{false};
+    onCores(isNew ? std::vector<int>{0, 1, 2} : std::vector<int>{0, 1, 1}, [&] {
+        if (!first.exchange(true)) {  // the one that hands it out
+            for (int i = 0; i < kPieces; ++i) {
+                {
+                    const std::lock_guard lock(mutex);
+                    ++waiting;
+                }
+                wake.notify_one();
+                if (i % 4 == 0) svcSleepThread(1000);  // (they fall asleep again)
+            }
+            const std::lock_guard lock(mutex);
+            stop = true;
+            wake.notify_all();
+            return;
+        }
+        for (std::unique_lock lock(mutex);;) {
+            wake.wait(lock, [&] { return stop || waiting > 0; });
+            if (waiting == 0) return;
+            --waiting, ++done;
+        }
+    });
+    std::unique_lock lock(mutex);
+    const bool late = wake.wait_for(lock, std::chrono::milliseconds(20), [] { return false; });
+    say("wake-ups: %d of %d, everyone awake at the end, %.0f ms; a wait of 20 ms %s\n", done.load(), kPieces, millisSince(t), late ? "WAS WOKEN" : "ran out");
 }
 
 std::shared_ptr<const falcon::BlockRegistry> g_registry;
@@ -308,6 +347,7 @@ int main() {
 
     g_reporter.open();
     const u64 started = svcGetSystemTick();
+    checkWakeUps(isNew);
     onCores({0}, checkBlocksAndLight);
     timePipeline("core 0", {0});
     bool quick = false;  // (run_azahar.ps1 -Quick)

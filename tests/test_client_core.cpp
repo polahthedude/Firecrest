@@ -1,5 +1,6 @@
 // Client tests: core.
 #include "test_support.hpp"
+#include "falcon/ui/touch_panel.hpp"
 #include "falcon/game/end_screen.hpp"
 #include "falcon/render/entity_model.hpp"
 #include "falcon/util/free_spans.hpp"
@@ -447,6 +448,17 @@ void test_survival_hud() {
     CHECK(l.levelBaselineY == 205);                                          // 24 + 9 + 2 above the bottom
     CHECK(falcon::computeSurvivalLayout(427, 240, 60.0f).rowHeight == 9);    // three rows of hearts squeeze together: max(10 - (3 - 2), 3)
     CHECK(falcon::computeSurvivalLayout(427, 240, 20.0f).rowHeight == 11);
+    CHECK(l.airY == 191 && l.armorY == 191);
+    // With the hotbar on a second screen the bars go to the corners of the first, more hearts downwards.
+    const auto corner = falcon::cornerSurvivalLayout(400, 240);
+    CHECK(corner.heartX(0) == 3 && corner.heartY(10) == 18 && corner.foodX(0) == 388 && corner.xpTop == 0 && corner.xpWidth == 400);
+
+    // That screen's panel: what a finger is on, and that nothing on it overlaps or leaves it.
+    namespace panel = falcon::touch_panel;
+    CHECK(panel::at(3, 5) == 0 && panel::at(38, 34) == 1 && panel::at(317, 1) == 8 && panel::at(318, 1) == panel::kNothing && panel::at(100, 60) == panel::kNothing);
+    CHECK(panel::at(250, 100) == panel::kInventory && panel::at(250, 150) == panel::kCrafting && panel::at(250, 200) == panel::kPause && panel::at(250, 129) == panel::kNothing);
+    CHECK(panel::at(100, 150) == panel::kNothing);  // (the map)
+    CHECK(panel::kMap.x + panel::kMap.width < panel::button(0).x && panel::button(2).y + panel::button(2).height <= 240 && panel::slot(8).x + panel::slot(8).width <= 320);
 
     // Full health is ten full hearts; 13 points is six full, one half; 0 is none.
     for (int i = 0; i < 10; ++i) CHECK(falcon::heartFill(i, 20.0f) == falcon::BarFill::Full);
@@ -809,6 +821,12 @@ void test_world_save() {
     // Through NBT and back.
     falcon::WorldEdits again;
     CHECK(again.fromNbt(edits.toNbt(registry), registry) && !edits.changed());
+    {  // the copy a save is written from stays as it was while the world goes on changing
+        falcon::WorldEdits copy(edits);
+        const std::size_t before = edits.size();
+        copy.set(1000, 70, 1000, falcon::Block::Air);
+        CHECK(copy.size() == before + 1 && edits.size() == before);
+    }
     CHECK(again.size() == 3 && again.chunkCount() == 2);
     falcon::Chunk restored;
     again.applyTo({0, -1}, restored);
@@ -1061,6 +1079,22 @@ void test_free_spans() {
 // Level::find against a look at every block: packed, uniform, wide and missing sections, over chunk borders and the world's bottom.
 void test_level_find() {
     using namespace falcon;
+    {  // Chunk::top: kept, and right again after every change to its column
+        Level level;
+        level.putChunk({0, 0}, std::make_shared<Chunk>());
+        const Chunk& c = *level.chunk({0, 0});
+        const Block some = static_cast<Block>(1);
+        CHECK(c.top(3, 4) == kMinY);
+        CHECK(level.setBlock(3, 70, 4, some) && c.top(3, 4) == 71);
+        CHECK(level.setBlock(3, 200, 4, some) && c.top(3, 4) == 201 && c.top(4, 4) == kMinY);
+        CHECK(level.setBlock(3, 200, 4, Block::Air) && c.top(3, 4) == 71);
+        CHECK(level.setBlock(3, kMaxY - 1, 4, some) && c.top(3, 4) == kMaxY);
+        Chunk copy = c;  // (a copy looks for itself: its sections may be other ones)
+        copy.sections = {};
+        CHECK(copy.top(3, 4) == kMinY && c.top(3, 4) == kMaxY);
+        level.putChunk({16, 0}, std::make_shared<Chunk>());  // (the same place among the chunks found last)
+        CHECK(level.chunk({16, 0}) != level.chunk({0, 0}) && level.chunk({0, 0}) == &c && level.chunk({32, 0}) == nullptr);
+    }
     Level level;
     std::uint32_t seed = 3;
     const auto next = [&] { return (seed = seed * 1664525u + 1013904223u) >> 16; };

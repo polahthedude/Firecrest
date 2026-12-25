@@ -1,5 +1,6 @@
 #include "falcon/world/block_outlines.hpp"
 #include "falcon/util/replace_file.hpp"
+#include "falcon/util/console.hpp"
 
 #include "falcon/world/block_render.hpp"  // (Face)
 #include "falcon/world/light.hpp"
@@ -39,7 +40,7 @@ std::optional<Fingerprint> fingerprintOf(const fs::path& dir, const BlockRegistr
     const fs::path p = dir / "gameplay-facts.json";
     f.size = fs::file_size(p, ec);
     if (ec) return std::nullopt;
-#ifndef __wii__  // (sizes only there: Dolphin dates every file on its card anew each run; see RecipeBuilder::fingerprintOf)
+#ifndef FALCON_CONSOLE  // (sizes only there: Dolphin dates every file on its card anew each run; see RecipeBuilder::fingerprintOf)
     f.time = static_cast<std::int64_t>(fs::last_write_time(p, ec).time_since_epoch().count());
     if (ec) return std::nullopt;
 #endif
@@ -101,7 +102,7 @@ void writeFingerprint(std::ostream& out, const Fingerprint& f) {
     writePod(out, f.blockCount);
 }
 bool sameSource(Fingerprint stored, const Fingerprint& now) {
-#ifdef __wii__
+#ifdef FALCON_CONSOLE
     stored.time = now.time;  // (no times there: a PC's cache of the same file matches)
 #endif
     return stored == now;

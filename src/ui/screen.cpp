@@ -171,7 +171,7 @@ void Screen::addConsoleTabs(const Rect& frame, const std::vector<std::string>& l
                             std::function<void(int)> open) {
     const int n = static_cast<int>(labels.size());
     for (int i = 0; i < n; ++i) {
-        auto& tab = addWidget<ConsoleTab>(labels[static_cast<std::size_t>(i)], consoleTabRect(frame, n, i, 18), frame, i == current);
+        auto& tab = addWidget<ConsoleTab>(labels[static_cast<std::size_t>(i)], consoleTabRect(frame, n, i, secondScreen.roomy() ? std::min(30, frame.y) : 18), frame, i == current);
         if (i != current) tab.onPress = [open, i] { open(i); };
     }
 }

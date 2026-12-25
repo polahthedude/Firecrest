@@ -1,0 +1,10 @@
+# Fails when a Wii program holds thread-local storage, which libogc does not set up (util/thread_local.hpp).
+execute_process(COMMAND ${READELF} -sW ${ELF} OUTPUT_VARIABLE symbols RESULT_VARIABLE result)
+if(NOT result EQUAL 0)
+    message(FATAL_ERROR "could not read ${ELF} with '${READELF}'")
+endif()
+string(REGEX MATCHALL "[^\n]* TLS [^\n]*" found "${symbols}")
+if(found)
+    file(REMOVE ${ELF})
+    message(FATAL_ERROR "thread_local does not work on the Wii, use FALCON_THREAD_LOCAL: ${found}")
+endif()

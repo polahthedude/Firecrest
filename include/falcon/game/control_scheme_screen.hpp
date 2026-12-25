@@ -4,6 +4,7 @@
 #include "falcon/platform/control_schemes.hpp"
 #include "falcon/ui/rect.hpp"
 #include "falcon/ui/screen.hpp"
+#include "falcon/util/console.hpp"
 
 #include <optional>
 #include <string>
@@ -26,7 +27,7 @@ public:
     bool focusFirst() override;
     [[nodiscard]] const char* prompts() const override {
         if (capture_) return " ";  // (every button is an answer: the row stays, empty)
-        return tabbed() ? "A Select|B Back|- Next Scheme" : "A Select|B Back";
+        return tabbed() && !handheld ? "A Select|B Back|- Next Scheme" : "A Select|B Back";
     }
 
 protected:

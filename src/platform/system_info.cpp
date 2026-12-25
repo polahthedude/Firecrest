@@ -1,4 +1,5 @@
 #include "falcon/platform/system_info.hpp"
+#include "falcon/util/console.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -206,8 +207,11 @@ void lowerCurrentThreadPriority() {
 #endif
 }
 
-#ifndef __wii__  // (platform_wii.cpp has the Wii's)
-void runAheadOfWorkers() { lowerCurrentThreadPriority(); }
+#ifndef FALCON_CONSOLE  // (the port has its own: platform_wii.cpp, platform_3ds.cpp)
+void runAheadOfWorkers(bool) { lowerCurrentThreadPriority(); }
+#endif
+#ifndef __3DS__
+void nextThreadMakesChunks(unsigned) {}
 #endif
 
 }  // namespace falcon

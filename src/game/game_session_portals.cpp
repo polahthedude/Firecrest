@@ -10,6 +10,7 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -137,6 +138,18 @@ void GameSession::tickPortal() {
         const char* const end = std::strchr(next, ';');
         const std::string line = end != nullptr ? std::string(next, end) : std::string(next);
         log::line("[command] /%s", line.c_str());
+        // FALCON_TEST_HOLD_MB=holes: at the list's last command the free memory is left in pieces of 128 KB (a heap in holes, as after a long walk).
+        static const bool holes = std::getenv("FALCON_TEST_HOLD_MB") != nullptr && std::strcmp(std::getenv("FALCON_TEST_HOLD_MB"), "holes") == 0;
+        if (static bool made = false; holes && end == nullptr && !std::exchange(made, true)) {
+            std::vector<void*> pieces;  // (malloc: operator new would let the Wii's reserve go)
+            pieces.reserve(1024);
+            while (pieces.size() < 1024) {
+                void* const p = std::malloc(128 * 1024);
+                if (p == nullptr) break;
+                pieces.push_back(p);
+            }
+            for (std::size_t i = 0; i < pieces.size(); i += 2) std::free(pieces[i]);
+        }
         if (!remote_) runCommand(line);
         else chatInput(line[0] == '>' ? line.substr(1) : "/" + line);  // (on a server; ">hello" says it)
         if (end != nullptr && end[1] != 0) {

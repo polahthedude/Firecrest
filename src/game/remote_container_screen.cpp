@@ -85,8 +85,38 @@ void RemoteContainerScreen::slotClicked(const SlotView* view, int slotId, int bu
     menu_.refreshCrafter();
 }
 
+bool RemoteContainerScreen::fillsSecond() const {
+    switch (menu_.kind()) {
+        case RemoteMenuKind::Merchant:
+        case RemoteMenuKind::Beacon: return false;
+        default: return true;
+    }
+}
+
+void RemoteContainerScreen::settle(std::vector<SlotView>& views) const {
+    ContainerScreen::settle(views);
+    if (!scrollsChest()) return;
+    for (SlotView& v : views) v.x -= 3;  // (the bar's room)
+}
+
+void RemoteContainerScreen::scrollChestTo(double y) {
+    const int most = menu_.rows() - 3;
+    chestRow_ = std::clamp(static_cast<int>((y - 18.0) / 51.0 * (most + 1)), 0, most);
+}
+
+Rect RemoteContainerScreen::enchantRow(int button) const {
+    if (filling()) return {leftPos_ + 60, topPos_ + 18 + button * 17, 108, 17};
+    return {leftPos_ + 60, topPos_ + 14 + 19 * button, 108, 19};
+}
+
+Rect RemoteContainerScreen::cutCell(int shown) const {
+    const int col = shown % 4, row = shown / 4;
+    if (menu_.kind() == RemoteMenuKind::Loom) return {leftPos_ + 60 + col * 14, filling() ? topPos_ + 17 + row * 13 : topPos_ + 13 + row * 14, 14, filling() ? 13 : 14};
+    return {leftPos_ + 52 + col * 16, filling() ? topPos_ + 18 + row * 17 : topPos_ + 14 + row * 18, 16, filling() ? 17 : 18};
+}
+
 void RemoteContainerScreen::init() {
-    if (consoleStyle && menu_.kind() == RemoteMenuKind::Chest) {
+    if (consoleStyle && !filling() && menu_.kind() == RemoteMenuKind::Chest) {
         imageHeight_ = 114 + menu_.rows() * 18;
         chestPitch_ = imageHeight_ > height_ ? std::clamp((height_ - 14) / (menu_.rows() + 4), 16, 18) : 0;
         if (chestPitch_ != 0) imageHeight_ = (menu_.rows() + 4) * chestPitch_ + 14;
@@ -141,9 +171,7 @@ void RemoteContainerScreen::selectTrade(int index) {
 int RemoteContainerScreen::cutAt(double x, double y) const {
     const int count = static_cast<int>(menu_.cuts().size());
     for (int i = cutStart_; i < std::min(cutStart_ + 12, count); ++i) {
-        const int j = i - cutStart_;
-        const double dx = x - (leftPos_ + 52 + j % 4 * 16), dy = y - (topPos_ + 14 + j / 4 * 18);
-        if (dx >= 0.0 && dy >= 0.0 && dx < 16.0 && dy < 18.0) return i;
+        if (cutCell(i - cutStart_).contains(x, y)) return i;
     }
     return -1;
 }
@@ -154,10 +182,11 @@ void RemoteContainerScreen::scrollCutsTo(float offs) {
 }
 
 // The console look's bar of a stonecutter or a loom, over the place of the picture's own; it is 56 high.
-int RemoteContainerScreen::cutBarTop() const { return topPos_ + (menu_.kind() == RemoteMenuKind::Loom ? 13 : 15); }
+int RemoteContainerScreen::cutBarTop() const { return filling() ? topPos_ + 19 : topPos_ + (menu_.kind() == RemoteMenuKind::Loom ? 13 : 15); }
 
 void RemoteContainerScreen::drawConsoleCutBar(GuiGraphics& g, bool scrolls) {
     const int x = leftPos_ + 118, y = cutBarTop() - 1;
+    if (filling()) return consoleWideBar(g, x, y, 13, 50, y + static_cast<int>(cutScroll_ * 34.0f), scrolls ? 16 : 50);
     g.fill(x, y, x + 14, y + 58, 0xFFC6C6C6u);  // (the panel's grey)
     consoleScrollbar(g, x + 3, y - kConsoleScrollArrow, 58 + 2 * kConsoleScrollArrow, cutScroll_, scrolls);
 }
@@ -166,9 +195,7 @@ void RemoteContainerScreen::drawConsoleCutBar(GuiGraphics& g, bool scrolls) {
 int RemoteContainerScreen::patternAt(double x, double y) const {
     const int count = static_cast<int>(menu_.loomPatterns().size());
     for (int i = cutStart_; i < std::min(cutStart_ + 16, count); ++i) {
-        const int j = i - cutStart_;
-        const double dx = x - (leftPos_ + 60 + j % 4 * 14), dy = y - (topPos_ + 13 + j / 4 * 14);
-        if (dx >= 0.0 && dy >= 0.0 && dx < 14.0 && dy < 14.0) return i;
+        if (cutCell(i - cutStart_).contains(x, y)) return i;
     }
     return -1;
 }
@@ -188,16 +215,16 @@ void RemoteContainerScreen::drawLoom(GuiGraphics& g, int mouseX, int mouseY) {
         g.blitSprite("container/loom/error", leftPos_ + 138, topPos_ + 52, 26, 26);
     } else if (!result.isEmpty()) {  // (ponytail: a flat picture of the flag, not the model)
         const std::string& name = result.type().name;
+        const int flagY = topPos_ + (filling() ? 19 : 8), flagW = filling() ? 16 : 20;
         const auto argb = [](std::uint32_t rgb) { return 0xFF000000u | rgb; };
-        g.blit(g.textures().get("entity/banner/base.png"), leftPos_ + 141, topPos_ + 8, 1.0f, 1.0f, 20, 40, 20, 40, 64, 64, argb(dyeDiffuseColor(name.substr(0, name.size() - 7))));
+        g.blit(g.textures().get("entity/banner/base.png"), leftPos_ + 141, flagY, 1.0f, 1.0f, flagW, 2 * flagW, 20, 40, 64, 64, argb(dyeDiffuseColor(name.substr(0, name.size() - 7))));
         for (const auto& [pattern, color] : bannerPatterns(result)) {
-            g.blit(g.textures().get("entity/banner/" + pattern + ".png"), leftPos_ + 141, topPos_ + 8, 1.0f, 1.0f, 20, 40, 20, 40, 64, 64, argb(dyeDiffuseColor(color)));
+            g.blit(g.textures().get("entity/banner/" + pattern + ".png"), leftPos_ + 141, flagY, 1.0f, 1.0f, flagW, 2 * flagW, 20, 40, 64, 64, argb(dyeDiffuseColor(color)));
         }
     }
     const int over = patternAt(mouseX, mouseY);
     for (int i = cutStart_; i < std::min(cutStart_ + 16, count); ++i) {
-        const int j = i - cutStart_;
-        const int x = leftPos_ + 60 + j % 4 * 14, y = topPos_ + 13 + j / 4 * 14;
+        const int x = cutCell(i - cutStart_).x, y = cutCell(i - cutStart_).y;
         g.blitSprite(i == menu_.selectedPattern() ? "container/loom/pattern_selected" : i == over ? "container/loom/pattern_highlighted" : "container/loom/pattern", x, y, 14, 14);
         g.fill(x + 4, y + 2, x + 9, y + 12, 0xFF000000u | dyeDiffuseColor("gray"));
         g.blit(g.textures().get("entity/banner/" + menu_.loomPatterns()[static_cast<std::size_t>(i)] + ".png"), x + 4, y + 2, 0.0f, 1.0f, 5, 10, 21, 40, 64, 64);
@@ -205,13 +232,14 @@ void RemoteContainerScreen::drawLoom(GuiGraphics& g, int mouseX, int mouseY) {
     if (over >= 0) {  // the pattern's name in the dye's colour ("block.minecraft.banner.<pattern>.<colour>")
         const std::string& dye = menu_.slot(1).getItem().type().name;
         const std::string key = "block.minecraft.banner." + menu_.loomPatterns()[static_cast<std::size_t>(over)] + "." + dye.substr(0, dye.size() - 4);
-        g.setItemTooltip({{services_.language.get(key), 0xFFFFFFFFu}}, mouseX, mouseY);
+        tell(g, {{services_.language.get(key), 0xFFFFFFFFu}}, mouseX, mouseY);
     }
 }
 
 void RemoteContainerScreen::mouseDragged(double x, double y) {
+    if (chestScrolling_) return scrollChestTo(y);
     if (consoleStyle && cutScrolling_ && menu_.kind() != RemoteMenuKind::Merchant) {
-        scrollCutsTo((static_cast<float>(y - cutBarTop() + 1) - static_cast<float>(kConsoleScrollThumb) / 2.0f) / static_cast<float>(58 - kConsoleScrollThumb));
+        scrollCutsTo((static_cast<float>(y - cutBarTop() + 1) - static_cast<float>(kConsoleScrollThumb) / 2.0f) / static_cast<float>(cutBarHeight() - kConsoleScrollThumb));
         return;
     }
     if (cutScrolling_ && menu_.kind() == RemoteMenuKind::Loom && menu_.loomPatterns().size() > 16) {  // (LoomScreen.mouseDragged)
@@ -227,6 +255,7 @@ void RemoteContainerScreen::mouseDragged(double x, double y) {
 
 void RemoteContainerScreen::mouseReleased(double x, double y, int button) {
     cutScrolling_ = false;
+    if (chestScrolling_) return void(chestScrolling_ = false);
     ContainerScreen::mouseReleased(x, y, button);
 }
 
@@ -238,15 +267,18 @@ void RemoteContainerScreen::drawCuts(GuiGraphics& g, int mouseX, int mouseY) {
     ItemIcons& icons = session().itemIcons();
     const int over = cutAt(mouseX, mouseY);
     for (int i = cutStart_; i < std::min(cutStart_ + 12, count); ++i) {
-        const int j = i - cutStart_;
-        const int x = leftPos_ + 52 + j % 4 * 16, y = topPos_ + 14 + j / 4 * 18 + 2;
+        const int x = cutCell(i - cutStart_).x, y = cutCell(i - cutStart_).y + (filling() ? 1 : 2);
         g.blitSprite(i == menu_.selectedCut() ? "container/stonecutter/recipe_selected" : i == over ? "container/stonecutter/recipe_highlighted" : "container/stonecutter/recipe", x, y - 1, 16, 18);
         drawItemStack(g, icons, menu_.cuts()[static_cast<std::size_t>(i)]->result, x, y);
     }
-    if (over >= 0) g.setItemTooltip({{itemDisplayName(menu_.cuts()[static_cast<std::size_t>(over)]->result, services_.language), 0xFFFFFFFFu}}, mouseX, mouseY);
+    if (over >= 0) tell(g, {{itemDisplayName(menu_.cuts()[static_cast<std::size_t>(over)]->result, services_.language), 0xFFFFFFFFu}}, mouseX, mouseY);
 }
 
 bool RemoteContainerScreen::mouseScrolled(double x, double y, double dy) {
+    if (scrollsChest()) {
+        chestRow_ = std::clamp(chestRow_ - (dy > 0 ? 1 : -1), 0, menu_.rows() - 3);
+        return true;
+    }
     if ((menu_.kind() == RemoteMenuKind::Stonecutter && menu_.cuts().size() > 12) || (menu_.kind() == RemoteMenuKind::Loom && menu_.loomPatterns().size() > 16)) {
         scrollCutsTo(cutScroll_ - static_cast<float>(dy) / static_cast<float>(cutOffscreenRows()));
         return true;
@@ -294,6 +326,10 @@ bool RemoteContainerScreen::keyPressed(int key, int mods) {
         selectTrade(selectedTrade_);
         return true;
     }
+    if (const SlotView* at = hovered(); scrollsChest() && at != nullptr && at->slot->index < menu_.rows() * 9) {  // (past the last row in view)
+        if (key == GLFW_KEY_DOWN && at->y == 18 + 2 * kSecondPitch && chestRow_ < menu_.rows() - 3) return ++chestRow_, true;
+        if (key == GLFW_KEY_UP && at->y == 18 && chestRow_ > 0) return --chestRow_, true;
+    }
     return ContainerScreen::keyPressed(key, mods);
 }
 
@@ -307,8 +343,7 @@ void RemoteContainerScreen::charTyped(unsigned int codePoint) {
 
 int RemoteContainerScreen::enchantButtonAt(double x, double y) const {
     for (int i = 0; i < 3; ++i) {
-        const double bx = leftPos_ + 60, by = topPos_ + 14 + 19 * i;
-        if (x >= bx && x < bx + 108 && y >= by && y < by + 19) return i;
+        if (enchantRow(i).contains(x, y)) return i;
     }
     return -1;
 }
@@ -323,6 +358,10 @@ bool RemoteContainerScreen::canEnchant(int button) const {
 }
 
 bool RemoteContainerScreen::mouseClicked(double x, double y, int button) {
+    if (scrollsChest() && button == 0 && x >= width_ - 7 && y >= 18 && y < 69) {
+        chestScrolling_ = true, scrollChestTo(y);
+        return true;
+    }
     if (menu_.kind() == RemoteMenuKind::Beacon && button == 0) {
         for (const BeaconButton& b : beaconButtons()) {
             if (x < b.x || x >= b.x + 22 || y < b.y || y >= b.y + 22) continue;
@@ -368,7 +407,7 @@ bool RemoteContainerScreen::mouseClicked(double x, double y, int button) {
             if (menu_.onButton) menu_.onButton(which);
             return true;
         }
-        if (x >= leftPos_ + 119 && x < leftPos_ + 131 && y >= topPos_ + 9 && y < topPos_ + 63) cutScrolling_ = true;
+        if (x >= leftPos_ + 119 && x < leftPos_ + 131 && y >= topPos_ + 9 && y < topPos_ + (filling() ? 68 : 63)) cutScrolling_ = true;
     }
     if (menu_.kind() == RemoteMenuKind::Enchanting && button == 0) {
         const int which = enchantButtonAt(x, y);
@@ -389,6 +428,20 @@ std::vector<SlotView> RemoteContainerScreen::slotViews() {
             const int j = static_cast<int>(i) - 3;
             if (j < 0) views[i].x = kPay[i][0], views[i].y = kPay[i][1];
             else views[i].x = 116 + j % 9 * 18, views[i].y = j < 27 ? 66 + j / 9 * 18 : 126;
+        }
+    }
+    if (filling()) {  // (what is the window's own, between the hotbar and the inventory; the player's slots: settle)
+        const bool chest = menu_.kind() == RemoteMenuKind::Chest || menu_.kind() == RemoteMenuKind::Shulker;
+        for (std::size_t i = 0; i < views.size(); ++i) {
+            const int n = static_cast<int>(i);
+            if (chest) views[i].x = 4 - kSecondShift + n % 9 * kSecondPitch, views[i].y = 18 + n / 9 * kSecondPitch;
+            else views[i].y = std::clamp(views[i].y, 18, 18 + 2 * kSecondPitch);
+        }
+        if (scrollsChest()) {  // (the rows out of view are not there)
+            for (SlotView& v : views) v.y -= chestRow_ * kSecondPitch;
+            const int slots = menu_.rows() * 9, first = chestRow_ * 9;
+            views.erase(views.begin() + first + 27, views.begin() + slots);
+            views.erase(views.begin(), views.begin() + first);
         }
     }
     if (chestPitch_ != 0) {
@@ -517,8 +570,13 @@ void RemoteContainerScreen::drawBackground(GuiGraphics& g, int mouseX, int mouse
         }
         // LCE's look for the stations with art of their own (brewing tubes, the anvil's hammer, ...): the console frame round the inside
         // of the game's picture (its fill is the panel's grey), then the console's slot squares over the picture's.
-        consolePanel(g, leftPos_, topPos_, imageWidth_, imageHeight_);
-        g.blit(g.textures().get(name), leftPos_ + 4, topPos_ + 4, 4.0f, 4.0f, imageWidth_ - 8, imageHeight_ - 8, 256, 256);
+        if (filling()) {  // (only the picture's middle, without its name and the player's slots, which are elsewhere here)
+            consoleGround(g, width_, height_);
+            g.blit(g.textures().get(name), leftPos_ + 8, topPos_ + 17, 8.0f, 17.0f, imageWidth_ - 16, menu_.kind() == RemoteMenuKind::Hopper ? 24 : 52, 256, 256);  // (the hopper's is a low window)
+        } else {
+            consolePanel(g, leftPos_, topPos_, imageWidth_, imageHeight_);
+            g.blit(g.textures().get(name), leftPos_ + 4, topPos_ + 4, 4.0f, 4.0f, imageWidth_ - 8, imageHeight_ - 8, 256, 256);
+        }
         for (const SlotView& v : views_) consoleSlot(g, leftPos_ + v.x - 1, topPos_ + v.y - 1);
     };
     if (lceTrades()) {  // 25 Merchant screen: the offers' row, then the price box (what is paid, the arrow, the result) and the inventory's
@@ -530,7 +588,11 @@ void RemoteContainerScreen::drawBackground(GuiGraphics& g, int mouseX, int mouse
             const bool result = i == 2;
             consoleSlot(g, leftPos_ + views[i].x - (result ? 5 : 1), topPos_ + views[i].y - (result ? 5 : 1), result ? 26 : 18);
         }
-        g.blit(g.textures().get("gui/container/furnace.png"), leftPos_ + 54, topPos_ + 90, 79.0f, 34.0f, 24, 17, 256, 256);
+        // The arrow of the furnace's picture, drawn here in the light grey of trade_arrow: the picture's own stands on a patch of the panel's grey, which
+        // showed in the well's darker one (Ty, 2026-12-25).
+        const int ax = leftPos_ + 54, ay = topPos_ + 90;
+        g.fill(ax + 1, ay + 7, ax + 15, ay + 10, 0xFFC6C6C6u);
+        for (int c = 0; c < 8; ++c) g.fill(ax + 15 + c, ay + 1 + c, ax + 16 + c, ay + 16 - c, 0xFFC6C6C6u);
         drawTrades(g, mouseX, mouseY);
         return;
     }
@@ -540,11 +602,16 @@ void RemoteContainerScreen::drawBackground(GuiGraphics& g, int mouseX, int mouse
         // LCE's look (24 Chest, 54 Furnace; the other stations: picture() above): the console panel with its slots drawn; the furnace keeps the
         // picture's empty flame and arrow, and its result slot is LCE's bigger one (ponytail: no "Ingredient" / "Fuel" labels, the
         // game's languages have no such words; the villager's screen keeps its picture).
-        consolePanel(g, leftPos_, topPos_, imageWidth_, imageHeight_);
+        if (filling()) consoleGround(g, width_, height_);
+        else consolePanel(g, leftPos_, topPos_, imageWidth_, imageHeight_);
         const std::vector<SlotView>& views = views_;
         for (std::size_t i = 0; i < views.size(); ++i) {
             const bool result = furnace && i == 2;
             consoleSlot(g, leftPos_ + views[i].x - (result ? 5 : 1), topPos_ + views[i].y - (result ? 5 : 1), result ? 26 : 18);
+        }
+        if (scrollsChest()) {
+            const int thumb = 51 * 3 / menu_.rows();
+            consoleWideBar(g, width_ - 6, 18, 6, 51, 18 + (51 - thumb) * chestRow_ / (menu_.rows() - 3), thumb);
         }
         if (furnace) {
             const Texture2D& t = g.textures().get(kind == RemoteMenuKind::Furnace ? "gui/container/furnace.png" : kind == RemoteMenuKind::BlastFurnace ? "gui/container/blast_furnace.png" : "gui/container/smoker.png");
@@ -565,7 +632,7 @@ void RemoteContainerScreen::drawBackground(GuiGraphics& g, int mouseX, int mouse
         case RemoteMenuKind::Shulker: picture("gui/container/shulker_box.png"); break;
         case RemoteMenuKind::Horse: {  // HorseInventoryScreen: the chest's columns of slots, the frames of the saddle and body slots, the mount in its box
             picture((menu_.rows() & 64) != 0 ? "gui/container/nautilus.png" : "gui/container/horse.png");
-            session().drawMountPreview(g, leftPos_ + 26, topPos_ + 18, leftPos_ + 78, topPos_ + 70, static_cast<float>(mouseX), static_cast<float>(mouseY),
+            session().drawMountPreview(g, leftPos_ + 26, topPos_ + 18, leftPos_ + 78, topPos_ + (filling() ? 68 : 70), static_cast<float>(mouseX), static_cast<float>(mouseY),
                                        menu_.slot(0).getItem(), menu_.slot(1).getItem());
             if (const int columns = menu_.rows() & 7; columns > 0)
                 g.blit(g.textures().get("gui/sprites/container/horse/chest_slots.png"), leftPos_ + 79, topPos_ + 17, 0.0f, 0.0f, columns * 18, 54, 90, 54);
@@ -578,7 +645,7 @@ void RemoteContainerScreen::drawBackground(GuiGraphics& g, int mouseX, int mouse
             picture("gui/container/crafter.png");
             if (consoleStyle) consoleSlot(g, leftPos_ + 129, topPos_ + 30, 26);
             for (int i = 0; i < 9; ++i) {
-                if (menu_.data(i) != 0) g.blitSprite("container/crafter/disabled_slot", leftPos_ + menu_.slot(i).x - 1, topPos_ + menu_.slot(i).y - 1, 18, 18);
+                if (menu_.data(i) != 0) g.blitSprite("container/crafter/disabled_slot", leftPos_ + views_[static_cast<std::size_t>(i)].x - 1, topPos_ + views_[static_cast<std::size_t>(i)].y - 1, 18, 18);
             }
             g.blitSprite(menu_.data(9) != 0 ? "container/crafter/powered_redstone" : "container/crafter/unpowered_redstone", leftPos_ + 97, topPos_ + 35, 16, 16);
             break;
@@ -642,6 +709,8 @@ void RemoteContainerScreen::drawBackground(GuiGraphics& g, int mouseX, int mouse
             };
             if (data == nullptr) break;
             const int i = leftPos_, j = topPos_;
+            g.pushPose();
+            if (filling()) g.pose().translate(static_cast<float>(i) + 75.0f, 18.0f).scale(0.75f), g.pose().translate(static_cast<float>(-i - 67), static_cast<float>(-j - 13));
             if (paper && !locked && data->scale < 4) {
                 g.blitSprite("container/cartography_table/scaled_map", i + 67, j + 13, 66, 66);
                 drawMap(i + 85, j + 31, 0.226f);
@@ -655,6 +724,7 @@ void RemoteContainerScreen::drawBackground(GuiGraphics& g, int mouseX, int mouse
                 drawMap(i + 71, j + 17, 0.45f);
                 if (glass && !locked) g.blitSprite("container/cartography_table/locked", i + 118, j + 60, 10, 14);
             }
+            g.popPose();
             break;
         }
         case RemoteMenuKind::Merchant: {
@@ -671,9 +741,10 @@ void RemoteContainerScreen::drawBackground(GuiGraphics& g, int mouseX, int mouse
         }
         case RemoteMenuKind::Enchanting: {
             picture("gui/container/enchanting_table.png");
+            if (filling()) g.pushScissor(0, 0, width_, topPos_ + kSecondRows - 1);  // (the rows are a little closer than they are high)
             for (int i = 0; i < 3; ++i) {  // EnchantmentScreen: a button for each offer: its level icon and what it costs in levels
                 const int cost = menu_.data(i);
-                const int bx = leftPos_ + 60, by = topPos_ + 14 + 19 * i;
+                const int bx = enchantRow(i).x, by = enchantRow(i).y;
                 if (cost <= 0) {
                     g.blitSprite("container/enchanting_table/enchantment_slot_disabled", bx, by, 108, 19);
                     continue;
@@ -725,8 +796,9 @@ void RemoteContainerScreen::drawBackground(GuiGraphics& g, int mouseX, int mouse
                     }
                     if (!line.empty() && row < 2) g.altText(line, static_cast<float>(bx + 20), static_cast<float>(by + 2 + 8 * row), color);
                 }
-                g.text(number, static_cast<float>(bx + 106 - g.textWidth(number)), static_cast<float>(by + 9), can ? 0xFF80FF20u : 0xFF407F10u, /*shadow=*/true);
+                g.text(number, static_cast<float>(bx + 106 - g.textWidth(number)), static_cast<float>(by + (filling() ? 8 : 9)), can ? 0xFF80FF20u : 0xFF407F10u, /*shadow=*/true);
             }
+            if (filling()) g.popScissor();
             break;
         }
         case RemoteMenuKind::Furnace:
@@ -804,7 +876,13 @@ void RemoteContainerScreen::drawTrades(GuiGraphics& g, int mouseX, int mouseY) {
                 drawItemStack(g, icons, wanted[i], sx, sy);
                 g.fill(sx, sy, sx + 16, sy + 16, 0x70A0A0A0u);
             }
-            if (offer.outOfStock) g.blitSprite("container/villager/out_of_stock", leftPos_ + 52, topPos_ + 88, 28, 21);
+            if (offer.outOfStock) {  // out_of_stock's cross over the arrow (the picture has the panel's grey behind it as well)
+                const int cx = leftPos_ + 66, cy = topPos_ + 98;
+                for (const int wide : {1, 0})  // the dark edge first, then the red
+                    for (int d = -6; d <= 6; ++d)
+                        for (const int x : {cx + d, cx - d}) g.fill(x - wide, cy + d, x + 1 + wide, cy + d + 1, wide != 0 ? 0xFF962300u : 0xFFBA370Fu);
+                for (const int y : {cy - 7, cy + 7}) g.fill(cx - 7, y, cx - 5, y + 1, 0xFF962300u), g.fill(cx + 6, y, cx + 8, y + 1, 0xFF962300u);
+            }
         }
         // ponytail: past ten offers the wheel (or B / the d-pad's ends) moves the row; no scroll arrows drawn
         if (!tip.empty()) g.setItemTooltip(tip, mouseX, mouseY);
@@ -909,7 +987,9 @@ void RemoteContainerScreen::drawLabels(GuiGraphics& g, int mouseX, int mouseY) {
             } else if (!menu_.slot(2).mayPickup(menu_.player())) {
                 color = 0xFFFF6060u;
             }
-            if (show) {
+            if (show && filling()) {
+                tell(g, {{label, color}}, mouseX, mouseY);
+            } else if (show) {
                 const int x = imageWidth_ - 8 - g.textWidth(label) - 2;
                 g.fill(leftPos_ + x - 2, topPos_ + 67, leftPos_ + imageWidth_ - 8, topPos_ + 79, 0x4F000000u);
                 g.text(label, static_cast<float>(leftPos_ + x), static_cast<float>(topPos_ + 69), color, /*shadow=*/true);
@@ -931,7 +1011,7 @@ void RemoteContainerScreen::drawLabels(GuiGraphics& g, int mouseX, int mouseY) {
                 lines.push_back({need == 1 ? text("container.enchant.level.one") : formatText(text("container.enchant.level.many"), {std::to_string(need)}), 0xFFAAAAAAu});
                 if (menu_.experienceLevel && menu_.experienceLevel() < cost) lines.push_back({formatText(text("container.enchant.level.requirement"), {std::to_string(cost)}), 0xFFFF5555u});
             }
-            if (!lines.empty()) g.setItemTooltip(lines, mouseX, mouseY);
+            if (!lines.empty()) tell(g, lines, mouseX, mouseY);
         }
     }
     if (menu_.kind() == RemoteMenuKind::Smithing) {  // (SmithingScreen.extractOnboardingTooltips: what an empty slot takes)
@@ -939,17 +1019,18 @@ void RemoteContainerScreen::drawLabels(GuiGraphics& g, int mouseX, int mouseY) {
         const int at = over != nullptr && !over->slot->hasItem() ? over->slot->index : 3;
         const std::string_view with = smithingTemplate();
         if (at == 0) {
-            g.setItemTooltip({{text("container.upgrade.missing_template_tooltip"), 0xFFFFFFFFu}}, mouseX, mouseY);
+            tell(g, {{text("container.upgrade.missing_template_tooltip"), 0xFFFFFFFFu}}, mouseX, mouseY);
         } else if (at < 3 && !with.empty()) {
-            g.setItemTooltip({{text(std::string("item.minecraft.smithing_template.") + std::string(with) + (at == 1 ? ".base_slot_description" : ".additions_slot_description")), 0xFFFFFFFFu}}, mouseX, mouseY);
+            tell(g, {{text(std::string("item.minecraft.smithing_template.") + std::string(with) + (at == 1 ? ".base_slot_description" : ".additions_slot_description")), 0xFFFFFFFFu}}, mouseX, mouseY);
         }
     }
     if (menu_.kind() == RemoteMenuKind::Crafter && menu_.carried().isEmpty()) {
         const SlotView* over = hovered();
         if (over != nullptr && over->slot->index < 9 && !over->slot->hasItem() && menu_.data(over->slot->index) == 0) {
-            g.setItemTooltip({{text("gui.togglable_slot"), 0xFFFFFFFFu}}, mouseX, mouseY);
+            tell(g, {{text("gui.togglable_slot"), 0xFFFFFFFFu}}, mouseX, mouseY);
         }
     }
+    if (filling()) return;  // (the name is on the first screen)
     const bool centered = !consoleStyle && (menu_.kind() == RemoteMenuKind::Dispenser || menu_.kind() == RemoteMenuKind::Crafter || menu_.kind() == RemoteMenuKind::BrewingStand || menu_.kind() == RemoteMenuKind::Furnace || menu_.kind() == RemoteMenuKind::BlastFurnace ||
                           menu_.kind() == RemoteMenuKind::Smoker);  // (LCE: every title at the left)
     const int titleX = menu_.kind() == RemoteMenuKind::Anvil ? 60 : menu_.kind() == RemoteMenuKind::Smithing ? 44 : centered ? (imageWidth_ - g.textWidth(title_)) / 2 : 8;  // (the anvil's title is beside its hammer)
@@ -992,7 +1073,7 @@ void RemoteContainerScreen::drawSmithing(GuiGraphics& g) {
         draw(turn - icons.from - 1, 1.0f - alpha);
         draw(turn - icons.from, alpha);
     }
-    if (services_.session != nullptr) services_.session->drawSmithingStand(g, leftPos_ + 121, topPos_ + 20, leftPos_ + 161, topPos_ + 80, menu_.slot(3).getItem());
+    if (services_.session != nullptr) services_.session->drawSmithingStand(g, leftPos_ + 121, topPos_ + (filling() ? 8 : 20), leftPos_ + 161, topPos_ + (filling() ? 68 : 80), menu_.slot(3).getItem());
 }
 
 }  // namespace falcon

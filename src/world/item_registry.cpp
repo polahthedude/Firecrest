@@ -1,5 +1,6 @@
 #include "falcon/world/item_registry.hpp"
 #include "falcon/util/replace_file.hpp"
+#include "falcon/util/console.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -100,7 +101,7 @@ std::optional<Fingerprint> fingerprintOf(const fs::path& dir) {
         const fs::path p = dir / names[i];
         f.size[i] = fs::file_size(p, ec);
         if (ec) return std::nullopt;
-#ifdef __wii__
+#ifdef FALCON_CONSOLE
         continue;  // (sizes only: Dolphin dates every file on its card anew each run; see RecipeBuilder::fingerprintOf)
 #endif
         f.time[i] = static_cast<std::int64_t>(fs::last_write_time(p, ec).time_since_epoch().count());

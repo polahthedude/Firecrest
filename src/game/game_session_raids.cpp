@@ -57,7 +57,7 @@ void GameSession::tickPatrols() {
     if (dimension_ != 0 || --patrolTimer_ > 0) return;
     patrolTimer_ = 12000 + static_cast<int>(rng_() % 1200u);
     if (!gameRuleOn("spawn_patrols") || !gameRuleOn("spawn_monsters") || difficulty_ == 0 || dead_ || info_.gameType == 3) return;
-    const float dark = (timeline_ ? timeline_->sky(static_cast<double>(dayTime_)) : daycycle::sky(static_cast<double>(dayTime_))).darkSteps;
+    const float dark = (timeline_ ? timeline_->darkSteps(static_cast<double>(dayTime_)) : daycycle::sky(static_cast<double>(dayTime_)).darkSteps);
     if (dayTime_ / 24000 < 5 || dark >= 4.0f || rng_() % 5u != 0) return;
     if (villagerNear(*mobSim_, player_.x, player_.z, 64.0)) return;
     const int sign1 = rng_() % 2u == 0 ? -1 : 1, sign2 = rng_() % 2u == 0 ? -1 : 1;

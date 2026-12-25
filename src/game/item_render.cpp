@@ -1,5 +1,6 @@
 #include "falcon/game/item_render.hpp"
 
+#include "falcon/platform/second_screen.hpp"
 #include "falcon/world/enchantments.hpp"
 
 #include <exception>
@@ -8,9 +9,12 @@
 
 namespace falcon {
 
+// (a second screen's slots are twice as large: one size for both, or the pictures would be made anew each time a menu opens)
+static void setIconScale(const GuiGraphics& g, ItemIcons& icons) { icons.setScale(secondScreen.there() ? 2 : g.guiScale()); }
+
 void drawItem(GuiGraphics& g, ItemIcons& icons, const ItemStack& stack, int x, int y) {
     if (stack.isEmpty()) return;
-    icons.setScale(g.guiScale());  // keep the atlas at 1:1 with the screen before taking an icon from it
+    setIconScale(g, icons);  // keep the atlas at 1:1 with the screen before taking an icon from it
     // (the game seeds a slot's spin by its place: x + y * the panel's width; here the screen place stands in, so copies spin apart)
     const auto at = icons.slot(stack, x + y * 176);  // ponytail: 176 is the panel's width, the screen place stands for the slot's own
     if (!at) return;  // (on its way: ItemIcons::inBackground)
@@ -42,7 +46,7 @@ void drawItem(GuiGraphics& g, ItemIcons& icons, const ItemStack& stack, int x, i
 }
 
 void drawMenuPicture(GuiGraphics& g, ItemIcons& icons, const std::string& key, const ItemStack& standIn, int x, int y) {
-    icons.setScale(g.guiScale());
+    setIconScale(g, icons);
     if (key.empty() || !icons.hasPicture(key)) return drawItem(g, icons, standIn, x, y);
     const auto at = icons.pictureSlot(key);
     if (!at) return;  // (on its way)

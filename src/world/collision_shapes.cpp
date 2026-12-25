@@ -1,9 +1,11 @@
 #include "falcon/world/collision_shapes.hpp"
 #include "falcon/util/replace_file.hpp"
+#include "falcon/util/console.hpp"
 
 #include "falcon/assets/nbt.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <map>
 #include <bit>
 #include <cmath>
@@ -40,7 +42,7 @@ int VoxelShape::findIndex(int axis, double position, int offset) const {
     return index;
 }
 
-double VoxelShape::collide(int axis, const Aabb& box, double d, int bx, int by, int bz) const {
+double VoxelShape::collideCells(int axis, const Aabb& box, double d, int bx, int by, int bz) const {
     if (empty()) return d;
     const Aabb m = box.moved(-shift_[0], -shift_[1], -shift_[2]);
     if (std::abs(d) < 1.0e-7) return 0.0;
@@ -479,7 +481,7 @@ std::shared_ptr<const CollisionShapes> CollisionShapes::makeFromBoxes(const Bloc
 
 std::shared_ptr<const CollisionShapes> CollisionShapes::loadFromGameData(const fs::path& dir, const fs::path& cacheDir, const BlockRegistry& registry,
                                                                          std::string& error) {
-#ifdef __wii__
+#ifdef FALCON_CONSOLE
     // A console has only the cache a PC made (collision.cache on the SD card), not the 10 MB of NBT it was made from (too big to parse there).
     const std::optional<Fingerprint> fingerprint = Fingerprint{};
     constexpr bool trustCache = true;
@@ -625,6 +627,17 @@ std::shared_ptr<const CollisionShapes> g_shapes;
 const BlockRegistry* g_shapesRegistry = nullptr;  // the registry a built-in table was made for
 bool g_shapesInstalled = false;                   // a table somebody installed on purpose is kept as it is
 }  // namespace
+
+std::uint8_t CollisionShapes::nextNumber() {
+    static std::atomic<unsigned> made{0};
+    return static_cast<std::uint8_t>(made++ % 127 + 1);
+}
+
+bool CollisionShapes::lookForLarge(const SectionData& s) const {
+    const bool any = s.packing == Packing::Wide || (s.isUniform() ? isLarge(s.uniform) : std::any_of(s.palette.begin(), s.palette.end(), [this](Block b) { return isLarge(b); }));
+    s.large = static_cast<std::uint8_t>(number_ << 1 | (any ? 1 : 0));
+    return any;
+}
 
 void installCollisionShapes(std::shared_ptr<const CollisionShapes> shapes) {
     g_shapesInstalled = shapes != nullptr;

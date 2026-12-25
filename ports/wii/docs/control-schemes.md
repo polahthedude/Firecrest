@@ -6,7 +6,7 @@ the settings of the scheme in use. **Only selecting a scheme there changes it** 
 accident with - and 1 doing other things in menus). A scheme's Remote features (pointing in play, speaker, rumble, gyro, board walking) work only while it is the one in use. The choice and its settings are saved in
 `falcon_options.txt` (`controlScheme`, `controlGyro`, `controlGyroSpeed`, `controlLean`, `controlHop`, `controlSpeaker`, `controlRumble`). The GameCube pad works in all of them.
 
-**Help & Options, Advanced, Controller Mapping** changes the buttons (since 2026-12-22): a tab a scheme, a row an action. Select a row, let go, and press the
+**Help & Options, Controller Mapping** changes the buttons (since 2026-12-22): a tab a scheme, a row an action. Select a row, let go, and press the
 new button (hold - and press another for the two together); after 6 s without one it stays as it was. A button that did something else swaps with it, so
 nothing is ever left without one. It is for playing only: menus keep their buttons, and the sticks, HOME, the board and the GameCube pad are not in it.
 Saved as `controlMapClassic`, `controlMapStandard` and `controlMapActive` (only what was changed). The console look has no Key Binds screen any more, and the Wii
@@ -24,7 +24,7 @@ Controller Mapping), the loading tips and the row of hints while playing all rea
 | Jump | A | A | hop, or Down |
 | Mine, attack | ZR | B | B |
 | Use, place | ZL | Z | A |
-| Sneak | B (on/off) | C | 1 (tap: on/off, hold: while held) |
+| Sneak | B (on/off; flying, swimming or riding only while held, since 0.17.0) | C | 1 (tap: on/off, hold: while held) |
 | Hotbar | L, R | Left, Right | Left, Right |
 | Inventory / crafting | X / Y | Up / 2 | Up / 2 |
 | Drop | Down | Down | - and Down |

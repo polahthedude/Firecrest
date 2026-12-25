@@ -69,6 +69,8 @@ struct ItemStack {
 [[nodiscard]] std::string cooldownGroup(const ItemStack& stack);
 // A banner's banner_patterns component, in either text form: (pattern without its namespace, dye), bottom layer first.
 [[nodiscard]] std::vector<std::pair<std::string, std::string>> bannerPatterns(const ItemStack& stack);
+// A decorated pot's sherds (its pot_decorations: item names, back, left, right, front); empty when it has none.
+[[nodiscard]] std::vector<std::string> potDecorations(const std::string& components);
 void setBannerPatterns(ItemStack& stack, const std::vector<std::pair<std::string, std::string>>& layers);
 [[nodiscard]] std::string editComponents(const std::string& text, std::initializer_list<const char*> drop, const std::string& addName = {}, const std::string& addValue = {});
 

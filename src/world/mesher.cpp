@@ -192,6 +192,7 @@ struct Mesher {
     bool smooth = true;  // the Smooth Lighting option: per-corner light and ambient occlusion, or flat per-face light
     bool cutoutLeaves = true;  // the Leaves option: see-through (Cutout) leaves, or solid (Opaque) ones
     bool leafLod = false;      // far from the player: leaf faces between two leaf blocks are not made (they cannot be told apart at that distance)
+    bool plain = false;        // farther still: see meshSection
     bool leafInterior = false; // set when a leaf face next to another leaf block came up (made or skipped): what the level of detail changes
 
     // The tint colour a face of this state has in column (x, z) of the section: from the biomes, made on first use.
@@ -220,6 +221,39 @@ struct Mesher {
             case TintSource::Water: return tints.water[i];
             default: return 0xFFFFFF;
         }
+    }
+
+    // What grows or lies on the ground and `plain` leaves out: short and tall grass, ferns, leaf litter, petals.
+    [[nodiscard]] bool onGround(Block b) const {
+        static const std::vector<std::uint8_t> table = [this] {
+            std::vector<std::uint8_t> t(registry.stateCount(), 0);
+            for (std::size_t i = 0; i < t.size(); ++i) {
+                const Block s{static_cast<std::uint16_t>(i)};
+                const std::string& name = registry.type(s).name;
+                t[i] = (registry.state(s).has(kStateReplaceable) && registry.state(s).has(kStateHasOffset)) || name == "leaf_litter" || name == "wildflowers" || name == "pink_petals";
+            }
+            return t;
+        }();
+        const auto i = static_cast<std::size_t>(b);
+        return i < table.size() && table[i] != 0;
+    }
+    // Whether `plain` draws this cell as a cube of one colour a face, and that colour.
+    [[nodiscard]] bool isPlain(const StateRender& s, int x, int y, int z) const {
+        if (!plain || (!s.leaves && (padded.flagsAt(x, y, z) & kStateOpaqueCube) == 0)) return false;
+        return s.kind == RenderKind::Cube || (s.kind == RenderKind::Model && !s.parts.empty() && !s.parts[0].variants.empty() && !s.parts[0].variants[0].quads->empty());
+    }
+    [[nodiscard]] std::uint32_t plainFace(const StateRender& s, int face, int x, int z) {
+        int layer = s.faceLayer[static_cast<std::size_t>(face)], tinted = s.faceTint[static_cast<std::size_t>(face)];
+        if (s.kind == RenderKind::Model) {
+            const std::vector<ModelQuad>& quads = *s.parts[0].variants[0].quads;
+            auto q = std::find_if(quads.begin(), quads.end(), [&](const ModelQuad& m) { return m.cullFace == face; });
+            if (q == quads.end()) q = quads.begin();
+            layer = q->layer, tinted = q->tint;
+        }
+        const std::uint32_t picture = models.plainColor(static_cast<std::uint16_t>(layer)), t = tinted >= 0 ? tint(s, x, z) : 0xFFFFFF;
+        std::uint32_t rgb = 0;
+        for (int shift = 0; shift < 24; shift += 8) rgb |= (((picture >> shift & 255) * (t >> shift & 255) / 255) & 0xFC) << shift;  // (steps of 4: a tint that blends into the next biome's merges too)
+        return rgb;
     }
 
     [[nodiscard]] bool sameBlock(Block a, Block b) const { return registry.state(a).block == registry.state(b).block; }
@@ -329,7 +363,9 @@ struct Mesher {
                         p[f.a] = a;
                         p[f.b] = b;
                         const StateRender* s = state[static_cast<std::size_t>(SectionData::index(p[0], p[1], p[2]))];
-                        if (s == nullptr || s->kind != RenderKind::Cube) continue;
+                        if (s == nullptr) continue;
+                        const bool oneColour = isPlain(*s, p[0], p[1], p[2]);
+                        if (s->kind != RenderKind::Cube && !oneColour) continue;
                         const int nx = p[0] + step[0], ny = p[1] + step[1], nz = p[2] + step[2];
                         if (padded.opaque(nx, ny, nz)) continue;  // hidden by its neighbour
                         // (Leaves hide their faces against each other only when drawn solid - Fast graphics. Fancy leaves keep every
@@ -338,6 +374,17 @@ struct Mesher {
                         if (s->cullSame && sameBlock(padded.at(p[0], p[1], p[2]), padded.at(nx, ny, nz))) {
                             if (s->leaves) leafInterior = true;
                             if (!s->leaves || !cutoutLeaves || leafLod) continue;
+                        }
+                        if (oneColour) {
+                            // (in steps of 4 levels, the brightest as it is: under trees it changes from block to block, and that kept their faces apart)
+                            const auto step4 = [](int light) { return light >= 48 ? 60 : light / 16 * 16 + 8; };
+                            Corner light = flatCorner(padded.at(p[0], p[1], p[2]), nx, ny, nz);
+                            light.sky = step4(light.sky), light.block = light.block < 4 ? 0 : step4(light.block);
+                            mask[static_cast<std::size_t>(b * 16 + a)] = 1ULL | (static_cast<std::uint64_t>(light.sky) << 4) | (static_cast<std::uint64_t>(light.block) << 10) |
+                                                                         (static_cast<std::uint64_t>(models.plainLayer()) << 16) | (static_cast<std::uint64_t>(plainFace(*s, face, p[0], p[2])) << 32) |
+                                                                         (static_cast<std::uint64_t>(RenderType::Opaque) << 56);
+                            any = true;
+                            continue;
                         }
                         std::uint32_t rgb = 0xFFFFFF;
                         if (s->faceTint[static_cast<std::size_t>(face)] >= 0) rgb = tint(*s, p[0], p[2]);
@@ -436,7 +483,7 @@ struct Mesher {
             const double y = sel[1] ? hi[1] + (f.n == 1 ? 0.0 : lap) : lo[1] - (f.n == 1 ? 0.0 : lap);
             const double z = sel[2] ? hi[2] + (f.n == 2 ? 0.0 : lap) : lo[2] - (f.n == 2 ? 0.0 : lap);
             double u = 0, v = 0;
-            naturalUv(face, x, y, z, u, v);
+            if (!plain || layer != models.plainLayer()) naturalUv(face, x, y, z, u, v);  // (the plain one is the same all over: it need not repeat)
             const Corner& c = corners[i];
             out.push_back(makeVertex(x, y, z, layer, u, v, rgb, faceShade(face) * (1.0f - 0.2f * static_cast<float>(c.ao)), c.sky * 17 / 4, c.block * 17 / 4));
         }
@@ -456,7 +503,7 @@ struct Mesher {
                     const StateRender* s = state[static_cast<std::size_t>(SectionData::index(x, y, z))];
                     const Block block = padded.at(x, y, z);
                     const std::uint16_t flags = padded.flagsAt(x, y, z);
-                    if (s != nullptr && s->kind == RenderKind::Model) model(*s, block, x, y, z);
+                    if (s != nullptr && s->kind == RenderKind::Model && !isPlain(*s, x, y, z) && !(plain && onGround(block))) model(*s, block, x, y, z);
                     if (s != nullptr && s->kind == RenderKind::Fluid) fluid(*s, block, x, y, z);
                     // Water held by another block (a waterlogged stair, kelp).
                     if (s != nullptr && s->kind != RenderKind::Fluid && (flags & kStateWater) != 0) {
@@ -779,7 +826,7 @@ std::uint64_t computeVisibility(const Padded& padded) {
 }  // namespace
 
 SectionMesh meshSection(const SectionNeighborhood& around, const BlockRenderProvider& models, int originX, int originY, int originZ,
-                        bool smoothLighting, bool cutoutLeaves, bool leafLod) {
+                        bool smoothLighting, bool cutoutLeaves, bool leafLod, bool plain) {
     SectionMesh mesh;
     const BlockRegistry& registry = blockRegistry();
     const SectionPtr& middle = around.sections[static_cast<std::size_t>(SectionNeighborhood::slot(0, 0, 0))];
@@ -798,9 +845,10 @@ SectionMesh meshSection(const SectionNeighborhood& around, const BlockRenderProv
 
     Mesher m{models, registry, padded, mesh, originX, originY, originZ, {}, nullptr, {}, false};
     m.biomes = around.biomes.data();
-    m.smooth = smoothLighting;
+    m.smooth = smoothLighting && !plain;
+    m.plain = plain;
     m.cutoutLeaves = cutoutLeaves;
-    m.leafLod = leafLod;
+    m.leafLod = leafLod || plain;
     bool anyShape = false;
     for (int i = 0; i < kSectionVolume; ++i) {
         const int x = i & 15, z = (i >> 4) & 15, y = i >> 8;

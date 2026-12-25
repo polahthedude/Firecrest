@@ -145,11 +145,25 @@ inline bool forEachCollider(const Level& level, const Aabb& box, Fn&& fn) {
     const int y1 = mthFloor(box.maxY + 1.0E-7) + 1;
     const int z1 = mthFloor(box.maxZ + 1.0E-7) + 1;
     for (int bz = z0; bz <= z1; ++bz) {
+        const Chunk* const whole = moving.empty() && x0 >> 4 == x1 >> 4 ? level.chunk({x0 >> 4, bz >> 4}) : nullptr;
         for (int by = y0; by <= y1; ++by) {
-            for (int bx = x0; bx <= x1; ++bx) {
+            // (nothing to look at in a row in a section of air, nor in the outer shell where no block's shape sticks out of it: most of the cells)
+            int first = x0, last = x1;
+            if (whole != nullptr) {
+                if (by < kMinY || by >= kMaxY) continue;
+                const SectionData* const section = whole->sections[static_cast<std::size_t>(sectionOf(by))].get();
+                if (section == nullptr) continue;
+                if (!shapes.anyLarge(*section)) {
+                    if (by == y0 || by == y1 || bz == z0 || bz == z1) continue;
+                    ++first, --last;
+                }
+            }
+            for (int bx = first; bx <= last; ++bx) {
                 const int type = (bx == x0 || bx == x1 ? 1 : 0) + (by == y0 || by == y1 ? 1 : 0) + (bz == z0 || bz == z1 ? 1 : 0);
-                if (type == 3) continue;
-                VoxelShape shape = shapes.shape(level.block(bx, by, bz));
+                if (type >= 2) continue;
+                const Block block = level.block(bx, by, bz);
+                if (moving.empty() && (shapes.isEmpty(block) ? type != 0 || by < kMinY || by >= kMaxY || level.isLoaded(bx, bz) : type == 1 && !shapes.isLarge(block))) continue;
+                VoxelShape shape = shapes.shape(block);
                 if (shape.empty() && !moving.empty()) {  // (a block sliding: its own shape where it has got to)
                     for (const MovingCollider& m : moving) {
                         if (m.pos[0] == bx && m.pos[1] == by && m.pos[2] == bz) shape = shapes.shape(m.block).shifted(m.shift[0], m.shift[1], m.shift[2]);
@@ -158,7 +172,7 @@ inline bool forEachCollider(const Level& level, const Aabb& box, Fn&& fn) {
                 if (shape.empty()) {
                     if (type != 0 || by < kMinY || by >= kMaxY || level.isLoaded(bx, bz)) continue;
                     shape = shapes.unitCube();
-                } else if (type == 2 || (type == 1 && !shape.isLarge())) {
+                } else if (type == 1 && !shape.isLarge()) {
                     continue;
                 }
                 if (shape.isUnitCube()) {

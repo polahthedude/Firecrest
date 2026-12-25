@@ -86,8 +86,13 @@ public:
 
     // The spawn area is made: the caches shrink to what play keeps using (FALCON_LOW_MEM; nothing elsewhere).
     void settle();
+    // structuresAt for the game's tick: with FALCON_LOW_MEM nothing while the starts round there are not made yet (they are made beside the game
+    // then: planning the villages near on the main thread stood it still for 4 to 6 s on a New 3DS).
+    [[nodiscard]] std::optional<std::vector<std::pair<std::string, bool>>> structuresSoonAt(int x, int y, int z) const;
+    void stopAhead();  // (waits for that thread)
     // Another dimension is entered: the caches are let go (to their files on the card with FALCON_LOW_MEM), until settle() when it is back.
     void park();
+    void finishParking();  // waits until what park() let go of is written (it may go on beside the game), and its memory free
     // Back in its dimension: what park() let go is read again, before any chunk is made (false: the game's data could not be read).
     bool wake(std::string& error);
     void release();  // (after park(), once the next dimension is ready: its structures and features go too, on FALCON_LOW_MEM)

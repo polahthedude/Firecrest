@@ -57,7 +57,8 @@ void GameSession::checkAdvancements() {
         const int x = fl(player_.x), y = fl(player_.y), z = fl(player_.z);
         context.is("player.location.biomes", std::string(biomeNameAt(x, y, z)));
         if (const WorldPipeline* pipeline = dims_[static_cast<std::size_t>(dimension_)].pipeline.get()) {
-            for (const auto& [name, inPiece] : pipeline->structuresAt(x, y, z)) {
+            const auto in = pipeline->structuresSoonAt(x, y, z);  // (not known yet: seen the next second)
+            for (const auto& [name, inPiece] : in.value_or(std::vector<std::pair<std::string, bool>>{})) {
                 if (inPiece) context.is("player.location.structures", name);
             }
         }

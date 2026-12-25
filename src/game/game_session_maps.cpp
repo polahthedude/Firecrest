@@ -1,11 +1,15 @@
 #include "falcon/game/game_session.hpp"
 #include "game_session_internal.hpp"
 
+#include "falcon/platform/system_info.hpp"
 #include "falcon/util/log.hpp"
 #include "falcon/util/text_util.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdlib>
+#include <future>
 
 // GameSession: the maps of a world played here (EmptyMapItem, MapItem, MapItemSavedData): an empty map used makes map number N centred on its
 // grid square; one held (main hand or off hand) is painted as the player walks (world/maps.cpp); its picture is drawn in the hand.
@@ -45,6 +49,18 @@ bool GameSession::useEmptyMap() {
     playWorldSound("ui.cartography_table.take_result", SoundSource::Players, 1.0f, 1.0f);
     swingArm();
     return true;
+}
+
+// (Not on the Wii: its threads take no turns, and a dimension left lets go of the structures the search reads.)
+bool GameSession::mapsAside() {
+#if defined(__wii__)
+    return false;
+#elif defined(__3DS__)
+    return true;
+#else
+    static const bool aside = std::getenv("FALCON_LOW_MEM") == nullptr;
+    return aside;
+#endif
 }
 
 // MapItem.inventoryTick: a map in the selected slot or the off hand is painted round the player (in its own dimension, unless locked).
@@ -115,7 +131,35 @@ bool GameSession::exploreMap(ItemStack& stack, const nlohmann::json& m) {
     const auto& o = exploreOrigin_;
     const auto taken = [&](const StructureSystem::Located& l) { return mapTargets_.contains({dimension_, l.x, l.z}); };
     const bool fresh = m.value("skip_existing_chunks", true);
-    const auto found = pipeline->locate(wanted, o[0], o[1], o[2], m.value("search_radius", 50), fresh ? std::function<bool(const StructureSystem::Located&)>(taken) : nullptr);
+    const int radius = m.value("search_radius", 50);
+    std::optional<StructureSystem::Located> found;
+    if (!mapsMayWait_ && !mapSearch_ && mapsFound_.empty()) {
+        found = pipeline->locate(wanted, o[0], o[1], o[2], radius, fresh ? std::function<bool(const StructureSystem::Located&)>(taken) : nullptr);
+    } else {
+        const std::string of = std::to_string(dimension_) + ' ' + std::to_string(o[0]) + ' ' + std::to_string(o[1]) + ' ' + std::to_string(o[2]) + ' ' + std::to_string(mapsAsked_++) + m.dump();
+        for (;;) {
+            if (mapSearch_ && (!mapsMayWait_ || mapSearch_->found.wait_for(std::chrono::seconds(0)) == std::future_status::ready)) {
+                mapsFound_[mapSearch_->of] = mapSearch_->found.get();
+                mapSearch_.reset();
+            }
+            if (const auto known = mapsFound_.find(of); known != mapsFound_.end()) {
+                found = known->second;
+                if (!found || !fresh || !taken(*found)) break;
+                mapsFound_.erase(known);  // (another map has led there meanwhile)
+            }
+            if (!mapSearch_) {
+                nextThreadMakesChunks(0);
+                mapSearch_.emplace(MapSearch{of, std::async(std::launch::async, [pipeline, wanted, o, radius, fresh, dimension = dimension_, targets = mapTargets_] {
+                    const auto led = [&](const StructureSystem::Located& l) { return targets.contains({dimension, l.x, l.z}); };
+                    return pipeline->locate(wanted, o[0], o[1], o[2], radius, fresh ? std::function<bool(const StructureSystem::Located&)>(led) : nullptr);
+                })});
+            }
+            if (mapsMayWait_) {
+                mapWaits_ = true;
+                return false;
+            }
+        }
+    }
     if (!found) return false;
     if (fresh) mapTargets_.insert({dimension_, found->x, found->z});
     ensureMapColors();
@@ -126,11 +170,14 @@ bool GameSession::exploreMap(ItemStack& stack, const nlohmann::json& m) {
     if (auto d = mapDecoration(map, type, found->x, found->z, 180.0)) map.targets.push_back(std::move(*d));
     const int id = nextMapId_++;
     maps_[id] = std::move(map);
-    mapPreviews_.push_back({id, {}});
+    mapPreviews_.push_back({id, {}, {}});
     stack.components = editComponents(stack.components, {"map_id"}, "map_id", std::to_string(id));
     log::line("maps: explorer map #%d of %s at %d, %d\n", id, stack.type().name.c_str(), found->x, found->z);
     return true;
 }
+
+// (#water_on_map_outlines: the oceans, the rivers and the swamps) ponytail: by name, not the tag
+static bool isWet(std::string_view b) { return b.find("ocean") != std::string_view::npos || b.find("river") != std::string_view::npos || b.ends_with("swamp"); }
 
 void GameSession::paintMapPreviews(int points) {
     while (!mapPreviews_.empty() && points > 0) {
@@ -140,11 +187,22 @@ void GameSession::paintMapPreviews(int points) {
         if (generator != nullptr) {
             MapData& map = it->second;
             const int scale = 1 << map.scale, left = map.centerX / scale - 64, top = map.centerZ / scale - 64, seaLevel = generator->seaLevel();
+            if (mapsAside() && p.wet.empty()) {
+                if (!p.made.valid()) {
+                    nextThreadMakesChunks(0);
+                    p.made = std::async(std::launch::async, [this, generator, scale, left, top, seaLevel] {
+                        std::vector<bool> wet;
+                        wet.reserve(128 * 128);
+                        for (int at = 0; at < 128 * 128 && !mapWorkStops_; ++at) wet.push_back(isWet(generator->biomeNameAt((left + at % 128) * scale, seaLevel, (top + at / 128) * scale)));
+                        return wet;
+                    });
+                }
+                if (p.made.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+                p.wet = p.made.get();
+            }
             for (; p.wet.size() < 128 * 128 && points > 0; --points) {
-                // (#water_on_map_outlines: the oceans, the rivers and the swamps) ponytail: by name, not the tag
                 const int at = static_cast<int>(p.wet.size());
-                const std::string_view b = generator->biomeNameAt((left + at % 128) * scale, seaLevel, (top + at / 128) * scale);
-                p.wet.push_back(b.find("ocean") != std::string_view::npos || b.find("river") != std::string_view::npos || b.ends_with("swamp"));
+                p.wet.push_back(isWet(generator->biomeNameAt((left + at % 128) * scale, seaLevel, (top + at / 128) * scale)));
             }
             if (p.wet.size() < 128 * 128) return;
             paintBiomePreview(map, [&](int x, int z) { return static_cast<bool>(p.wet[static_cast<std::size_t>((z / scale - top) * 128 + x / scale - left)]); });

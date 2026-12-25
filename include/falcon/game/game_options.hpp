@@ -5,6 +5,7 @@
 #include "falcon/game/key_mappings.hpp"
 #include "falcon/gfx/graphics_api.hpp"
 #include "falcon/util/options_file.hpp"
+#include "falcon/util/console.hpp"
 
 #include <algorithm>
 #include <array>
@@ -128,6 +129,13 @@ struct GameOptions {
 #else
     int screenSize = 100;
 #endif
+    bool groundFirst = true;              // the consoles: a chunk's bare ground is drawn until its trees, plants and ores are made
+#ifdef __3DS__
+    bool plainDistance = true;            // the consoles: blocks far off in one colour, without their pictures
+#else
+    bool plainDistance = false;
+#endif
+    int distanceIn3d = 4;                 // a 3DS: no more chunks than this are drawn while the 3D slider is up (0: the render distance)
     bool smallText = false;               // the console look: chat, toasts, prompts and hints at three quarters of their size
     bool controlHints = true;             // the console look: the HUD's row of what the buttons do (LCE's "Hints")
     bool fullscreen = false;
@@ -140,7 +148,11 @@ struct GameOptions {
     // ---- video: quality and performance (the 17 options a graphics preset sets, then the preset) ----
     GraphicsPreset graphicsPreset = GraphicsPreset::Fancy;
     int biomeBlendRadius = 2;
+#ifdef __3DS__
+    int renderDistance = 6;               // (Ty, 2026-12-25: what a New 3DS draws well)
+#else
     int renderDistance = 12;
+#endif
     ChunkUpdates prioritizeChunkUpdates = ChunkUpdates::None;
     int simulationDistance = 12;
     bool ambientOcclusion = true;         // "Smooth Lighting"
@@ -158,7 +170,7 @@ struct GameOptions {
     int maxAnisotropyBit = 2;             // 2^n x, n = 1..3
     int weatherRadius = 10;
     // Levels of detail beyond the loaded chunks (render/lod_renderer.hpp). The detail is "LOD View Strength": 0 Low Detail, 1 Medium Detail, 2 Full Detail.
-#ifdef __wii__
+#ifdef FALCON_CONSOLE
     bool lodsEnabled = false;  // (the Wii's far terrain is not stable yet: off unless turned on, also when the options file is lost)
 #else
     bool lodsEnabled = true;              // (the Fancy preset, which is the default, has them)

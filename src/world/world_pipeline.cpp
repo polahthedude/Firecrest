@@ -1,6 +1,7 @@
 #include "falcon/world/mesher.hpp"
 #include "falcon/world/world_pipeline.hpp"
 #include "falcon/util/thread_local.hpp"
+#include "falcon/util/console.hpp"
 
 #include "falcon/world/block_registry.hpp"
 #include "falcon/world/block_support.hpp"
@@ -9,6 +10,8 @@
 #include "falcon/world/features.hpp"
 #include "falcon/world/light.hpp"
 #include "falcon/worldgen/underground.hpp"
+
+#include "falcon/platform/system_info.hpp"
 
 #include <algorithm>
 #include <array>
@@ -21,6 +24,7 @@
 #include <list>
 #include <map>
 #include <exception>
+#include <deque>
 #include <future>
 #include <mutex>
 #include <chrono>
@@ -113,14 +117,21 @@ template <class T>
 class Cache {
 public:
     explicit Cache(std::size_t cap) : cap_(cap) {}
-    void setCap(std::size_t cap) {  // (the least recently used go at once when it shrinks)
-        std::vector<std::pair<Key, std::shared_future<std::shared_ptr<const T>>>> gone;
-        {
-            const std::lock_guard<std::mutex> lock(mutex_);
-            cap_ = cap;
-            while (order_.size() > cap_) forgetOldest(gone);
+    using Gone = std::vector<std::pair<Key, std::shared_future<std::shared_ptr<const T>>>>;
+    void setCap(std::size_t cap) { spillAll(lowerCap(cap)); }  // (the least recently used go at once when it shrinks)
+    // The same, but what goes is still to be handed to spillOne, and stays in memory until then.
+    [[nodiscard]] Gone lowerCap(std::size_t cap) {
+        Gone gone;
+        const std::lock_guard<std::mutex> lock(mutex_);
+        cap_ = cap;
+        while (order_.size() > cap_) forgetOldest(gone);
+        return gone;
+    }
+    void spillOne(const Key& key, const std::shared_future<std::shared_ptr<const T>>& future) {
+        try {
+            if (const std::shared_ptr<const T>& value = future.get()) spill(key, *value);
+        } catch (...) {  // (one that failed to be made, or out of memory writing it: it is made again when asked for)
         }
-        spillAll(gone);
     }
     [[nodiscard]] std::size_t cap() {
         const std::lock_guard<std::mutex> lock(mutex_);
@@ -192,12 +203,7 @@ private:
         order_.pop_front();
     }
     void spillAll(const std::vector<std::pair<Key, std::shared_future<std::shared_ptr<const T>>>>& gone) {
-        for (const auto& [key, future] : gone) {
-            try {
-                if (const std::shared_ptr<const T>& value = future.get()) spill(key, *value);
-            } catch (...) {  // (one that failed to be made, or out of memory writing it: it is made again when asked for)
-            }
-        }
+        for (const auto& [key, future] : gone) spillOne(key, future);
     }
 
     std::size_t cap_;
@@ -254,10 +260,20 @@ public:
     }
     ~SpillFile() {
         if (file_ != nullptr) std::fclose(file_);
+        for (const auto& [key, bytes] : held_) s_heldBytes -= bytes.size();
     }
     void put(const Key& key, const std::vector<std::uint8_t>& bytes) {
         const std::lock_guard<std::mutex> lock(mutex_);
-        if (file_ == nullptr || index_.contains(key)) return;
+        if (file_ == nullptr || index_.contains(key) || held_.contains(key)) return;
+        if (s_heldBytes + bytes.size() <= (keeping ? kInMemory : kInMemory * 2 / 5)) {
+            try {
+                held_.emplace(key, bytes);
+                s_heldBytes += bytes.size();
+                ++written_;
+                return;
+            } catch (const std::bad_alloc&) {  // (then to the card)
+            }
+        }
         if (std::fseek(file_, end_, SEEK_SET) != 0 || std::fwrite(bytes.data(), 1, bytes.size(), file_) != bytes.size()) return;
         index_.emplace(key, std::make_pair(end_, bytes.size()));
         end_ += static_cast<long>(bytes.size());
@@ -265,6 +281,13 @@ public:
     }
     bool get(const Key& key, std::vector<std::uint8_t>& bytes) {
         const std::lock_guard<std::mutex> lock(mutex_);
+        if (const auto held = held_.find(key); held != held_.end()) {
+            bytes = std::move(held->second);  // (it goes back to the cache, which hands it in again: room for the next trip)
+            s_heldBytes -= bytes.size();
+            held_.erase(held);
+            ++read_;
+            return true;
+        }
         const auto it = index_.find(key);
         if (it == index_.end()) return false;
         bytes.resize(it->second.second);
@@ -274,8 +297,19 @@ public:
     }
     [[nodiscard]] std::size_t written() const { return written_; }
     [[nodiscard]] std::size_t read() const { return read_; }
+    [[nodiscard]] static std::size_t held() { return s_heldBytes; }
+    std::atomic<bool> keeping{false};  // the dimension is being left
 
 private:
+    // What all the files together keep in memory first, most of it for a dimension being left, which lets go of ~250 at once on the main thread
+    // (a trip on a New 3DS stood still for 36 s; that its card was the cause is likely, not shown).
+#ifdef __3DS__
+    static constexpr std::size_t kInMemory = 10 << 20;
+#else
+    static constexpr std::size_t kInMemory = 0;
+#endif
+    std::map<Key, std::vector<std::uint8_t>> held_;
+    static inline std::atomic<std::size_t> s_heldBytes{0};
     std::mutex mutex_;
     std::FILE* file_ = nullptr;
     long end_ = 0;
@@ -518,7 +552,7 @@ struct WorldPipeline::Impl {
     std::unique_ptr<BlockTags> tags;
     std::unique_ptr<StructureSystem> structures;
     std::unique_ptr<FeatureSet> features;
-    std::unique_ptr<worldgen::Underground> carvers;
+    std::shared_ptr<worldgen::Underground> carvers;  // (the generator keeps them too: another pipeline of the same generator puts its own there, and may go first)
     std::function<bool(std::string&)> loadSets;  // (structures and features: made again by wake() after park() let them go)
     int reach = 0;
     // FALCON_LOW_MEM: 2048 (the ~30 x 30 chunks round the player that are asked about fit twice); at 16384 it grew as long as one walked.
@@ -526,7 +560,7 @@ struct WorldPipeline::Impl {
     Cache<Starts> starts{startsCap()};
     // FALCON_LOW_MEM: 128 (~9 MB with the packed runs; RD 4 heap 64 MB). ponytail: at render distance 6+ that cap re-makes chunks
     // (decoration 30 -> 69 ms a chunk); 256 fixes it for +8 MB. Size it from the render distance if a console needs RD 6.
-#ifdef __wii__
+#ifdef FALCON_CONSOLE
     // 40 was tried (2026-12-23): 1.1 MB less, but three times as many read back from the card (1,847 in a 255 s walk at render distance 6)
     // and chunks 3 % slower. 160 left the heap in holes. ponytail: with FALCON_DRAFTS=0 the spawn area wants ~155: a quarter are read back.
     static std::size_t chunkCap() { return 80; }  // (a console: the Wii's ~63 MB of heap; a terrain is ~16 KB, a run ~35 KB)
@@ -540,6 +574,54 @@ struct WorldPipeline::Impl {
     Cache<Terrain> terrain{terrainCap()};
     Cache<Run> runs{chunkCap()};
     SpillFile terrainFile, runFile;  // (the caches' hooks write to them; a cache does not write as it is destroyed)
+
+    // Lets go of a cache's oldest beyond `cap`; on a New 3DS another thread writes them to the card, each let go as it is written (the main thread doing
+    // it stood still for 21 s, and all of them kept until the last ended the game out of memory, 2026-12-25).
+    // ponytail: one asked for again before it is written is made again.
+    std::mutex spillsMutex;
+    std::deque<std::function<void()>> spills;
+    std::atomic<bool> dropSpills{false};
+    std::future<void> spilling;
+    bool spillsRunning = false;
+    template <class T>
+    void shrink(Cache<T>& cache, std::size_t cap, bool leaving) {
+#ifdef __3DS__
+        auto gone = cache.lowerCap(cap);
+        if (gone.empty()) return;
+        const std::lock_guard<std::mutex> lock(spillsMutex);
+        for (auto& [key, future] : gone) {
+            spills.push_back([this, &cache, leaving, key = key, future = std::move(future)] {
+                terrainFile.keeping = runFile.keeping = leaving;
+                cache.spillOne(key, future);
+                terrainFile.keeping = runFile.keeping = false;
+            });
+        }
+        if (std::exchange(spillsRunning, true)) return;
+        try { spilling = std::async(std::launch::async, [this] {
+            for (;;) {
+                std::function<void()> next;
+                {
+                    const std::lock_guard<std::mutex> l(spillsMutex);
+                    if (spills.empty() || dropSpills) {
+                        spills.clear();
+                        spillsRunning = false;
+                        return;
+                    }
+                    next = std::move(spills.front());
+                    spills.pop_front();
+                }
+                next();
+            }
+        }); } catch (const std::exception&) {  // (no thread for it: they are made again when asked for)
+            spills.clear();
+            spillsRunning = false;
+        }
+#else
+        terrainFile.keeping = runFile.keeping = leaving;
+        cache.setCap(cap);
+        terrainFile.keeping = runFile.keeping = false;
+#endif
+    }
 
     std::shared_ptr<const Starts> startsOf(int cx, int cz) {
         return starts.get({cx, cz}, [&] { return makeStarts(cx, cz); });
@@ -558,6 +640,82 @@ struct WorldPipeline::Impl {
     std::map<std::pair<int, int>, std::vector<Reaching>> columns;
     std::mutex columnsMutex;
 
+    std::vector<Reaching> makeColumn(int cx, int cz) {
+        const BoundingBox column{cx * 16, std::numeric_limits<int>::min(), cz * 16, cx * 16 + 15, std::numeric_limits<int>::max(), cz * 16 + 15};
+        std::vector<Reaching> reaching;
+        for (const auto& start : startsReaching(cx, cz, column)) {
+            Reaching& r = reaching.emplace_back(Reaching{start->structure, start->box, {}});
+            for (const auto& piece : start->pieces) {
+                if (piece->box.intersects(column)) r.pieces.push_back(piece->box);
+            }
+        }
+        return reaching;
+    }
+    std::vector<std::pair<std::string, bool>> structuresIn(const std::vector<Reaching>& column, int x, int y, int z) const {
+        std::vector<std::pair<std::string, bool>> out;
+        for (const Reaching& r : column) {
+            if (!r.box.isInside(x, y, z)) continue;
+            const bool inPiece = std::any_of(r.pieces.begin(), r.pieces.end(), [&](const BoundingBox& b) { return b.isInside(x, y, z); });
+            out.emplace_back(structures->structureName(r.structure), inPiece);
+        }
+        return out;
+    }
+    // (with columnsMutex held)
+    std::vector<Reaching>& keepColumn(int cx, int cz, std::vector<Reaching> made) {
+        if (columns.size() >= 512) {  // (more than the chunks mobs spawn in, 17 x 17)
+            std::erase_if(columns, [&](const auto& c) { return std::max(std::abs(c.first.first - cx), std::abs(c.first.second - cz)) > 16; });
+            if (columns.size() >= 512) columns.clear();
+        }
+        return columns.insert_or_assign(std::pair{cx, cz}, std::move(made)).first->second;
+    }
+
+    // Has another thread make a chunk's column (the starts round it take up to seconds on a console). Main thread only, which never waits here for
+    // that thread: on a 3DS one of the same priority runs only once a chunk worker is through with its job, so what it holds, or its end, can be
+    // seconds away.
+    std::future<void> startsAhead;
+    std::atomic<bool> stopAhead{false};
+    std::vector<std::pair<int, int>> wanted;  // (columnsMutex)
+    bool makingWanted = false;                // (columnsMutex)
+    void wantColumn(int cx, int cz) {
+        {
+            const std::unique_lock<std::mutex> l(columnsMutex, std::try_to_lock);
+            if (!l) return;  // (asked for again)
+            if (wanted.size() < 64 && std::find(wanted.begin(), wanted.end(), std::pair{cx, cz}) == wanted.end()) wanted.emplace_back(cx, cz);
+            if (makingWanted || (startsAhead.valid() && startsAhead.wait_for(std::chrono::seconds(0)) != std::future_status::ready)) return;
+            makingWanted = true;
+        }
+        nextThreadMakesChunks(0);
+        try { startsAhead = std::async(std::launch::async, [this] {
+            for (;;) {
+                std::pair<int, int> at;
+                {
+                    const std::lock_guard<std::mutex> l(columnsMutex);
+                    if (wanted.empty() || stopAhead) {
+                        wanted.clear();
+                        makingWanted = false;
+                        return;
+                    }
+                    at = wanted.front();
+                }
+                std::optional<std::vector<Reaching>> made;
+                try {
+                    for (int z = at.second - reach; z <= at.second + reach; ++z)
+                        for (int x = at.first - reach; x <= at.first + reach && !stopAhead; ++x) (void)starts.getUnlessBusy({x, z}, [&] { return makeStarts(x, z); });
+                    if (!stopAhead) made = makeColumn(at.first, at.second);
+                } catch (const std::exception&) {  // (no room: asked for again later)
+                }
+                const std::lock_guard<std::mutex> l(columnsMutex);
+                try {
+                    if (made) keepColumn(at.first, at.second, std::move(*made));
+                } catch (const std::bad_alloc&) {
+                }
+                std::erase(wanted, at);
+            }
+        }); } catch (const std::exception&) {  // (no thread for it: asked for again later)
+            const std::lock_guard<std::mutex> l(columnsMutex);
+            makingWanted = false;
+        }
+    }
     // The starts whose pieces reach `box`.
     Starts startsReaching(int cx, int cz, const BoundingBox& box) {
         // (first the ones nobody is making, then wait for the rest)
@@ -756,21 +914,28 @@ const StructureSystem& WorldPipeline::structures() const { return *impl_->struct
 void WorldPipeline::settle() {
     std::string error;
     (void)wake(error);  // (a trip that failed: the dimension left is back)
-#ifdef __wii__  // (FALCON_LOW_MEM on a PC keeps its own caps: 128 already)
+#ifdef FALCON_CONSOLE  // (FALCON_LOW_MEM on a PC keeps its own caps: 128 already)
     // The spawn area wanted ~225 terrains at once; walking about at render distance 3 wants the band at the edge of what is loaded, which
     // the most recent 128 hold (~2.5 MB less). ponytail: fixed for render distance 3; size it from the render distance if the Wii's changes.
-    impl_->terrain.setCap(128);
+    impl_->shrink(impl_->terrain, 128, false);
 #else
     impl_->terrain.setCap(Impl::terrainCap());  // (back from park())
 #endif
-    impl_->runs.setCap(Impl::chunkCap());
+    impl_->shrink(impl_->runs, Impl::chunkCap(), false);
     if (const char* cap = std::getenv("FALCON_RUN_CAP")) impl_->runs.setCap(static_cast<std::size_t>(std::atoi(cap)));
     if (const char* cap = std::getenv("FALCON_SETTLE_TERRAIN_CAP")) impl_->terrain.setCap(static_cast<std::size_t>(std::atoi(cap)));
 }
 
+void WorldPipeline::stopAhead() {
+    impl_->stopAhead = true;
+    if (impl_->startsAhead.valid()) impl_->startsAhead.get();
+    impl_->stopAhead = false;
+}
+
 void WorldPipeline::park() {
-    impl_->terrain.setCap(0);
-    impl_->runs.setCap(0);
+    stopAhead();
+    impl_->shrink(impl_->terrain, 0, true);
+    impl_->shrink(impl_->runs, 0, true);
     if (std::getenv("FALCON_LOW_MEM") != nullptr) {  // (and the plans of the starts and caves, ~1.5 MB on the Wii)
         impl_->starts.setCap(0);
         const std::lock_guard<std::mutex> lock(impl_->columnsMutex);
@@ -779,9 +944,16 @@ void WorldPipeline::park() {
     }
 }
 
+void WorldPipeline::finishParking() {
+    if (impl_->spilling.valid()) impl_->spilling.wait();
+}
+
 void WorldPipeline::release() {
     // FALCON_LOW_MEM: the structures and features of a dimension the player has left (the Overworld's: ~5 MB on the Wii, most of it the
     // village pieces their pools hold); wake() reads them again. ponytail: a few seconds more on the way back.
+#ifdef __3DS__
+    return;  // (a New 3DS keeps them, with ~40 MB to spare: reading them again was 5 to 15 s of every trip back)
+#endif
     if (std::getenv("FALCON_LOW_MEM") == nullptr) return;
     impl_->features.reset();
     impl_->structures.reset();
@@ -799,28 +971,22 @@ bool WorldPipeline::wake(std::string& error) {
 
 std::vector<std::pair<std::string, bool>> WorldPipeline::structuresAt(int x, int y, int z) const {
     Impl& m = *impl_;
-    std::vector<std::pair<std::string, bool>> out;
     const int cx = x >> 4, cz = z >> 4;
     const std::lock_guard<std::mutex> lock(m.columnsMutex);
-    auto found = m.columns.find({cx, cz});
-    if (found == m.columns.end()) {
-        const BoundingBox column{cx * 16, std::numeric_limits<int>::min(), cz * 16, cx * 16 + 15, std::numeric_limits<int>::max(), cz * 16 + 15};
-        std::vector<Impl::Reaching> reaching;
-        for (const auto& start : m.startsReaching(cx, cz, column)) {
-            Impl::Reaching& r = reaching.emplace_back(Impl::Reaching{start->structure, start->box, {}});
-            for (const auto& piece : start->pieces) {
-                if (piece->box.intersects(column)) r.pieces.push_back(piece->box);
-            }
-        }
-        if (m.columns.size() >= 512) m.columns.clear();  // (more than the chunks mobs spawn in, 17 x 17)
-        found = m.columns.emplace(std::pair{cx, cz}, std::move(reaching)).first;
+    const auto found = m.columns.find({cx, cz});
+    return m.structuresIn(found != m.columns.end() ? found->second : m.keepColumn(cx, cz, m.makeColumn(cx, cz)), x, y, z);
+}
+
+std::optional<std::vector<std::pair<std::string, bool>>> WorldPipeline::structuresSoonAt(int x, int y, int z) const {
+    static const bool lowMemory = std::getenv("FALCON_LOW_MEM") != nullptr;
+    if (!lowMemory) return structuresAt(x, y, z);
+    {
+        const std::unique_lock<std::mutex> lock(impl_->columnsMutex, std::try_to_lock);
+        if (!lock) return std::nullopt;
+        if (const auto found = impl_->columns.find({x >> 4, z >> 4}); found != impl_->columns.end()) return impl_->structuresIn(found->second, x, y, z);
     }
-    for (const Impl::Reaching& r : found->second) {
-        if (!r.box.isInside(x, y, z)) continue;
-        const bool inPiece = std::any_of(r.pieces.begin(), r.pieces.end(), [&](const BoundingBox& b) { return b.isInside(x, y, z); });
-        out.emplace_back(m.structures->structureName(r.structure), inPiece);
-    }
-    return out;
+    impl_->wantColumn(x >> 4, z >> 4);
+    return std::nullopt;
 }
 
 std::optional<StructureSystem::Located> WorldPipeline::locate(const std::vector<int>& wanted, int x, int y, int z, int radius,
@@ -948,7 +1114,7 @@ void WorldPipeline::lodStructureBlocks(int cx, int cz, const std::array<std::int
 
 WorldPipeline::WorldPipeline() : impl_(std::make_unique<Impl>()) {}
 std::shared_ptr<const CollisionShapes> WorldPipeline::collisionShapes() const { return impl_->shapes; }
-WorldPipeline::~WorldPipeline() = default;
+WorldPipeline::~WorldPipeline() { impl_->dropSpills = true; }
 
 std::shared_ptr<WorldPipeline> WorldPipeline::create(worldgen::OverworldGenerator& generator, const BlockRegistry& registry, const std::filesystem::path& dataDir,
                                                      const std::filesystem::path& cacheDir, std::int64_t seed, std::string& error, bool overworldCarvers) {
@@ -979,8 +1145,8 @@ std::shared_ptr<WorldPipeline> WorldPipeline::create(worldgen::OverworldGenerato
     if (!m.loadSets(error)) return nullptr;
     m.reach = m.structures->maxReach();
     if (overworldCarvers) {
-        m.carvers = std::make_unique<worldgen::Underground>(registry, seed, false);
-        m.carvers->attach(generator);
+        m.carvers = std::make_shared<worldgen::Underground>(registry, seed, false);
+        m.carvers->attach(generator, m.carvers);
     }
     generator.setDensityAdjust([](float* density, int x, int z, int minY, int height) {
         if (tNear() == nullptr || tNear()->empty()) return worldgen::OverworldGenerator::Heights{};
@@ -1050,8 +1216,8 @@ std::shared_ptr<const Chunk> WorldPipeline::featuresAlone(int chunkX, int chunkZ
 
 std::string WorldPipeline::spillReport() const {
     char text[160];
-    std::snprintf(text, sizeof(text), "terrain %zu written, %zu read back; runs %zu written, %zu read back", impl_->terrainFile.written(), impl_->terrainFile.read(),
-                  impl_->runFile.written(), impl_->runFile.read());
+    std::snprintf(text, sizeof(text), "terrain %zu written, %zu read back; runs %zu written, %zu read back; %zu KB of all kept in memory", impl_->terrainFile.written(), impl_->terrainFile.read(),
+                  impl_->runFile.written(), impl_->runFile.read(), SpillFile::held() / 1024);
     return text;
 }
 

@@ -15,6 +15,7 @@
 #include "falcon/worldgen/density.hpp"
 #include "falcon/worldgen/noise_router.hpp"
 #include "falcon/worldgen/random.hpp"
+#include "falcon/util/console.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -38,7 +39,7 @@ struct FluidStatus {
 // collision just overwrites.
 class QuartColumnCache {
 public:
-#ifdef __wii__
+#ifdef FALCON_CONSOLE
     explicit QuartColumnCache(unsigned log2Size = 14);  // (128 KB: the Wii's ~113 chunks are a few thousand quart columns; a miss is only worked out again)
 #else
     explicit QuartColumnCache(unsigned log2Size = 17);

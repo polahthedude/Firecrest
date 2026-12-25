@@ -122,8 +122,10 @@ struct SectionNeighborhood {
 // Builds the quads of the middle section. `originX/Y/Z` is the block position of its corner (for tints and the choice
 // between alternative models). Only faces that can be seen are made, and neighbouring cube faces with the same
 // picture are merged into one quad.
+// `plain` is for sections so far off that a pixel is about half a block: full cubes and leaves are of one colour, their pictures' average, and lit flat,
+// so that faces beside each other merge, grass blocks too; the grass that grows on them is left out.
 [[nodiscard]] SectionMesh meshSection(const SectionNeighborhood& around, const BlockRenderProvider& models, int originX, int originY,
-                                      int originZ, bool smoothLighting = true, bool cutoutLeaves = true, bool leafLod = false);
+                                      int originZ, bool smoothLighting = true, bool cutoutLeaves = true, bool leafLod = false, bool plain = false);
 
 // The section's visibility (SectionMesh::visibility) alone, without meshing it: what cave culling needs to know before deciding
 // whether the section is worth meshing at all. Null is air.

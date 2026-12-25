@@ -3,7 +3,7 @@
 # Firecrest
 
 
-An open-source client for **Minecraft: Java Edition 26.4.1**, written in C++. It runs on **Windows** and on a homebrewed **Nintendo Wii**, with more platforms to come.
+An open-source client for **Minecraft: Java Edition 26.4.1**, written in C++. It runs on **Windows** and on a homebrewed **Nintendo Wii**. A **New Nintendo 3DS** version is in the works: it plays, but there is no download yet (`ports/3ds`).
 
 > **Firecrest is in beta.** Expect bugs and missing features, report them with an issue or fix it yourself and open a pull request.
 

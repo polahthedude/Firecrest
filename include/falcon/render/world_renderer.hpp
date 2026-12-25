@@ -215,6 +215,8 @@ public:
     // The Smooth Lighting option: per-corner light and ambient occlusion, or flat per-face light. Changing it re-meshes
     // everything (the light is baked into the vertices).
     void setSmoothLighting(bool on);
+    void setPlainDistance(bool on);  // blocks far off without their pictures (FALCON_PLAIN: from how many chunks)
+    void setGroundFirst(bool on);    // the drafts
     void setBiomeBlend(int radius);  // Biome Blend: 0..7 blocks round each
     void setSectionFade(double seconds) { fadeSeconds_ = static_cast<float>(seconds); }  // Chunk Fade: how long a chunk's sections take to appear
     void setTextureFiltering(int mode, int anisotropy);  // 0 none, 1 RGSS (nothing on the Wii: it has no shader for it), 2 anisotropic
@@ -261,6 +263,12 @@ public:
     void setZoom(double x, double z, float dirX, float dirZ, float halfAngleDegrees, int reachChunks);
     // How far, in chunks, the world is drawn as chunks now: the render distance, or the reach of the zoom's cone when that is further.
     [[nodiscard]] int drawRadius(int renderDistance) const { return renderDistance > zoomReach_ ? renderDistance : zoomReach_; }
+    // The fog closes in here, in chunks, and nothing beyond is drawn, though the chunks are kept (3D on a 3DS). A zoom goes over it.
+    void setShownDistance(int chunks) { shownDistance_ = chunks; }
+    [[nodiscard]] int shownRadius(int renderDistance) const {
+        const int whole = drawRadius(renderDistance);
+        return shownDistance_ > 0 && zoomReach_ <= 0 && shownDistance_ < whole ? shownDistance_ : whole;
+    }
     // The far plane of the chunks' pictures: across, the render distance (and a bit more); up and down, the farthest the world goes from the eyes. A camera at y 430 looks at chunks
     // 360 blocks below it, which a far plane of the render distance alone cut off (with LODs on, a hole in the ground under the player).
     [[nodiscard]] static float farPlaneFor(int radiusChunks, double cameraY);
@@ -362,6 +370,7 @@ private:
         // stored in that order, so the draw can skip the directions that turn away from the camera.
         std::array<int, kFacingGroups> opaqueGroups{}, cutoutGroups{};
         bool lodFar = false;      // built without the leaf faces between leaf blocks (it was far from the player)
+        bool plain = false;       // built for far off, without pictures (meshSection)
         bool lodMatters = false;  // it has such faces: worth building again when it crosses the line
         float born = -1.0e9f;     // when it first appeared (Chunk Fade)
         std::shared_ptr<SortedQuads> sorted;  // its see-through quads, when their order matters (Improved Transparency)
@@ -382,7 +391,7 @@ private:
         int cutoutVertices;
         int translucentVertices;
         std::uint32_t gen = 0;  // which request of this section made it
-        bool lodFar = false;
+        bool lodFar = false, plain = false;
         bool leafInterior = false;
         unsigned leftOut = 0;   // (GpuSection::leftOut)
         bool failed = false;    // out of memory making it (the Wii): asked for again when the section is next in reach
@@ -429,6 +438,8 @@ private:
     // line are built again, with a margin so that walking along it does not build them over and over.
     // (FALCON_LOW_MEM: 1 and 1, on a TV's picture; at 6 a render distance of 3 made and drew them all. FALCON_LEAF_DETAIL=<chunks> sets it)
     int leafDetail_ = 6, leafDetailMargin_ = 2;
+    int plainDetail_ = 0;  // farther than this many chunks sections are built plain (0: none are)
+    [[nodiscard]] bool plainFor(const SectionKey& key) const;
     [[nodiscard]] bool leafLodFor(const SectionKey& key) const;
     void refreshLeafDetail();
     void acceptChunk(ChunkPos pos, std::shared_ptr<Chunk> chunk);
@@ -708,7 +719,8 @@ private:
     std::vector<VisibleSection> visible_;  // reused every frame
     std::array<double, 3> lastCameraPos_{};
     Frustum lastFrustum_{};
-    std::unordered_set<ChunkPos, ChunkPosHash> visibleChunks_;
+    std::vector<std::pair<ChunkPos, std::uint32_t>> visibleChunks_;  // by gridIndex: the chunk last drawn there, and in which frame (visibleStamp_)
+    std::uint32_t visibleStamp_ = 0;
     double gpuMillis_ = 0.0;
     bool gpuTiming_ = false;
 
@@ -733,6 +745,10 @@ private:
     std::uint32_t reachStamp_ = 0;
     int reachTick_ = 0;
     int facingTick_ = 0;
+    int shownDistance_ = 0;  // (0: all there is)
+    bool gridChanged_ = true;  // how some section's faces connect is not as at the last refreshReach
+    int sameReach_ = 0;        // how many of them found nothing new since
+    std::array<int, 3> reachFrom_{};
     std::unordered_set<SectionKey, SectionKeyHash> deferred_;  // meshed, but the mesh was let go: out of the camera's reach
     struct TraversalNode {
         std::uint32_t cell;  // index into the grid

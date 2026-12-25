@@ -118,6 +118,25 @@ std::string editComponents(const std::string& text, std::initializer_list<const 
     return out.empty() ? std::string() : (command ? "[" + out + "]" : "{" + out + "}");
 }
 
+// The pot_decorations component (back, left, right, front item ids) in either text form; empty for none.
+std::vector<std::string> potDecorations(const std::string& components) {
+    std::vector<std::string> out;
+    for (const auto& [key, value] : componentEntries(components)) {
+        if (key != "pot_decorations" && key != "minecraft:pot_decorations") continue;
+        std::string item;
+        for (const char c : value + ",") {
+            if (c == ',') {
+                if (!item.empty()) out.push_back(item.find(':') == std::string::npos ? "minecraft:" + item : item);
+                item.clear();
+            } else if (c != '[' && c != ']' && c != '"' && c != '\'' && c != ' ') {
+                item += c;
+            }
+        }
+    }
+    if (out.size() > 4) out.resize(4);
+    return out;
+}
+
 std::vector<std::pair<std::string, std::string>> bannerPatterns(const ItemStack& stack) {
     std::vector<std::pair<std::string, std::string>> out;
     if (stack.components.find("banner_patterns") == std::string::npos) return out;

@@ -185,6 +185,7 @@ private:
     struct Loaded {
         bool ok = false;
         EntityPart model;
+        EntityPart posed;  // (render: the model as this mob stands. Kept, so that a crowd does not allocate every part of every mob each frame)
         std::optional<EntityPart> wool;  // a sheep's fleece, a second model on top
         std::optional<EntityPart> small;  // an armor stand's small model
         std::optional<EntityPart> eyes, wind;  // a breeze's or creaking's glowing eyes, a breeze's whirl

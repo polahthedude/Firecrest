@@ -1,4 +1,5 @@
 #include "falcon/world/hazards.hpp"
+#include "falcon/util/floor.hpp"
 #include "falcon/world/item_entity.hpp"
 #include "falcon/world/fluids.hpp"
 
@@ -10,7 +11,7 @@
 namespace falcon {
 namespace {
 
-int blockFloor(double v) { return static_cast<int>(std::floor(v)); }
+int blockFloor(double v) { return falcon::floorToInt(v); }
 
 }  // namespace
 

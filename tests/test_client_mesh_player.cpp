@@ -73,6 +73,15 @@ void test_mesher() {
     layer.fillLayers(0, 1, cb.grassBlock);
     const auto flat = mesh(around(layer.build()));
     CHECK(falcon::quadCount(flat.opaque.size()) == 1 + 1 + 4);  // top, bottom, four edges (nothing is beyond them)
+    // Far off (`plain`): in one colour, so a step in the ground, whose light keeps its faces apart near by, merges into whole faces.
+    falcon::SectionBuilder step;
+    step.fillLayers(0, 2, cb.stone);
+    for (int z = 0; z < 16; ++z)
+        for (int x = 0; x < 8; ++x) step.set(x, 2, z, cb.stone);
+    const auto stepped = around(step.build());
+    const auto near = falcon::meshSection(stepped, models, 0, 0, 0), far = falcon::meshSection(stepped, models, 0, 0, 0, true, true, true, true);
+    CHECK(falcon::quadCount(far.opaque.size()) == 2 + 1 + 1 + 1 + 2 * 2 + 1 && far.opaque.size() < near.opaque.size());  // two tops, the rise, the bottom, west, north and south in two each, east
+    for (const auto& v : far.opaque) CHECK(v.layer == models.plainLayer() && v.u == far.opaque[0].u && v.v == far.opaque[0].v);
     int tops = 0, sides = 0, bottoms = 0;
     for (std::size_t q = 0; q < flat.opaque.size(); q += 4) {
         const auto& v = flat.opaque[q];

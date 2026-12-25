@@ -41,7 +41,7 @@ protected:
 
 struct VideoSettingsModel;  // (options_video_screens.cpp, where this page is as well)
 
-// The console look's Graphics page: every setting of Video Settings, one a row, and the two that screen does not have (FOV and LCE's Gamma).
+// The console look's Graphics page: the settings of Video Settings a console can do something with, one a row, and FOV and LCE's Gamma.
 class ConsoleGraphicsScreen : public GameOptionsScreen {
 public:
     ConsoleGraphicsScreen(ScreenNavigator& navigator, ScreenServices& services)
@@ -61,7 +61,27 @@ private:
 class ConsoleGameOptionsScreen : public GameOptionsScreen {
 public:
     ConsoleGameOptionsScreen(ScreenNavigator& navigator, ScreenServices& services)
-        : GameOptionsScreen(navigator, services, "options.title") {}
+        : GameOptionsScreen(navigator, services, "Game Options") {}
+
+protected:
+    void addOptions() override;
+};
+
+// The console look's User Interface page: the screen, the HUD's text and marks, and how strong the effects over the picture are.
+class ConsoleInterfaceScreen : public GameOptionsScreen {
+public:
+    ConsoleInterfaceScreen(ScreenNavigator& navigator, ScreenServices& services)
+        : GameOptionsScreen(navigator, services, "User Interface") {}
+
+protected:
+    void addOptions() override;
+};
+
+// The 3DS's Controls page: the sticks and what a button does while it is held (which button does what is ControlSchemeScreen's Mapping page).
+class HandheldControlsScreen : public GameOptionsScreen {
+public:
+    HandheldControlsScreen(ScreenNavigator& navigator, ScreenServices& services)
+        : GameOptionsScreen(navigator, services, "controls.title") {}
 
 protected:
     void addOptions() override;

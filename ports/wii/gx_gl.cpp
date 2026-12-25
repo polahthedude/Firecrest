@@ -12,6 +12,7 @@
 #include <gccore.h>
 #include <ogc/lwp_watchdog.h>
 #include <malloc.h>
+#include <new>
 
 #include <algorithm>
 #include <array>
@@ -154,7 +155,15 @@ std::array<GLuint, 8> boundCube{};
 
 bool allocate(Texture& t) {
     const bool slides = t.width * t.height > 256 * 256;  // (a big one: see Texture::block)
-    t.data = static_cast<u8*>(memalign(32, textureBytes(t) + (slides ? kSlides * 32 : 0)));
+    const std::size_t bytes = textureBytes(t) + (slides ? kSlides * 32 : 0);
+    t.data = static_cast<u8*>(memalign(32, bytes));
+    if (const std::new_handler handler = std::get_new_handler(); t.data == nullptr && handler != nullptr) {
+        try {
+            handler();  // (the main thread's reserve, game.cpp: a picture that finds no room stays undrawn for good)
+            t.data = static_cast<u8*>(memalign(32, bytes));
+        } catch (const std::bad_alloc&) {
+        }
+    }
     t.block = slides ? t.data : nullptr;
     t.slide = 0;
     if (t.data == nullptr) {

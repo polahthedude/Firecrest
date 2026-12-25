@@ -336,60 +336,6 @@ HandRenderer::HeldModel HandRenderer::buildHeldModel(const ItemStack& stack, con
         if (!variant.empty() && part.special.empty()) part.model = variant;
         const auto info = models_.itemModelInfo(part.model);
         if (!info) continue;
-        // A model the game draws with code (a special renderer): the shield and the trident from their entity models (ShieldSpecialRenderer /
-        // TridentSpecialRenderer: y and z turned over), a chest as it stands; shulker boxes, heads, pots and banners as their blocks. The base
-        // model gives the display transforms. A shield with a base colour or patterns (from a banner) is shield_base with the banner's layers
-        // over it (BannerRenderer.renderPatterns with the shield's pattern pictures).
-        std::vector<ModelQuad> special;
-        std::vector<std::uint32_t> specialRgb;  // (a banner's: its flag in its dye, then its patterns' layers in theirs)
-        if (!part.special.empty()) {
-            const std::array<double, 12> flip{1, 0, 0, 0, 0, -1, 0, 0, 0, 0, -1, 0}, same{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
-            QuadList quads;
-            std::string shieldBase = componentValue(stack.components, "base_color");
-            const auto shieldPatterns = bannerPatterns(stack);
-            if (!shieldBase.empty() && shieldBase.front() == '"') shieldBase = shieldBase.substr(1, shieldBase.size() - 2);
-            if (shieldBase.starts_with("minecraft:")) shieldBase.erase(0, 10);
-            const bool decorated = part.special == "shield" && (!shieldBase.empty() || !shieldPatterns.empty());
-            if (part.special == "shield") quads = models_.entityQuads("minecraft:shield#main", decorated ? "entity/shield/shield_base" : "entity/shield/shield_base_nopattern", flip);
-            if (decorated && quads) {  // (the plate's layers: the base in its colour, then each pattern; the pictures are clear off the plate)
-                special = *quads;
-                specialRgb.assign(special.size(), 0xFFFFFFu);
-                std::vector<std::pair<std::string, std::uint32_t>> layers = {{"base", dyeDiffuseColor(shieldBase.empty() ? "white" : shieldBase)}};
-                for (const auto& [pattern, dye] : shieldPatterns) layers.emplace_back(pattern, dyeDiffuseColor(dye));
-                for (const auto& [pattern, rgb] : layers) {
-                    if (const auto layer = models_.entityQuads("minecraft:shield#main", "entity/shield/" + pattern, flip)) {
-                        special.insert(special.end(), layer->begin(), layer->end());
-                        specialRgb.insert(specialRgb.end(), layer->size(), rgb);
-                    }
-                }
-                quads.reset();
-            }
-            else if (part.special == "trident") quads = models_.entityQuads("minecraft:trident#main", "entity/trident/trident", flip);
-            else if (part.special == "chest") quads = models_.entityQuads("minecraft:chest#main", "entity/chest/" + (part.specialTexture.empty() ? std::string("normal") : part.specialTexture), same);
-            if (quads) special = *quads;
-            if (part.special == "shulker_box" || part.special == "head" || part.special == "decorated_pot" || part.special == "banner") {
-                std::string name = part.model.substr(part.model.find(':') == std::string::npos ? 0 : part.model.find(':') + 1);
-                if (name.rfind("item/", 0) == 0) name.erase(0, 5);
-                if (part.special == "head") name = part.specialDetail + (part.specialDetail.ends_with("skeleton") ? "_skull" : "_head");
-                if (part.special == "banner") name = part.specialDetail + "_banner";
-                if (const auto block = models_.registry().findBlock(name)) {
-                    const Block state = models_.registry().defaultState(*block);
-                    const std::string skin = models_.headPicture(stack);
-                    special = skin.empty() ? models_.iconQuads(state) : models_.posedQuads(state, {.skin = skin});
-                    if (part.special == "banner") {  // BannerSpecialRenderer: the flag in the banner's own dye, then each pattern of the stack's banner_patterns
-                        const std::uint32_t base = dyeDiffuseColor(part.specialDetail);
-                        for (const ModelQuad& q : special) specialRgb.push_back(q.tint == 0 ? base : 0xFFFFFFu);
-                        std::vector<std::pair<std::string, std::uint32_t>> layers;
-                        for (const auto& [pattern, dye] : bannerPatterns(stack)) layers.emplace_back(pattern, dyeDiffuseColor(dye));
-                        for (const ExtraQuad& e : models_.bannerPatternQuads(state, layers)) {
-                            special.push_back(e.quad);
-                            specialRgb.push_back(e.rgb);
-                        }
-                    }
-                }
-            }
-            if (special.empty()) continue;
-        }
         const std::vector<std::uint32_t> tints = part.tintsFor(stackTint(stack));  // (dyed leather, a potion with a colour: the stack's own)
         if (first) {
             model.firstRight = info->transform("firstperson_righthand");
@@ -442,12 +388,8 @@ HandRenderer::HeldModel HandRenderer::buildHeldModel(const ItemStack& stack, con
                     }
                 }
             }
-        } else if (info->quads || !special.empty()) {
-            const std::vector<ModelQuad>& drawn = special.empty() ? *info->quads : special;
-            for (std::size_t qi = 0; qi < drawn.size(); ++qi) {
-                const ModelQuad& q = drawn[qi];
-                const std::uint32_t rgb = qi < specialRgb.size() ? specialRgb[qi]
-                                          : q.tint >= 0 && static_cast<std::size_t>(q.tint) < tints.size() ? tints[static_cast<std::size_t>(q.tint)] : 0xFFFFFFu;
+        } else {
+            for (const auto& [q, rgb, glow] : part.geometry(models_, *info, tints, &stack)) {
                 push(model.vertices, q.pos, q.uv, q.layer, rgb, q.shade ? faceShade(q.face) : 1.0f);
                 push(model.glint, q.pos, q.uv, q.layer, rgb, 1.0f);  // ponytail: a cutout model's glint covers its see-through pixels too
             }

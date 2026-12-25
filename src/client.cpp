@@ -2,6 +2,7 @@
 #include "falcon/util/frame_parts.hpp"
 #include "falcon/util/log.hpp"
 #include "client_internal.hpp"
+#include "falcon/util/console.hpp"
 
 #include "falcon/audio/audio_engine.hpp"
 #include "falcon/audio/music_manager.hpp"
@@ -17,6 +18,7 @@
 #include "falcon/platform/dialog.hpp"
 #include "falcon/platform/dirs.hpp"
 #include "falcon/platform/memory.hpp"
+#include "falcon/platform/second_screen.hpp"
 #include "falcon/platform/window.hpp"
 #include "falcon/game/server_packs.hpp"
 #include "falcon/platform/download.hpp"
@@ -51,6 +53,7 @@
 #include "falcon/game/screen_services.hpp"
 #include "falcon/util/options_file.hpp"
 #include "falcon/util/task_pool.hpp"
+#include "falcon/util/slow_part.hpp"
 #include "falcon/util/text_util.hpp"
 #include "falcon/game/edition_badge.hpp"
 #include "falcon/game/panorama.hpp"
@@ -396,9 +399,9 @@ int Client::run() {
     // The six panorama pictures are the longest jobs, so they go first.
     std::array<std::future<std::optional<Image>>, 6> faceLoad;
     for (unsigned face = 0; face < faceLoad.size(); ++face) {
-#ifdef __wii__
+#ifdef FALCON_CONSOLE
         // (one after the other, when each is asked for: decoded ahead they were 4 MB each, all six at once, and at render distance 6 the game ended at the title)
-        faceLoad[face] = std::async(std::launch::deferred, [&resources, face] { return PanoramaRenderer::decodeFace(resources, face); });
+        faceLoad[face] = std::async(std::launch::deferred, [&resources, &gameDir, face] { return PanoramaRenderer::smallFace(resources, gameDir / "falcon_cache", face); });
 #else
         faceLoad[face] = loader.submit([&resources, face] { return PanoramaRenderer::decodeFace(resources, face); });
 #endif
@@ -474,7 +477,7 @@ int Client::run() {
         const std::optional<Image> badge = badgeLoad.get();
         if (badge) textures.add(kEditionTexturePath, *badge);
         falcon::log::line("title badge: %s\n",
-                    badge ? (consoleStyle ? "WII EDITION" : "C++ EDITION") : "kept the original (unexpected edition.png layout)");
+                    badge ? (consoleStyle ? "the console's" : "C++ EDITION") : "kept the original (unexpected edition.png layout)");
     }
     memStage("textures + badge");
     SpriteManager sprites(resources);
@@ -504,9 +507,13 @@ int Client::run() {
         falcon::wii::parkPictures();
         return;
 #endif
-        if (std::getenv("FALCON_LOW_MEM") == nullptr) return;
-        panoramaRenderer.release([&resources](unsigned face) {
+        if (std::getenv("FALCON_LOW_MEM") == nullptr || secondScreen.there()) return;  // (the second screen's menus have it behind them in a world too)
+        panoramaRenderer.release([&resources, &gameDir](unsigned face) {
+#ifdef FALCON_CONSOLE
+            auto image = PanoramaRenderer::smallFace(resources, gameDir / "falcon_cache", face);
+#else
             auto image = PanoramaRenderer::decodeFace(resources, face);
+#endif
             if (!image) throw std::runtime_error("missing or broken panorama face " + PanoramaRenderer::faceLocation(face).toString());
             return std::move(*image);
         });
@@ -660,6 +667,17 @@ int Client::run() {
     int guiWidth = 0;  // (what the menus may use: the screen size option leaves guiInsetX and guiInsetY at each edge)
     int guiHeight = 0;
     int guiInsetX = 0, guiInsetY = 0;
+    int firstWidth = 0, firstHeight = 0, firstInsetX = 0, firstInsetY = 0;  // (the same of the first screen, wherever the menus are)
+    // The front screen laid out for the screen it is shown on. On a second one its prompt row is on the first, and leaves it the whole height.
+    const auto fitScreen = [&] {
+        Screen& front = *screens.back();
+        secondScreen.menu = secondScreen.there() && !front.staysOnFirst();
+        secondScreen.scale = secondScreen.menu ? front.scaleBelow() : 1;
+        guiWidth = secondScreen.menu ? secondScreen.width / secondScreen.scale : firstWidth, guiHeight = secondScreen.menu ? secondScreen.height / secondScreen.scale : firstHeight;
+        guiInsetX = secondScreen.menu ? 0 : firstInsetX, guiInsetY = secondScreen.menu ? 0 : firstInsetY;
+        front.resize(guiWidth, guiHeight + (secondScreen.menu && consoleStyle && *front.prompts() != '\0' ? kConsolePromptRow : 0));
+    };
+    bool panelFresh = true;  // the second screen held something else than the playing player's panel
     std::optional<std::pair<double, double>> fakeMouse = options_.mouse;  // debug override
     const auto guiMouse = [&](double& x, double& y) {
         double cx = 0.0;
@@ -817,11 +835,14 @@ int Client::run() {
     bool memSteady = false;
     FrameQueue frameQueue;          // keeps an uncapped window from queueing frames far ahead of the graphics card
 
+    SlowSteps steps;  // (the main loop from end to end: what stood still in no marked part)
     while (!window.shouldClose()) {
+        steps.done("frame: swap");
         controlSettings = gameOptions.controls;
         sneakKeyToggles = gameOptions.toggleCrouch;
         try {
-            window.pollEvents();
+            { const SlowPart slow("events"); window.pollEvents(); }
+            steps.done("frame: events");
         } catch (const std::bad_alloc&) {  // (the Wii's heap full: this frame's other presses are lost; opening or closing a screen ended the game)
             static unsigned lost = 0;
             if (lost++ % 60 == 0) falcon::log::line("out of memory at a button press: it did nothing (%u so far)\n", lost);
@@ -857,7 +878,9 @@ int Client::run() {
             if (dynamic_cast<EndScreen*>(screens.back().get()) != nullptr) music.setWorldMusic("music.credits", 0, 0, true);
             else music.setWorldMusic(m.sound, m.minDelay, m.maxDelay, m.replaceCurrent);
         }
+        steps.done("frame: before music");
         music.update(deltaTicks);
+        steps.done("frame: music");
         if (!silent && !audioReported && (audio.available() || !audio.error().empty())) {
             audioReported = true;
             if (audio.available()) {
@@ -896,6 +919,7 @@ int Client::run() {
             guiInsetX = consoleStyle ? guiWidth * (100 - gameOptions.screenSize) / 200 : 0;
             guiInsetY = consoleStyle ? guiHeight * (100 - gameOptions.screenSize) / 200 : 0;
             guiWidth -= 2 * guiInsetX, guiHeight -= 2 * guiInsetY;
+            firstWidth = guiWidth, firstHeight = guiHeight, firstInsetX = guiInsetX, firstInsetY = guiInsetY;
             lastFbW = fbW;
             lastFbH = fbH;
         }
@@ -928,11 +952,11 @@ int Client::run() {
             trimWorkingSet();
             if (disconnected) {  // back to the server list, with the reason on top
                 screens.push_back(std::make_unique<JoinMultiplayerScreen>(navigator, services));
-                screens.back()->resize(guiWidth, guiHeight);
+                fitScreen();
                 screens.push_back(std::make_unique<DisconnectedScreen>(navigator, services, disconnected->first, disconnected->second));
                 disconnected.reset();
             }
-            screens.back()->resize(guiWidth, guiHeight);
+            fitScreen();
             if (reopenSeconds > 0 && options_.play) worldToStart = options_.play;  // FALCON_TEST_REOPEN: straight back in (less than 0: once, to the title)
         }
         // Joining a server (--connect, or Join Server in the list): a session that plays on a server.
@@ -964,12 +988,12 @@ int Client::run() {
                     session.reset();
                     leftWorld = true;  // (a --capture run does not wait for a world that is not coming)
                     screens.push_back(std::make_unique<DisconnectedScreen>(navigator, services, "connect.failed", error));
-                    screens.back()->resize(guiWidth, guiHeight);
+                    fitScreen();
                 } else {
                     services.session = session.get();
                     session->setSavingEnabled(false);
                     screens.push_back(std::make_unique<InGameScreen>(navigator, services));
-                    screens.back()->resize(guiWidth, guiHeight);
+                    fitScreen();
                 }
             } catch (const std::exception& e) {
                 falcon::log::line("could not start the session: %s\n", e.what());
@@ -994,9 +1018,10 @@ int Client::run() {
 #ifdef __wii__
                 if (heapTraceDump != nullptr) heapTraceDump("opening the world");
 #endif
+                nextThreadMakesChunks(0);  // (a New 3DS: on the chunk workers' own core, which has nothing to do yet)
                 preparing = std::async(std::launch::async, [&services, &resources, info = *levelInfo] { return GameSession::prepare(services, resources, info); });
                 screens.push_back(std::make_unique<InGameScreen>(navigator, services));  // (its loading screen, until there is a session)
-                screens.back()->resize(guiWidth, guiHeight);
+                fitScreen();
             }
         }
         if (preparing.valid() && preparing.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
@@ -1038,9 +1063,12 @@ int Client::run() {
         if (steering && !window.background() && !window.focused()) screens.back()->keyPressed(256, 0);
 
         // Screen changes requested by buttons / Escape; a new top screen is laid out first.
+        steps.done("frame: before screens");
         const bool screenChanged = navigator.apply(screens) || appliedEarly;
+        steps.done("frame: screens");
         if (screenChanged) {
             saveOptions();  // leaving a settings screen saves the settings
+            steps.done("frame: options");
             falcon::log::debug("ui", "screen: %s (%d open)", falcon::log::typeName(typeid(*screens.back())).c_str(), static_cast<int>(screens.size()));
         }
         panorama.setSpeed(static_cast<float>(gameOptions.panoramaSpeed));
@@ -1050,7 +1078,12 @@ int Client::run() {
 #ifdef __wii__
         falcon::wii::loadingWorld = preparing.valid() || (session != nullptr && !session->ready());
 #endif
-        if (windowResized || screenChanged || resourcesReloaded) screens.back()->resize(guiWidth, guiHeight);
+        if (windowResized || screenChanged || resourcesReloaded) {
+            fitScreen();
+        } else if (secondScreen.menu && screens.back()->scaleBelow() != secondScreen.scale) {  // (one of its pages has another scale)
+            fitScreen();
+            screens.back()->focusFirst();
+        }
         if (screenSizeChanged) {  // the pointer stays on the option that did it
             screens.back()->pointAtTarget(pointed);
             screenMarksUntil = millis + 3000.0;
@@ -1121,13 +1154,14 @@ int Client::run() {
         guiMouse(mouseX, mouseY);
         if (leftDown) screens.back()->mouseDragged(mouseX, mouseY);
 
+        steps.done("frame: laying out");
         // The world first (3D, with depth), then everything else on top of it as 2D.
         window.setCursorCaptured(steering && session->ready());  // (not on the loading screen, as in the game; the Wii gives the loading its frames)
         if (session != nullptr) {
             // The inventory leaves the world running behind it (singleplayer does not pause for it): only the player cannot steer.
             const bool keepTicking = !steering && screens.back()->keepsWorldTicking();
             try {
-                session->update(static_cast<double>(deltaTicks) * 0.05, steering, fbW, fbH, keepTicking);
+                { const SlowPart slow("session update"); session->update(static_cast<double>(deltaTicks) * 0.05, steering, fbW, fbH, keepTicking); }
             } catch (const std::bad_alloc&) {  // (the Wii's heap full: the rest of this tick is left out; it ended the game)
                 session->endOpenBatches();
                 static unsigned cut = 0;
@@ -1141,19 +1175,19 @@ int Client::run() {
                 screens.push_back(std::make_unique<EndScreen>(navigator, services, resources, [&session] {
                     if (session) session->creditsSeen();
                 }));
-                screens.back()->resize(guiWidth, guiHeight);
+                fitScreen();
             }
             if (session->sleeping() && dynamic_cast<InGameScreen*>(screens.back().get()) != nullptr) navigator.push(std::make_unique<ChatScreen>(navigator, services, "", true));  // (Gui.tick: InBedChatScreen)
             RemoteMenu* opened = session->consumeContainerOpen() ? session->remoteMenu() : nullptr;
             if (opened != nullptr && consoleStyle && opened->kind() == RemoteMenuKind::Crafting && opened->localCrafting()) {
                 // the console look: a crafting table is LCE's crafting (3x3), made from the inventory
                 screens.push_back(std::make_unique<CraftingScreen>(navigator, services, 3, [opened] { opened->removed(); }));
-                screens.back()->resize(guiWidth, guiHeight);
+                fitScreen();
             } else if (opened != nullptr) {  // a chest, a furnace ... that the server opened
                 auto containerScreen = std::make_unique<RemoteContainerScreen>(navigator, services, *session->remoteMenu(), session->remoteMenuTitle());
                 containerScreen->enchantmentName = [&session](int id, int level) { return session ? session->enchantmentName(id, level) : std::string(); };
                 screens.push_back(std::move(containerScreen));
-                screens.back()->resize(guiWidth, guiHeight);
+                fitScreen();
             }
             if (session->consumeContainerClose() && (dynamic_cast<RemoteContainerScreen*>(screens.back().get()) != nullptr || dynamic_cast<LecternScreen*>(screens.back().get()) != nullptr)) navigator.pop();  // the server closed it
             if (auto edit = session->consumeSignEdit()) {  // a sign put down or clicked: its editor
@@ -1162,7 +1196,7 @@ int Client::run() {
                 screens.push_back(std::make_unique<SignEditScreen>(navigator, edit->text, edit->hanging, edit->wall, edit->wood, [&session, pos, front](const std::array<std::string, 4>& lines) {
                     if (session) session->setSignText(pos, front, lines);
                 }));
-                screens.back()->resize(guiWidth, guiHeight);
+                fitScreen();
             }
             if (auto edit = session->consumeMasterEdit()) {  // a command, structure or jigsaw block clicked
                 const std::array<int, 3> pos = edit->pos;
@@ -1187,7 +1221,7 @@ int Client::run() {
                     if (session) session->closeLectern();
                 };
                 screens.push_back(std::move(lectern));
-                screens.back()->resize(guiWidth, guiHeight);
+                fitScreen();
             }
             for (GameSession::PackEvent& event : session->takePackEvents()) {
                 WebUrl ignored;
@@ -1232,7 +1266,7 @@ int Client::run() {
                         saved.load();
                         if (const auto entry = saved.find(packServer)) entry->packStatus = packStatus, (void)saved.save();
                     }));
-                    screens.back()->resize(guiWidth, guiHeight);
+                    fitScreen();
                 }
             }
             session->loadingNote.clear();
@@ -1248,18 +1282,18 @@ int Client::run() {
                     if (yes && session) session->acceptConduct();
                     else quitWorldRequested = true;
                 }));
-                screens.back()->resize(guiWidth, guiHeight);
+                fitScreen();
             }
             if (auto pages = session->consumeBookRead()) {  // a written book read in the hand
                 const int last = std::max(0, static_cast<int>(pages->size()) - 1);
                 screens.push_back(std::make_unique<LecternScreen>(navigator, std::move(*pages), 0, [page = 0, last](int delta) mutable { return page = std::clamp(page + delta, 0, last); }, nullptr));
-                screens.back()->resize(guiWidth, guiHeight);
+                fitScreen();
             }
             if (auto book = session->consumeBookEdit()) {  // a writable book used on the air: its editor
                 screens.push_back(std::make_unique<BookEditScreen>(navigator, book->pages, services.playerName, [&session](const std::vector<std::string>& pages, std::optional<std::string> title) {
                     if (session) session->finishBook(pages, title);
                 }));
-                screens.back()->resize(guiWidth, guiHeight);
+                fitScreen();
             }
             } catch (const std::bad_alloc&) {
                 falcon::log::line("out of memory: a screen did not open\n");
@@ -1317,12 +1351,13 @@ int Client::run() {
             }
             pendingEdits.clear();
         }
+        if (secondScreen.there()) gl::Viewport(0, 0, fbW, fbH), gl::Disable(gl::SCISSOR_TEST);  // (the second one's were the last set)
         gl::ClearColor(0.0f, 0.0f, 0.0f, 1.0f);
         gl::Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
         // (the Wii: mobs, block entities, particles, ... build their vertices here every frame. Out of memory, the rest of this frame's world is
         // left out; it ended the game)
         if (session != nullptr) try {
-            session->renderWorld(fbW, fbH);
+            { const SlowPart slow("render world"); session->renderWorld(fbW, fbH); }
         } catch (const std::bad_alloc&) {
             gl::BindVertexArray(0);
             gl::DepthRange(0.0, 1.0);
@@ -1334,29 +1369,68 @@ int Client::run() {
         std::optional<FramePart> guiPart(std::in_place, FramePart::kGui);
         guiRenderer.begin(fbW, fbH, guiScale);
         graphics.wantsSmallText = gameOptions.smallText;
-        graphics.beginFrame(guiWidth, guiHeight, fbW, fbH, guiInsetX, guiInsetY);
+        graphics.beginFrame(firstWidth, firstHeight, fbW, fbH, firstInsetX, firstInsetY);
         try {  // (as the world above: out of memory, the rest of this frame's screen is left out)
         graphics.glintSpeed = static_cast<float>(gameOptions.glintSpeed);
         graphics.glintStrength = static_cast<float>(gameOptions.glintStrength);
         graphics.setTimeMillis(millis);  // (the HUD's screen draws no widgets and never set it: the hotbar's glint stood still)
-        screens.back()->render(graphics, static_cast<int>(std::floor(mouseX)),
-                               static_cast<int>(std::floor(mouseY)),
-                               FrameTime{millis, deltaTicks});
-        if (consoleStyle) {
+        const FrameTime frameTime{millis, deltaTicks};
+        // What stays on the first screen whatever the front one is on: the button prompts, the toasts, the screenshot message.
+        const auto drawPrompts = [&] {
+            if (!consoleStyle) return;
             std::string prompts = screens.back()->prompts();
             if (prompts.starts_with("A Select")) {  // (what is pointed at says it by its cursor)
                 if (graphics.requestedCursor() == CursorType::ResizeHorizontal) prompts.replace(0, 8, "Sides Change");
                 if (graphics.requestedCursor() == CursorType::Text) prompts.replace(0, 8, "A Type");
             }
-            drawConsolePrompts(graphics, controlPrompts(prompts), guiWidth, guiHeight, promptsAreClassic());
+            drawConsolePrompts(graphics, controlPrompts(prompts), firstWidth, firstHeight, promptsAreClassic());
+        };
+        const auto drawToasts = [&] {
+            nowPlayingToast.render(graphics, millis);  // toasts draw above every screen
+            if (session != nullptr) { const SlowPart slow("toasts"); session->renderToasts(graphics, firstWidth, millis); }
+        };
+        const auto drawMessage = [&] {
+            if (overlayMessage.empty() || millis >= overlayUntilMillis) return;  // the screenshot message (a stand-in for the chat line)
+            const int w = graphics.textWidth(overlayMessage);
+            const double left = overlayUntilMillis - millis;
+            const std::uint32_t fade = left < 1000.0 ? static_cast<std::uint32_t>(left / 1000.0 * 255.0) : 255u;
+            graphics.fill(1, firstHeight - 49, 2 + w + 1, firstHeight - 38, (fade * 128u / 255u) << 24);
+            graphics.text(overlayMessage, 2.0f, static_cast<float>(firstHeight - 47), (fade << 24) | 0xFFFFFFu);
+        };
+        // ponytail: the first screen's panorama, darkened; a picture of its own can take its place here.
+        const auto groundBelow = [&](float turn) {
+            panorama.render(graphics, turn);
+            graphics.fillScreen(0x80000000u);
+        };
+        const bool below = secondScreen.menu;
+        if (below) {  // the first screen is done with before the menu is drawn on the second
+            if (session != nullptr) {
+                if (session->ready()) session->renderHud(graphics, firstWidth, firstHeight);
+            } else {
+                panorama.render(graphics, deltaTicks);
+                drawConsoleLogo(graphics, firstWidth, firstHeight);
+            }
+            screens.back()->renderAbove(graphics, firstWidth, firstHeight, frameTime);
+            drawPrompts(), drawToasts(), drawMessage();
+            guiRenderer.end();
+            secondScreen.drawOn(true);
+            gl::ClearColor(0.23f, 0.23f, 0.23f, 1.0f);
+            gl::Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+            guiRenderer.begin(secondScreen.width, secondScreen.height, secondScreen.scale);
+            graphics.beginFrame(guiWidth, guiHeight, secondScreen.width, secondScreen.height);
+            graphics.setTimeMillis(millis);
+            if (secondScreen.scale == 1) groundBelow(session != nullptr ? deltaTicks : 0.0f);  // (at two pixels a unit a screen covers all of it)
+            panelFresh = true;
         }
-        nowPlayingToast.render(graphics, millis);  // toasts draw above every screen
-        if (session != nullptr) session->renderToasts(graphics, guiWidth, millis);
+        { const SlowPart slow("screen render"); screens.back()->render(graphics, static_cast<int>(std::floor(mouseX)),
+                               static_cast<int>(std::floor(mouseY)),
+                               frameTime); }
+        if (!below) drawPrompts(), drawToasts();
         if (millis < screenMarksUntil) {
             for (const int x : {0, guiWidth - 20}) for (const int y : {0, guiHeight - 2}) graphics.fill(x, y, x + 20, y + 2, 0xFFFFFF40u);
             for (const int x : {0, guiWidth - 2}) for (const int y : {0, guiHeight - 20}) graphics.fill(x, y, x + 2, y + 20, 0xFFFFFF40u);
         }
-        if (consoleStyle && !steering) {  // the menus' own pointer; not while the d-pad has put it on a button, whose highlight says where it is (the game has its crosshair)
+        if (consoleStyle && !steering && !handheld) {  // the menus' own pointer (a 3DS has the finger, and what is chosen lights up); not while the d-pad has put it on a button, whose highlight says where it is (the game has its crosshair)
             double cx = 0.0, cy = 0.0;
             window.cursorPosition(cx, cy);
             if (screens.back()->alwaysShowsPointer() || fakeMouse || std::abs(cx - steppedX) > 1.0 || std::abs(cy - steppedY) > 1.0) {
@@ -1364,20 +1438,34 @@ int Client::run() {
                 consoleCursor(graphics, static_cast<float>(mouseX), static_cast<float>(mouseY));
             }
         }
-        if (!overlayMessage.empty() && millis < overlayUntilMillis) {  // the screenshot message (a stand-in for the chat line)
-            const int w = graphics.textWidth(overlayMessage);
-            const double left = overlayUntilMillis - millis;
-            const std::uint32_t fade = left < 1000.0 ? static_cast<std::uint32_t>(left / 1000.0 * 255.0) : 255u;
-            graphics.fill(1, guiHeight - 49, 2 + w + 1, guiHeight - 38, (fade * 128u / 255u) << 24);
-            graphics.text(overlayMessage, 2.0f, static_cast<float>(guiHeight - 47), (fade << 24) | 0xFFFFFFu);
-        }
+        if (!below) drawMessage();
         guiRenderer.end();
+        if (below) {
+            secondScreen.drawOn(false);
+        } else if (secondScreen.there()) {
+            const bool panel = session != nullptr && session->ready();
+            if (panel) {
+                if (session->renderTouchPanel(graphics, millis, panelFresh)) panelFresh = false;
+            } else {  // (a world is being loaded)
+                secondScreen.drawOn(true);
+                gl::ClearColor(0.23f, 0.23f, 0.23f, 1.0f);
+                gl::Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+                guiRenderer.begin(secondScreen.width, secondScreen.height, 1);
+                graphics.beginFrame(secondScreen.width, secondScreen.height, secondScreen.width, secondScreen.height);
+                groundBelow(0.0f);
+                guiRenderer.end();
+                secondScreen.drawOn(false);
+                panelFresh = true;
+            }
+        }
         } catch (const std::bad_alloc&) {
+            if (secondScreen.there()) secondScreen.drawOn(false), panelFresh = true;
             guiRenderer.begin(fbW, fbH, guiScale);  // (its state as at the start of a frame)
             static unsigned skipped = 0;
             if (skipped++ % 60 == 0) falcon::log::line("out of memory while drawing the screen: the rest of it skipped (%u so far)\n", skipped);
         }
         guiPart.reset();
+        steps.done("frame: update and drawing");
         if (screenshotRequested) {
             screenshotRequested = false;
             const std::filesystem::path folder = gameDir / "screenshots";
@@ -1421,6 +1509,11 @@ int Client::run() {
                             audio.musicPlaying() ? "yes" : "no", static_cast<double>(audio.takePeak()));
             }
             const bool ok = saveFrame(*options_.capturePath, fbW, fbH);
+            if (secondScreen.there()) {
+                secondScreen.drawOn(true);
+                (void)saveFrame(options_.capturePath->string() + "_below.png", secondScreen.width, secondScreen.height);
+                secondScreen.drawOn(false);
+            }
             falcon::log::line("%s %dx%d frame %s %s\n", ok ? "saved" : "FAILED to save", fbW, fbH,
                         ok ? "to" : "at", options_.capturePath->generic_string().c_str());
             saveOptions();

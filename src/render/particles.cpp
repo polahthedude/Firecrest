@@ -1628,21 +1628,30 @@ void Particles::tick(const WorldRenderer& world, double px, double py, double pz
                            [&](int x, int y, int z, Block) { campfires_.push_back({x, y, z}); });
     }
     // ClientLevel.animateTick: blocks picked at random round the player, near ones more often.
-    const auto pick = [&](int r) { return static_cast<int>(random() * r) - static_cast<int>(random() * r); };
     // Nearly all of the 1334 are stone and air that do nothing: found out here from the 5 x 5 chunks they fall in, looked up once.
     const Chunk* near[5][5];
     const int cx = chunkOf(bx) - 2, cz = chunkOf(bz) - 2;
     for (int z = 0; z < 5; ++z)
         for (int x = 0; x < 5; ++x) near[z][x] = world.level().chunk({cx + x, cz + z});
-    const auto tryOne = [&](int r) {
-        const int x = bx + pick(r), y = by + pick(r), z = bz + pick(r);
+    const auto tryOne = [&](unsigned bits) {  // up to 2^bits - 1 off each way: nextInt(r) - nextInt(r) on each axis, the six out of one number
+        std::uint32_t n = static_cast<std::uint32_t>(rng_());
+        const auto draw = [&] {
+            const int v = static_cast<int>(n & ((1u << bits) - 1u));
+            n >>= bits;
+            return v;
+        };
+        const auto pick = [&] {
+            const int a = draw();
+            return a - draw();
+        };
+        const int x = bx + pick(), y = by + pick(), z = bz + pick();
         const Chunk* c = near[chunkOf(z) - cz][chunkOf(x) - cx];  // (at most 31 blocks off)
         if (c == nullptr) return;
         const Block b = c->at(x & 15, y, z & 15);
         if (mayAnimate(b)) animateTick(world, x, y, z);
         if (airChance_ > 0.0 && live_.size() < kMaxParticles / 4 * 3 && random() < airChance_ && !blockRegistry().state(b).has(kStateFullCollision)) (void)spawn(air_, x + random(), y + random(), z + random(), 0.0, 0.0, 0.0);
     };
-    for (int i = 0; i < 667; ++i) tryOne(16), tryOne(32);
+    for (int i = 0; i < 667; ++i) tryOne(4), tryOne(5);
     // CampfireBlockEntity.particleTick: now and then two or three puffs, anywhere in the two blocks above it.
     for (const auto& c : campfires_) {
         if (random() >= 0.11) continue;
@@ -1664,6 +1673,14 @@ void Particles::render(WorldRenderer& world, const Camera& camera, double partia
     else right = {right[0] / rl, 0.0, right[2] / rl};
     const std::array<double, 3> up = {right[1] * forward[2] - right[2] * forward[1], right[2] * forward[0] - right[0] * forward[2],
                                       right[0] * forward[1] - right[1] * forward[0]};
+
+    // Those the camera cannot see are not made: outside a cone that holds the whole picture (up to twice as wide as high).
+    const double cone = std::tan(static_cast<double>(camera.fov) * 0.5 * 0.017453292519943295) * std::sqrt(5.0);
+    const auto unseen = [&](double x, double y, double z, double size) {
+        const double ahead = x * forward[0] + y * forward[1] + z * forward[2], open = ahead * cone + 2.0 * size + 1.0;
+        return ahead < -2.0 * size - 1.0 || open < 0.0 || x * x + y * y + z * z - ahead * ahead > open * open;
+    };
+    const auto meshUnits = [](double v) { return static_cast<std::int16_t>(v * kMeshScale + (v < 0.0 ? -0.5 : 0.5)); };  // (std::lround of a double is slow on the consoles)
 
     std::vector<MeshVertex> solidQuads, smokeQuads;
     std::vector<std::pair<double, std::size_t>> smokeOrder;  // drawn far to near (they are see-through)
@@ -1690,12 +1707,12 @@ void Particles::render(WorldRenderer& world, const Camera& camera, double partia
         std::vector<MeshVertex>& out = sparks[cell];
         const auto vertex = [&](double ox, double oy, double oz, double u, double v) {
             MeshVertex m{};
-            m.x = static_cast<std::int16_t>(std::lround(ox * kMeshScale));
-            m.y = static_cast<std::int16_t>(std::lround(oy * kMeshScale));
-            m.z = static_cast<std::int16_t>(std::lround(oz * kMeshScale));
+            m.x = meshUnits(ox);
+            m.y = meshUnits(oy);
+            m.z = meshUnits(oz);
             m.layer = static_cast<std::int16_t>(p.layer);
-            m.u = static_cast<std::int16_t>(std::lround(u * kMeshScale));
-            m.v = static_cast<std::int16_t>(std::lround(v * kMeshScale));
+            m.u = meshUnits(u);
+            m.v = meshUnits(v);
             m.r = static_cast<std::uint8_t>(p.rgb[0] * fade);
             m.g = static_cast<std::uint8_t>(p.rgb[1] * fade);
             m.b = static_cast<std::uint8_t>(p.rgb[2] * fade);
@@ -1716,18 +1733,19 @@ void Particles::render(WorldRenderer& world, const Camera& camera, double partia
         const double z = p.zo + (p.z - p.zo) * partialTick - camera.z;
         const double reach = 30.0;
         if (std::abs(x) > reach || std::abs(y) > reach || std::abs(z) > reach) continue;  // (the vertex holds +-32 blocks)
+        if (unseen(x, y, z, p.size)) continue;
         if (p.smoke) smokeOrder.push_back({x * x + y * y + z * z, i});
         else {
             int sky = 15, block = 0;
             world.lightAtWithCarried(static_cast<int>(std::floor(p.x)), static_cast<int>(std::floor(p.y)), static_cast<int>(std::floor(p.z)), sky, block);
             const auto vertex = [&](double ox, double oy, double oz, double u, double v) {
                 MeshVertex m{};
-                m.x = static_cast<std::int16_t>(std::lround(ox * kMeshScale));
-                m.y = static_cast<std::int16_t>(std::lround(oy * kMeshScale));
-                m.z = static_cast<std::int16_t>(std::lround(oz * kMeshScale));
+                m.x = meshUnits(ox);
+                m.y = meshUnits(oy);
+                m.z = meshUnits(oz);
                 m.layer = static_cast<std::int16_t>(p.layer);
-                m.u = static_cast<std::int16_t>(std::lround(u * kMeshScale));
-                m.v = static_cast<std::int16_t>(std::lround(v * kMeshScale));
+                m.u = meshUnits(u);
+                m.v = meshUnits(v);
                 m.r = p.rgb[0];
                 m.g = p.rgb[1];
                 m.b = p.rgb[2];
@@ -1763,12 +1781,12 @@ void Particles::render(WorldRenderer& world, const Camera& camera, double partia
             (p.kind == Particle::Kind::Sheet && kKinds[sheets_[p.phase].traits].bright)) block = 15;  // (they light themselves: getLightColor)
         const auto vertex = [&](double ox, double oy, double oz, double u, double v) {
             MeshVertex m{};
-            m.x = static_cast<std::int16_t>(std::lround(ox * kMeshScale));
-            m.y = static_cast<std::int16_t>(std::lround(oy * kMeshScale));
-            m.z = static_cast<std::int16_t>(std::lround(oz * kMeshScale));
+            m.x = meshUnits(ox);
+            m.y = meshUnits(oy);
+            m.z = meshUnits(oz);
             m.layer = static_cast<std::int16_t>(p.layer);
-            m.u = static_cast<std::int16_t>(std::lround(u * kMeshScale));
-            m.v = static_cast<std::int16_t>(std::lround(v * kMeshScale));
+            m.u = meshUnits(u);
+            m.v = meshUnits(v);
             m.r = p.rgb[0];
             m.g = p.rgb[1];
             m.b = p.rgb[2];
@@ -2745,6 +2763,15 @@ void Particles::renderEndPortals(WorldRenderer& world, const Camera& camera, con
     std::vector<entity_draw::Vertex> flat, layer;
     std::size_t portalEnd = 0;
     const auto face = [&](const std::array<std::array<float, 3>, 4>& corners, const std::array<int, 3>& pos) {
+#ifdef __3DS__  // (its depth goes by the distance, which a face laid out on the screen has lost: the GPU gets the face itself, and where the picture lies by uPicture)
+        for (const std::size_t i : {0, 1, 2, 0, 2, 3}) {
+            constexpr float kNearer = 0.998f;  // (than the block's own quad)
+            const auto& c = corners[i];
+            flat.push_back({static_cast<float>(pos[0] + static_cast<double>(c[0]) - camera.x) * kNearer, static_cast<float>(pos[1] + static_cast<double>(c[1]) - camera.y) * kNearer,
+                            static_cast<float>(pos[2] + static_cast<double>(c[2]) - camera.z) * kNearer, 0.0f, 0.0f, 1.0f});
+        }
+        return;
+#endif
         std::vector<Clip> shape, cut;
         for (const auto& c : corners) {
             const float x = static_cast<float>(pos[0] + static_cast<double>(c[0]) - camera.x), y = static_cast<float>(pos[1] + static_cast<double>(c[1]) - camera.y),
@@ -2812,7 +2839,11 @@ void Particles::renderEndPortals(WorldRenderer& world, const Camera& camera, con
     gl::Disable(gl::BLEND);
     gl::DepthMask(gl::TRUE_);
     w.shader.use();
+#ifdef __3DS__
+    gl::UniformMatrix4fv(w.uProj, 1, 0, m.data());
+#else
     gl::UniformMatrix4fv(w.uProj, 1, 0, Matrix4f::identity().m.data());
+#endif
     gl::Uniform1i(w.uSkin, 0);
     gl::Uniform3f(w.uLight, 1.0f, 1.0f, 1.0f);
     gl::Uniform1f(w.uHurt, 0.0f);
@@ -2830,11 +2861,23 @@ void Particles::renderEndPortals(WorldRenderer& world, const Camera& camera, con
             shiftU = static_cast<float>(17.0 / n);
             shiftV = static_cast<float>(std::fmod((2.0 + n / 1.5) * gameTime * 1.5, 2.0));  // (two whole pictures: halved below)
         }
+#ifdef __3DS__
+        std::array<float, 16> picture{};  // (from a point's place to the place in the picture, both times its distance)
+        for (std::size_t k = 0; k < 4; ++k) {
+            const float q = m[4 * k + 3], px = (m[4 * k] + q) * 0.5f, py = (m[4 * k + 1] + q) * 0.5f;
+            picture[4 * k] = n == 0 ? px : ((c * px - s * py) * scale + shiftU * q) * 0.5f + 0.25f * q;
+            picture[4 * k + 1] = n == 0 ? py : ((s * px + c * py) * scale + shiftV * q) * 0.5f + 0.25f * q;
+            picture[4 * k + 2] = q;
+        }
+        picture[15] = 1.0f;  // (in use)
+        gl::UniformMatrix4fv(w.shader.uniform("uPicture"), 1, 0, picture.data());
+#else
         for (entity_draw::Vertex& v : layer) {
             const float px = v.x * 0.5f + 0.5f, py = v.y * 0.5f + 0.5f;  // (the place on the screen, 0 to 1)
             v.u = n == 0 ? px : ((c * px - s * py) * scale + shiftU) * 0.5f + 0.25f;
             v.v = n == 0 ? py : ((s * px + c * py) * scale + shiftV) * 0.5f + 0.25f;
         }
+#endif
         if (n == 1) {
             gl::Enable(gl::BLEND);
             gl::BlendFuncSeparate(gl::ONE, gl::ONE, gl::ONE, gl::ONE);
@@ -2846,6 +2889,10 @@ void Particles::renderEndPortals(WorldRenderer& world, const Camera& camera, con
         gl::BufferData(gl::ARRAY_BUFFER, static_cast<gl::GLsizeiptr>(layer.size() * sizeof(entity_draw::Vertex)), layer.data(), gl::STREAM_DRAW);
         gl::DrawArrays(gl::TRIANGLES, 0, static_cast<gl::GLsizei>(layer.size()));
     }
+#ifdef __3DS__
+    constexpr std::array<float, 16> kOff{};
+    gl::UniformMatrix4fv(w.shader.uniform("uPicture"), 1, 0, kOff.data());
+#endif
     gl::BindVertexArray(0);
     gl::DepthMask(gl::TRUE_);
     gl::BlendFuncSeparate(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA, gl::ONE, gl::ONE_MINUS_SRC_ALPHA);

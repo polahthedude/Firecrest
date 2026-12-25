@@ -49,7 +49,7 @@ void test_game_options_round_trip() {
     // The furthest Render Distance: the settings screens, the presets and the game all ask this.
     using Options = falcon::GameOptions;
     CHECK(Options::maxRenderDistance(false, nullptr) == 32 && Options::maxRenderDistance(false, "8") == 32);
-    CHECK(Options::maxRenderDistance(true, nullptr) == 6 && Options::maxRenderDistance(true, "8") == 8 && Options::maxRenderDistance(true, "20") == 8);
+    CHECK(Options::maxRenderDistance(true, nullptr) == 6 && Options::maxRenderDistance(true, "8") == 8 && Options::maxRenderDistance(true, "20") == 12);
 }
 
 void test_select_world_layout() {
@@ -501,6 +501,8 @@ void test_edition_badge() {
         CHECK(badge->width == 512 && badge->height == 64);
         CHECK(badge->alphaAt(100, 23) == 255);  // centre of the first plus
     }
+    const auto n3ds = falcon::make3dsEditionBadge(fake);
+    CHECK(n3ds && n3ds->alphaAt((512 - 455) / 2 + 20, 8) == 255 && n3ds->alphaAt((512 - 455) / 2 + 48 + 5, 24) == 255);  // (the 3's top, the D's stem)
     const auto wii = falcon::makeWiiEditionBadge(fake);
     CHECK(wii.has_value() && !falcon::makeWiiEditionBadge(tiny).has_value());
     if (wii) {  // W's left stem and, between it and the middle's peak, nothing; then the first I

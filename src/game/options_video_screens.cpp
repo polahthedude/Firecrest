@@ -1,4 +1,5 @@
 #include "falcon/game/options_video_screens.hpp"
+#include "falcon/util/console.hpp"
 
 #include "falcon/game/key_binds_screen.hpp"
 #include "falcon/game/options_screens.hpp"
@@ -283,6 +284,16 @@ void buildPages(VideoSettingsModel& m, ScreenServices& services, const std::func
     }
     b.intRange(1, 1, tr("options.renderDistance"), "How far the world is drawn as real chunks. Every step costs a good deal of memory and processing.", Impact::High, 2,
                GameOptions::maxRenderDistance(), &GameOptions::renderDistance, chunks, true);
+#if defined(__3DS__) || defined(__wii__)
+    b.toggle(1, 1, "Bare Ground First", "New chunks show their bare ground at once, and their trees and plants when those are made. Off: a chunk appears when all of it is there.", Impact::Medium,
+             &GameOptions::groundFirst, true);
+    b.toggle(1, 1, "Simple Distant Blocks", "Blocks more than 3 chunks away are drawn in one colour instead of with their picture, and without the grass and leaf litter on them. Much faster.", Impact::High,
+             &GameOptions::plainDistance, true);
+#endif
+#ifdef __3DS__
+    b.intRange(1, 1, "Distance in 3D", "The farthest the world is drawn while the 3D slider is up, as both eyes' pictures are drawn then. The chunks beyond stay loaded.", Impact::High, 0, 10,
+               &GameOptions::distanceIn3d, [chunks](int n) { return n == 0 ? std::string("Render Distance") : chunks(n); }, true);
+#endif
     b.intRange(1, 1, tr("options.simulationDistance"), "How far from you things move and grow: mobs, crops, fire. Chunks beyond it are still drawn but stand still.", Impact::Medium, 5, 32,
                &GameOptions::simulationDistance, chunks, true);
     b.intRange(1, 1, tr("options.biomeBlendRadius"), "How softly the colours of grass, leaves and water change from biome to biome.", Impact::Low, 0, 7, &GameOptions::biomeBlendRadius,
@@ -493,7 +504,9 @@ void VideoSettingsScreen::applyPreset(GameOptions& o, GraphicsPreset preset) {
                                       true, 1.25, 5, 128, true, true, true, 10, 2, TextureFiltering::Anisotropic, true, 256, kLodDetailFull};
     const Row& r = preset == GraphicsPreset::Fast ? kFast : preset == GraphicsPreset::Fancy ? kFancy : kFabulous;
     o.biomeBlendRadius = r.biome;
+#ifndef FALCON_CONSOLE  // (a console's is what its memory holds, whatever the rest looks like)
     o.renderDistance = std::min(r.render, GameOptions::maxRenderDistance());
+#endif
     o.prioritizeChunkUpdates = r.chunks;
     o.simulationDistance = r.simulation;
     o.ambientOcclusion = r.ao;
@@ -510,7 +523,10 @@ void VideoSettingsScreen::applyPreset(GameOptions& o, GraphicsPreset preset) {
     o.weatherRadius = r.weather;
     o.maxAnisotropyBit = r.anisotropy;
     o.textureFiltering = r.filtering;
-#ifdef __wii__
+#ifdef FALCON_CONSOLE
+    if (o.textureFiltering == TextureFiltering::Rgss) o.textureFiltering = TextureFiltering::None;
+#endif
+#ifdef FALCON_CONSOLE
     o.lodsEnabled = false;  // (a preset does not turn the Wii's far terrain on: GameOptions::lodsEnabled)
 #else
     o.lodsEnabled = r.lods;
@@ -977,15 +993,15 @@ bool VideoSettingsScreen::keyPressed(int key, int mods) {
 
 // ---- the console look's Graphics page ---------------------------------------------------------
 
-// Every option of the screen above, one a row and in use at once: the few a player sets first, then the rest under the names of their pages.
+// The options of the screen above that a console can do something with, one a row and in use at once. Not here: the window's and the graphics API's,
+// Vsync (every frame waits for the screen), Simulation Distance and Chunk Builder (nothing reads them), Improved Fog, the LODs' distance and detail
+// (a console's far terrain has one of each) and, on the 3DS, what its GPU's drawing leaves out: Gamma, texture filtering, menu blur, sorted glass.
 void ConsoleGraphicsScreen::addOptions() {
     GameOptions& o = services_.options;
     sync_.clear();
     model_ = std::make_shared<VideoSettingsModel>();
     buildPages(*model_, services_, [this](const std::string& key) { return text(key); });
-    std::vector<const Option*> placed;
     const auto add = [&](Option& option) {
-        placed.push_back(&option);
         const auto last = std::make_shared<int>(option.read(o));
         const auto change = [&o, &option, last](int v) {
             option.set(o, v);
@@ -1020,20 +1036,48 @@ void ConsoleGraphicsScreen::addOptions() {
             if (option.name == text(key)) add(option);
         });
     };
+    addHeader("Distance");
     named("options.renderDistance");
+    if (handheld) named("Distance in 3D");
+    named("Bare Ground First");  // (the consoles' own, no language file has them)
+    named("Simple Distant Blocks");
+    named("options.entityDistanceScaling");
+    if (!handheld) named("LODs");
+
+    addHeader("Picture");
+    named("Graphics Preset");
     addBig(makeIntSlider(30, 110, o.fov, kBigWidth, [this](int v) { return optionLabel("options.fov", std::to_string(v)); }, [&o](int v) { o.fov = v; }));
     named("options.gamma");
-    // LCE's Gamma: the whole picture, menus too, through a gamma curve (the Brightness above lifts only the world's dark)
-    addBig(makeSlider(o.legacyGamma, kBigWidth, [](double v) { return "Gamma: " + std::to_string(std::lround(v * 100.0)) + "%"; }, [&o](double v) { o.legacyGamma = v; }));
-    addBig(makeToggle("Small Text (Chat, Toasts, Hints)", o.smallText, kBigWidth, [&o](bool on) { o.smallText = on; }));
-    for (const VideoSettingsModel::Page& page : model_->pages) {
-        addHeader(page.name);
-        for (const auto& block : page.blocks) {
-            for (const auto& option : block) {
-                if (std::find(placed.begin(), placed.end(), option.get()) == placed.end()) add(*option);
-            }
-        }
+    if (!handheld) {  // LCE's Gamma: the whole picture, menus too, through a gamma curve (the Brightness above lifts only the world's dark)
+        addBig(makeSlider(o.legacyGamma, kBigWidth, [](double v) { return "Gamma: " + std::to_string(std::lround(v * 100.0)) + "%"; }, [&o](double v) { o.legacyGamma = v; }));
     }
+    addBig(makeIntSlider(1, 6, std::min(6, o.framerateLimit / 10), kBigWidth,  // (the screen shows 60 a second at most)
+                         [this](int i) { return optionLabel("options.framerateLimit", formatLanguageString(text("options.framerate"), {std::to_string(i * 10)})); },
+                         [&o](int i) { o.framerateLimit = i == 6 ? 260 : i * 10; }));
+
+    addHeader("World");
+    named("options.ao");
+    named("options.renderClouds");
+    named("options.renderCloudsDistance");
+    named("options.particles");
+    named("options.weatherRadius");
+    named("options.entityShadows");
+    named("options.vignette");
+    named("options.chunkFade");
+
+    addHeader("Textures");
+    named("options.mipmapLevels");
+    if (!handheld) {  // (the GPU's own filter, 2 or 4 samples; it has no shader for RGSS)
+        const int now = o.textureFiltering != TextureFiltering::Anisotropic ? 0 : std::min(o.maxAnisotropyBit, 2);
+        addBig(makeChoice("Anisotropic Filtering", {"options.off", "2x", "4x"}, now, kBigWidth, [&o](int i) {
+            o.textureFiltering = i == 0 ? TextureFiltering::None : TextureFiltering::Anisotropic;
+            if (i > 0) o.maxAnisotropyBit = i;
+            o.graphicsPreset = GraphicsPreset::Custom;
+        }));
+    }
+    named("options.biomeBlendRadius");
+    named("options.cutoutLeaves");
+    if (!handheld) named("options.improvedTransparency");
 }
 
 void ConsoleGraphicsScreen::render(GuiGraphics& graphics, int mouseX, int mouseY, const FrameTime& time) {

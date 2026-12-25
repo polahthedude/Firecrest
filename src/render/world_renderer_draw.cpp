@@ -1,4 +1,5 @@
 #include "falcon/render/world_renderer.hpp"
+#include "falcon/util/slow_part.hpp"
 #include "falcon/util/frame_parts.hpp"
 #include "falcon/util/log.hpp"
 #include "world_renderer_internal.hpp"
@@ -85,6 +86,7 @@ void WorldRenderer::drawSorted(const VisibleSection& v, SortedQuads& quads) {
 }
 
 void WorldRenderer::renderTranslucent() {
+    const SlowPart part("draw: see-through");
     if (!translucentPending_) return;
     translucentPending_ = false;
     if (translucentOrder_.empty()) return;
@@ -149,6 +151,8 @@ void WorldRenderer::renderTranslucent() {
 void WorldRenderer::render(const Camera& camera, int framebufferWidth, int framebufferHeight, int renderDistance) {
     const FramePart part(FramePart::kDraw);
     measureGpu(true);
+    std::optional<SlowPart> step;  // (where the time goes: FALCON_SLOW_PARTS)
+    step.emplace("draw: moving pictures");
     models_.animate(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count() * 20.0);  // water, lava and fire move
     const float aspect = static_cast<float>(framebufferWidth) / static_cast<float>(std::max(1, framebufferHeight));
     float farPlane = farPlaneFor(drawRadius(renderDistance), camera.y);
@@ -163,6 +167,7 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
     lastViewProj_ = viewProj;
     lastFar_ = farPlane;
 
+    step.emplace("draw: sky");
     // The sky: a gradient from the horizon haze to the blue overhead, drawn behind everything.
     gl::Disable(gl::DEPTH_TEST);
     gl::Disable(gl::CULL_FACE);
@@ -223,6 +228,7 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
         far_->render(viewProj, camera.x, camera.y, camera.z, underwater_ ? waterFogColor_ : skyState_.horizon, start, end, fullSkyLight_);
     }
 
+    step.emplace("draw: set-up");
     // The blocks.
     gl::Enable(gl::DEPTH_TEST);
     gl::DepthFunc(gl::LEQUAL);
@@ -231,7 +237,7 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
     gl::FrontFace(gl::CCW);
     world_.use();
     gl::UniformMatrix4fv(uViewProj_, 1, 0, viewProj.m.data());
-    const float fogEnd = static_cast<float>(drawRadius(renderDistance)) * 16.0f;  // (a zoom's chunks reach further, and the haze with them)
+    const float fogEnd = static_cast<float>(shownRadius(renderDistance)) * 16.0f;  // (a zoom's chunks reach further, and the haze with them)
     TranslucentState& keep = translucentState_;  // (for renderTranslucent)
     keep.fogColor = underwater_ ? waterFogColor_ : std::array<float, 3>{skyState_.horizon[0], skyState_.horizon[1], skyState_.horizon[2]};
     keep.envFog = underwater_ ? std::array<float, 2>{waterFogStart_, waterFogEnd_} : std::array<float, 2>{envFogStart_, envFogEnd_};  // (the dimension's own fog, if it has one)
@@ -276,11 +282,12 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
     gl::Uniform1i(uLightmap_, 2);
     gl::Uniform1f(uInstanced_, 0.0f);
 
+    step.emplace("draw: walk round");
     const Frustum frustum = extractFrustum(viewProj);
     lastViewProj_ = viewProj;
     lastFrustum_ = frustum;
     lastCameraPos_ = {camera.x, camera.y, camera.z};
-    const float reach = (static_cast<float>(drawRadius(renderDistance)) + 1.0f) * 16.0f + 16.0f;
+    const float reach = (static_cast<float>(shownRadius(renderDistance)) + 1.0f) * 16.0f + 16.0f;
     visible_.clear();
     // Inside solid rock there is no air to walk out of, and the game then draws everything in view (as the game itself does: it turns its
     // own cave culling off when the camera is inside a solid block).
@@ -289,14 +296,19 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
         const Block eyeBlock = level_.block(static_cast<int>(std::floor(camera.x)), static_cast<int>(std::floor(camera.y)), static_cast<int>(std::floor(camera.z)));
         if (blockRegistry().state(eyeBlock).has(kStateOpaqueCube)) occlusionNow = false;
     }
-    if (lowMemory_ && facingTick_++ % 10 == 0) refreshFacing(camera);
-    if (occlusionNow && lowMemory_ && reachTick_++ % 10 == 0) refreshReach(camera, reach);
+    if (lowMemory_ && facingTick_++ % 10 == 5) refreshFacing(camera);
+    if (occlusionNow && lowMemory_ && reachTick_++ % 10 == 0) {
+        // (Standing still in a world that is there already, the walk would find the same again: one a second then, after the few that let go of what went out of reach.)
+        const std::array<int, 3> at = {chunkOf(static_cast<int>(std::floor(camera.x))), sectionOf(static_cast<int>(std::floor(camera.y))), chunkOf(static_cast<int>(std::floor(camera.z)))};
+        if (at != reachFrom_ || std::exchange(gridChanged_, false)) reachFrom_ = at, sameReach_ = 0;
+        if (++sameReach_ <= 5 || sameReach_ % 6 == 0) refreshReach(camera, reach);
+    }
+    step.emplace("draw: walk");
     if (occlusionNow) collectVisibleByTraversal(camera, &frustum, reach);
     else collectVisibleByScan(camera, frustum, reach);
-    visibleChunks_.clear();
-    for (const VisibleSection& v : visible_) {
-        visibleChunks_.insert(ChunkPos{v.chunkX, v.chunkZ});
-    }
+    if (visibleChunks_.empty()) visibleChunks_.assign(static_cast<std::size_t>(gridSize_ * gridSize_), {});
+    ++visibleStamp_;
+    for (const VisibleSection& v : visible_) visibleChunks_[gridIndex(v.chunkX, 0, v.chunkZ) / kSectionCount] = {ChunkPos{v.chunkX, v.chunkZ}, visibleStamp_};
     // Water and the like are drawn farthest first (they blend over what is behind them).
     translucentOrder_.clear();
     for (const VisibleSection& v : visible_) {
@@ -411,8 +423,19 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
         const auto fade = [&](const VisibleSection& v) {
             if (const float now = fadeOf(*v.section, seconds); now != faded) gl::Uniform1f(uFade_, faded = now);
         };
+        // (3D: what is far off first, see farWorld; by the distance along the view of a section's nearest corner)
+        const bool twoEyes = farWorld != nullptr && frustumMargin > 0.0f;
+        const auto isNear = [&](const VisibleSection& v) {
+            const auto least = [](float by, float at) { return by * (by > 0.0f ? at : at + 16.0f); };
+            return least(viewProj.m[3], v.ox) + least(viewProj.m[7], v.oy) + least(viewProj.m[11], v.oz) + viewProj.m[15] < 8.0f;
+        };
+        for (int pass = twoEyes ? 0 : 1; pass < 2; ++pass) {
+        const auto passedOver = [&](const VisibleSection& v) { return twoEyes && isNear(v) != (pass == 1); };
+        if (twoEyes) farWorld(pass == 0);
+        gl::Uniform1f(uAlphaCut_, 0.0f);
+        step.emplace("draw: solid");
         for (const VisibleSection& v : visible_) {  // opaque, nearest first: hidden pixels are rejected early
-            if (v.section->opaqueVertices == 0) continue;
+            if (v.section->opaqueVertices == 0 || passedOver(v)) continue;
             if (v.section->page != bound) gl::BindVertexArray(vaoOf(bound = v.section->page));
             gl::Uniform3f(uOffset_, v.ox, v.oy, v.oz);
             fade(v);
@@ -423,9 +446,10 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
                 ++drawCommands;
             });
         }
+        step.emplace("draw: cutout");
         gl::Uniform1f(uAlphaCut_, 0.5f);
         for (const VisibleSection& v : visible_) {
-            if (v.section->cutoutVertices == 0) continue;
+            if (v.section->cutoutVertices == 0 || passedOver(v)) continue;
             if (v.section->page != bound) gl::BindVertexArray(vaoOf(bound = v.section->page));
             gl::Uniform3f(uOffset_, v.ox, v.oy, v.oz);
             fade(v);
@@ -436,6 +460,7 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
                 ++drawCalls;
                 ++drawCommands;
             });
+        }
         }
         if (faded != 1.0f) gl::Uniform1f(uFade_, 1.0f);
         for (const VisibleSection* v : translucentOrder_) {  // (drawn in renderTranslucent)
@@ -470,6 +495,7 @@ void WorldRenderer::setGrid(const SectionKey& key, const GpuSection* section, st
     if (key.y < 0 || key.y >= kSectionCount) return;
     const std::size_t cell = gridIndex(key.x, key.y, key.z);
     gridSection_[cell] = section;
+    if (gridVisibility_[cell] != visibility) gridChanged_ = true;
     gridVisibility_[cell] = visibility;
 }
 
@@ -519,6 +545,13 @@ void WorldRenderer::collectVisibleByTraversal(const Camera& camera, const Frustu
     const int cameraChunkZ = chunkOf(static_cast<int>(std::floor(camera.z)));
     const int cameraSection = std::clamp(sectionOf(static_cast<int>(std::floor(camera.y))), 0, kSectionCount - 1);
     const float reach2 = reach * reach;
+    // Frustum::mayContain for boxes a section big, by their lowest corner: which of a box's corners each plane asks about is worked out once.
+    std::array<std::array<float, 4>, 6> sides{};
+    if (frustum != nullptr) sides = frustum->planes;
+    for (auto& p : sides) p[3] += 16.0f * (std::max(p[0], 0.0f) + std::max(p[1], 0.0f) + std::max(p[2], 0.0f));
+    const auto inView = [&](float x, float y, float z) {
+        return std::all_of(sides.begin(), sides.end(), [&](const std::array<float, 4>& p) { return p[0] * x + p[1] * y + p[2] * z + p[3] >= 0.0f; });
+    };
 
     if (++traversalStamp_ == 0) {  // (the counter wrapped: forget every old mark)
         std::fill(gridStamp_.begin(), gridStamp_.end(), 0u);
@@ -599,9 +632,6 @@ void WorldRenderer::collectVisibleByTraversal(const Camera& camera, const Frustu
             if (ny < 0 || ny >= kSectionCount) continue;
             const int nx = node.x + kDx[f];
             const int nz = node.z + kDz[f];
-            const float cx = static_cast<float>(nx * 16 + 8) - static_cast<float>(camera.x);
-            const float cz = static_cast<float>(nz * 16 + 8) - static_cast<float>(camera.z);
-            if (cx * cx + cz * cz > reach2) continue;  // beyond the render distance
             const auto cell = static_cast<std::uint32_t>(gridIndex(nx, ny, nz));
             const unsigned enteredThrough = 1u << (f ^ 1);
             const unsigned moved = travelled | (1u << f);
@@ -609,13 +639,18 @@ void WorldRenderer::collectVisibleByTraversal(const Camera& camera, const Frustu
                 gridIncoming_[cell] = static_cast<std::uint8_t>(gridIncoming_[cell] | enteredThrough);
                 gridTravelled_[cell] = static_cast<std::uint8_t>(gridTravelled_[cell] & moved);
             } else {
+                if (nx != node.x || nz != node.z) {
+                    const float cx = static_cast<float>(nx * 16 + 8) - static_cast<float>(camera.x);
+                    const float cz = static_cast<float>(nz * 16 + 8) - static_cast<float>(camera.z);
+                    if (cx * cx + cz * cz > reach2) continue;  // beyond the render distance
+                }
                 gridStamp_[cell] = traversalStamp_;
                 // Only the sections in view are walked (and so only they cost anything). That loses nothing that can be seen: a ray through
                 // the view crosses a chain of sections that all touch the view, and the walk can follow it, one face at a time.
                 const float ox = static_cast<float>(nx * 16 - camera.x);
                 const float oy = static_cast<float>(kMinY + ny * 16 - camera.y);
                 const float oz = static_cast<float>(nz * 16 - camera.z);
-                if (frustum != nullptr && !frustum->mayContain({ox, oy, oz}, {ox + 16.0f, oy + 16.0f, oz + 16.0f})) {
+                if (frustum != nullptr && !inView(ox, oy, oz)) {
                     gridIncoming_[cell] = 0;
                     continue;
                 }

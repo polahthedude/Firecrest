@@ -29,6 +29,18 @@ protected:
         const SlotView* h = hovered();
         return menu_.kind() == RemoteMenuKind::Crafter && menu_.carried().isEmpty() && h != nullptr && h->slot->index < 9 && !h->slot->hasItem() ? "|A Lock" : "";
     }
+    // (the trades and the beacon are too wide: they stay at one pixel a unit)
+    [[nodiscard]] bool fillsSecond() const override;
+    [[nodiscard]] std::string titleAbove() const override { return title_; }
+    void settle(std::vector<SlotView>& views) const override;
+    // A large chest there: three of its rows at a time beside a scroll bar at the screen's edge.
+    [[nodiscard]] bool scrollsChest() const { return filling() && menu_.kind() == RemoteMenuKind::Chest && menu_.rows() > 3; }
+    void scrollChestTo(double y);
+    int chestRow_ = 0;
+    bool chestScrolling_ = false;
+    [[nodiscard]] Rect enchantRow(int button) const;  // an offer's button on the screen
+    [[nodiscard]] Rect cutCell(int shown) const;      // the `shown`-th recipe or pattern in view
+    [[nodiscard]] int cutBarHeight() const { return filling() ? 50 : 58; }
     void init() override;
     ContainerMenu& menu() override { return menu_; }
     std::vector<SlotView> slotViews() override;

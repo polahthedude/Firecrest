@@ -1,8 +1,11 @@
 #pragma once
 
 #include "falcon/world/block_registry.hpp"
+#include "falcon/world/chunk.hpp"
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -55,7 +58,21 @@ public:
 
     // How far `box` (in world space) may move along `axis` by `d` before it hits a filled cell of this shape when the
     // block sits at (bx, by, bz): VoxelShape.collide of the game, including its 1e-7 tolerances.
-    [[nodiscard]] double collide(int axis, const Aabb& box, double d, int bx, int by, int bz) const;
+    [[nodiscard]] double collide(int axis, const Aabb& box, double d, int bx, int by, int bz) const {
+        if (!isUnitCube()) return collideCells(axis, box, d, bx, by, bz);
+        // The same for one whole block, which nearly all are: collideCells' steps with 0 and 1 for its lines.
+        if (std::abs(d) < 1.0e-7) return 0.0;
+        const int offset[3] = {bx, by, bz}, a1 = (axis + 1) % 3, a2 = (axis + 2) % 3;
+        const double o1 = static_cast<double>(offset[a1]), o2 = static_cast<double>(offset[a2]), o = static_cast<double>(offset[axis]);
+        if (box.min(a1) + 1.0e-7 >= o1 + 1.0 || box.max(a1) - 1.0e-7 < o1 || box.min(a2) + 1.0e-7 >= o2 + 1.0 || box.max(a2) - 1.0e-7 < o2) return d;
+        if (d > 0.0) {
+            const double front = box.max(axis), gap = o - front;
+            return front - 1.0e-7 < o && gap >= -1.0e-7 ? std::min(d, gap) : d;
+        }
+        const double front = box.min(axis), gap = o + 1.0 - front;
+        return front + 1.0e-7 >= o + 1.0 && gap <= 1.0e-7 ? std::max(d, gap) : d;
+    }
+    [[nodiscard]] double collideCells(int axis, const Aabb& box, double d, int bx, int by, int bz) const;  // (any shape's)
     // Whether `box` overlaps a filled cell of the shape placed at (bx, by, bz) by more than a sliver.
     [[nodiscard]] bool intersects(const Aabb& box, int bx, int by, int bz) const;
     // The filled cells merged into as few boxes as a greedy sweep finds, in block space (a stair is two boxes).
@@ -112,7 +129,12 @@ public:
     [[nodiscard]] std::size_t shapeCount() const { return shapes_.size(); }
 
     [[nodiscard]] VoxelShape shape(Block b) const;
+    // shape(b).empty() and .isLarge(), without making the shape.
+    [[nodiscard]] bool isEmpty(Block b) const { return (recordOf(b).flags & VoxelShape::kEmpty) != 0; }
+    [[nodiscard]] bool isLarge(Block b) const { return (recordOf(b).flags & VoxelShape::kLarge) != 0; }
     [[nodiscard]] VoxelShape unitCube() const { return view(unitCube_); }
+    // Whether a section holds a kind of block with a large shape (or may: one of more than 256 kinds). Kept in the section. Main thread only.
+    [[nodiscard]] bool anyLarge(const SectionData& s) const { return s.large >> 1 == number_ ? (s.large & 1) != 0 : lookForLarge(s); }
     // Convenience for selection and tests: the block's collision as merged boxes in block space.
     [[nodiscard]] std::vector<Aabb> boxes(Block b) const;
 
@@ -137,9 +159,17 @@ private:
         float bounce = 0.0f;
         float reduction = 0.0f;
     };
+    [[nodiscard]] const Record& recordOf(Block b) const {
+        const auto id = static_cast<std::size_t>(stateId(b));
+        return shapes_[id < stateShape_.size() ? stateShape_[id] : emptyShape_];
+    }
     [[nodiscard]] VoxelShape view(std::uint16_t index) const;
     [[nodiscard]] const Special* special(Block b) const;
 
+    [[nodiscard]] bool lookForLarge(const SectionData& s) const;
+    [[nodiscard]] static std::uint8_t nextNumber();
+
+    std::uint8_t number_ = nextNumber();  // 1 to 127: which table a section was asked about
     bool fromGameData_ = false;
     std::vector<Record> shapes_;
     std::vector<float> coords_;

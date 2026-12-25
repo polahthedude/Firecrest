@@ -88,7 +88,7 @@ public:
             char* inflated = stbi_zlib_decode_malloc(reinterpret_cast<const char*>(data), static_cast<int>(size), &out);
             if (inflated == nullptr) return std::nullopt;
             raw.assign(reinterpret_cast<unsigned char*>(inflated), reinterpret_cast<unsigned char*>(inflated) + out);
-            std::free(inflated);
+            stbi_image_free(inflated);
         } else if (compression == 1) {
             auto un = gunzip(data, size);
             if (!un) return std::nullopt;

@@ -1,0 +1,64 @@
+; The world's quads as c3d_gl.cpp's readQuads leaves them in memory: v0 = x, y, z (s16, 1/1024ths of a block; w comes as 1), v1 = u, v (s16, from
+; -32768 up), v2 = sky light, block light, v3 = r, g, b, and 1 (0 for a quad that needs its picture on its own: it repeats, or is part clear).
+; It runs for every corner of the world, twice with 3D on, and that is most of the GPU's time (2026-12-25: 68 ns a corner and eye, with pixels or
+; without): what can be worked out once a section or a quad is there (c3d_gl.cpp's setSection) and not here.
+; With `mixed`, the quads with a 0 are drawn as four times the same point: nothing. With ownPicture, only those are drawn; their light has bits
+; of the picture's number over it. The colour's alpha is the fog, by the distance from the camera, as OpenGL's shader has it: a plane that is nearly
+; that over the section, or (farFog off) the distance itself where a plane would be seen to be off.
+; eye.x: how far this eye's picture is moved (c3d_gl.cpp's presenter sets it; first, so that it is the same register in every program).
+.fvec eye
+.fvec toClip[4]     ; (from 1/1024ths of a block from the section's corner)
+.fvec deep          ; by how much of eye.x a corner is moved, as another row
+.fvec fogPlane
+.fvec place         ; the section's corner from the camera, in 1/1024ths; w: 0
+.fvec pictures      ; x, y: u and v's scale
+.fvec fog           ; x, y: the haze is distance * x + y; z, w: the medium's (from 1/1024ths)
+.bool ownPicture, mixed, farFog
+.constf k0(0.0, 1.0, 32768.0, 0.03125)          ; half a texel of the light map
+.constf k1(0.015625, 64.0, 0.015625, 0.003921568627)   ; 1/64, 64, the light's scale: 15/16/60, 1/255
+
+.out outpos position
+.out outtc0 texcoord0
+.out outtc1 texcoord1
+.out outclr color
+
+.proc main
+    mov r0, v0
+    mov r2.xy, v2.xyyy
+    ifu mixed
+        mov r3.w, v3.wwww   ; (an instruction reads one input)
+        mul r0.xyz, r3.wwww, v0
+    .end
+    ifu ownPicture
+        mul r3.xy, k1.xxxx, r2.xyyy
+        flr r3.xy, r3.xyyy
+        mul r3.xy, k1.yyyy, r3.xyyy
+        add r2.xy, r2.xyyy, -r3.xyyy
+    .end
+    dp4 outpos.x, toClip[0], r0
+    dp4 r7.y, toClip[1], r0
+    dp4 r7.x, deep, r0
+    dp4 outpos.z, toClip[2], r0
+    dp4 outpos.w, toClip[3], r0
+    add r1.xy, k0.zzzz, v1.xyyy
+    mad outpos.y, r7.xxxx, eye.xxxx, r7.yyyy
+    mul r2.xy, k1.zzzz, r2.xyyy
+    ; (all four parts of every output are written, once: with one left out the real GPU stands still for good, and the emulator says nothing)
+    mul outtc0, pictures.xyyy, r1.xyyy
+    add outtc1, k0.wwww, r2.xyyy
+    ifu farFog
+        dp4 r6.x, fogPlane, r0
+    .else
+        add r5.xyz, place, r0
+        dp3 r6.x, r5, r5
+        rsq r6.y, r6.xxxx
+        mul r6.x, r6.xxxx, r6.yyyy
+        mul r6.xy, fog.xzzz, r6.xxxx
+        add r6.xy, fog.ywww, r6.xyyy
+        max r6.x, r6.xxxx, r6.yyyy
+        max r6.x, k0.xxxx, r6.xxxx
+    .end
+    mul outclr.xyz, k1.wwww, v3.xyzz
+    min outclr.w, k0.yyyy, r6.xxxx
+    end
+.end

@@ -110,7 +110,13 @@ std::string numberFormat(const net::NumberFormat& f) {  // (as Scoreboard keeps 
 
 worldgen::BiomeId GameSession::madeBiomeAt(int x, int y, int z) const {
     const worldgen::OverworldGenerator* generator = activeGenerator();
-    return generator != nullptr ? generator->biomeAt(x, y, z) : flatWorld_.biome;
+    if (generator == nullptr) return flatWorld_.biome;
+    // A chunk that is there holds its cells' biomes: working one out from the noises took natural spawning tens of ms a tick on a console.
+    const worldgen::BiomeSource::QuartPos cell = generator->biomeSource().zoom(x, y, z);
+    if (const Chunk* c = remote_ ? nullptr : renderer_.level().chunk({cell.x >> 2, cell.z >> 2}); c != nullptr && c->biomes) {
+        return static_cast<worldgen::BiomeId>(c->biomes->at((cell.x & 3) * 4, cell.y * 4, (cell.z & 3) * 4));
+    }
+    return generator->biomeAt(x, y, z);
 }
 
 const worldgen::BiomeInfo* GameSession::biomeAt(int x, int y, int z) const {

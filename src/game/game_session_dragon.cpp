@@ -1,5 +1,6 @@
 // GameSession: the fight in the End. The first time the player arrives the Ender Dragon is there, with an end crystal on top of each of the ten pillars; the crystals heal it; when it is
 // dead the exit portal opens at the middle of the island, with the dragon egg above it. (EnderDragonFight, in a simpler form: the phases of the dragon are in world/mob.cpp.)
+#include "falcon/platform/second_screen.hpp"
 #include "falcon/game/game_session.hpp"
 #include "falcon/util/log.hpp"
 
@@ -285,7 +286,7 @@ void GameSession::drawOneBossBar(GuiGraphics& g, int guiWidth, int y, const std:
 }
 
 void GameSession::drawBossBar(GuiGraphics& g, int guiWidth, int) {
-    int y = 12;
+    int y = secondScreen.there() ? 28 : 12;  // (under the level's number there)
     for (const CustomBossbar& b : bossbars_) {  // (the custom bars the player is shown, 19 apart)
         if (!b.visible || !b.player) continue;
         drawOneBossBar(g, guiWidth, y, b.name, b.color, b.style, b.max > 0 ? static_cast<float>(b.value) / static_cast<float>(b.max) : 0.0f);

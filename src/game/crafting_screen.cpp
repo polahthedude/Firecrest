@@ -209,7 +209,7 @@ void CraftingScreen::build() {
 
 void CraftingScreen::showCategory(int category) {
     category_ = (category + kCategories) % kCategories;
-    scroll_ = 0;
+    scroll_ = 0, chosen_ = 0;
     focusFirst();
 }
 
@@ -237,7 +237,7 @@ void CraftingScreen::craft(Group& group) {
     give(slots, match->result, match->remainders);
     if (services_.session->filteringCraftable()) {  // the filtered strip drops what can no longer be made: sorted again (this group is gone from it)
         build();
-        scroll_ = std::clamp(scroll_, 0, std::max(0, static_cast<int>(all_[static_cast<std::size_t>(category_)].size()) - strip_));
+        scroll_ = std::clamp(scroll_, 0, mostScroll());
         return;
     }
     // What can be made now: the same cell stays under the pointer, but its group's state (and the others') is worked out again.
@@ -323,11 +323,42 @@ void CraftingScreen::showType(int type) {
             }
         }
     }
-    scroll_ = 0;
+    scroll_ = 0, chosen_ = 0;
     focusFirst();
 }
 
+std::vector<int> CraftingScreen::offered() const {
+    std::vector<int> slots;
+    if (services_.session == nullptr) return slots;
+    for (int i = 0; i < kMainSlots; ++i) {
+        if (allowed(services_.session->inventory().item(i))) slots.push_back(i);
+    }
+    return slots;
+}
+
+int CraftingScreen::mostScroll() const {
+    if (!filling()) return std::max(0, cells() - strip_);
+    return std::max(0, (cells() + rowOf() - 1) / rowOf() - kSecondRows) * rowOf();
+}
+
+void CraftingScreen::scrollBarTo(double y) {
+    const int steps = mostScroll() / rowOf();
+    scroll_ = std::clamp(static_cast<int>((y - kSecondBar.y) / kSecondBar.height * (steps + 1)), 0, steps) * rowOf();
+}
+
+CraftingScreen::Group* CraftingScreen::picked() {
+    auto& list = all_[static_cast<std::size_t>(category_)];
+    if (type_ != 0 || list.empty()) return nullptr;
+    chosen_ = std::clamp(chosen_, 0, static_cast<int>(list.size()) - 1);
+    return &list[static_cast<std::size_t>(chosen_)];
+}
+
 void CraftingScreen::init() {
+    if (filling()) {
+        strip_ = kSecondCols * kSecondRows;
+        scroll_ = std::clamp(scroll_ / rowOf() * rowOf(), 0, mostScroll());
+        return;
+    }
     const int h = kTabH + kBodyH;
     const int side = grid_ == 3 ? 12 : 0;  // (room for the type tabs at the left)
     // On a narrow screen the strip shows fewer cells, and the two boxes under it go from equal halves to just what is in them.
@@ -345,14 +376,22 @@ int CraftingScreen::tabCount() const { return type_ == 0 ? kCategories : static_
 Rect CraftingScreen::body() const { return {panel_.x, panel_.y + kTabH - 2, panel_.width, kBodyH + 2}; }
 
 Rect CraftingScreen::tab(int category) const {
+    if (filling()) return secondTab(category);
     return consoleTabRect(body(), type_ == 0 ? kCategories : 4, category, kTabH - 2);
 }
 
 Rect CraftingScreen::sideTab(int type) const {
+    if (filling()) return secondType(type);
     return {panel_.x - 26, panel_.y + kTabH + 4 + type * 30, 26, 28};
 }
 
 Rect CraftingScreen::invCell(int slot) const {
+    if (filling()) {  // (four in a row right of the grid; nowhere when the tab does not take it or it is out of view)
+        const std::vector<int> slots = offered();
+        const int at = static_cast<int>(std::find(slots.begin(), slots.end(), slot) - slots.begin()) - scroll_;
+        if (at < 0 || at + scroll_ >= static_cast<int>(slots.size()) || at >= 4 * kSecondRows) return {};
+        return secondCell(at / 4 * kSecondCols + 4 + at % 4);
+    }
     const int rightX = panel_.x + 6 + leftW_ + 4;
     const int row = slot < 9 ? 3 : (slot - 9) / 9, col = slot % 9;
     const int lowY = panel_.y + kTabH - 2 + 72;
@@ -360,20 +399,24 @@ Rect CraftingScreen::invCell(int slot) const {
 }
 
 Rect CraftingScreen::gridCell(int cell) const {
+    if (filling()) return secondCell(cell / 3 * kSecondCols + cell % 3);
     const int lowY = panel_.y + kTabH - 2 + 72;
     return {panel_.x + 6 + pad_ + (cell % 3) * 18, lowY + 16 + (cell / 3) * 18, 18, 18};
 }
 
 Rect CraftingScreen::resultCell() const {
+    if (filling()) return kSecondCraft;
     const int lowY = panel_.y + kTabH - 2 + 72;
     return {panel_.x + 6 + pad_ + 82, lowY + 16 + 27 - 13, 26, 26};
 }
 
 Rect CraftingScreen::filterButton() const {
+    if (filling()) return kSecondFilter;
     return {panel_.x + panel_.width - 32, panel_.y + kTabH + 2, 26, 16};  // (clear of the centred category title on the narrowest panel)
 }
 
 Rect CraftingScreen::stripCell(int visibleIndex) const {
+    if (filling()) return secondCell(visibleIndex);
     return {panel_.x + 10 + visibleIndex * kCell, panel_.y + kTabH + 24, kCell, kCell};
 }
 
@@ -398,10 +441,16 @@ void CraftingScreen::addNavTargets(std::vector<NavTarget>& out) {
         const auto& list = all_[static_cast<std::size_t>(category_)];
         for (int i = 0; i < strip_ && scroll_ + i < static_cast<int>(list.size()); ++i) out.push_back({stripCell(i)});
         out.push_back({filterButton()});
+        if (filling() && !list.empty()) {
+            out.push_back({kSecondCraft});
+            if (const Group* g = picked(); g != nullptr && g->variants.size() > 1) out.push_back({kSecondBack}), out.push_back({kSecondNext});
+        }
     } else {
         for (int i = 0; i < 9; ++i) out.push_back({gridCell(i)});
         out.push_back({resultCell()});
-        for (int i = 0; i < kMainSlots; ++i) out.push_back({invCell(i)});
+        for (int i = 0; i < kMainSlots; ++i) {
+            if (const Rect r = invCell(i); r.width > 0) out.push_back({r});
+        }
     }
     for (int c = 0; c < tabCount(); ++c) out.push_back({tab(c)});
     if (grid_ == 3) {
@@ -410,7 +459,8 @@ void CraftingScreen::addNavTargets(std::vector<NavTarget>& out) {
 }
 
 bool CraftingScreen::focusFirst() {
-    const Rect r = type_ == 0 ? stripCell(0) : invCell(9);
+    Rect r = type_ == 0 ? stripCell(0) : invCell(9);
+    if (filling() && type_ != 0) r = secondCell(4);
     navigator_.pointAt(r.x + r.width / 2.0, r.y + r.height / 2.0);
     return true;
 }
@@ -423,8 +473,17 @@ bool CraftingScreen::keyPressed(int key, int mods) {
             showCategory(category_ + ((mods & 1) != 0 ? -1 : 1));
         } else {
             category_ = (category_ + ((mods & 1) != 0 ? -1 : 1) + tabCount()) % tabCount();
+            scroll_ = 0;
         }
         return true;
+    }
+    if (filling()) {  // (past the last row in view: the next one)
+        double px = 0.0, py = 0.0;
+        navigator_.pointerPosition(px, py);
+        const bool over = px >= secondCell(type_ == 0 ? 0 : 4).x && px < kSecondBar.x;
+        if (key == kDown && over && scroll_ < mostScroll() && py >= secondCell(2 * kSecondCols).y && py < kSecondBar.y + kSecondBar.height) return scroll_ += rowOf(), true;
+        if (key == kUp && over && scroll_ > 0 && py >= kSecondBar.y && py < secondCell(kSecondCols).y) return scroll_ -= rowOf(), true;
+        return Screen::keyPressed(key, mods);
     }
     if (type_ != 0) return Screen::keyPressed(key, mods);
     if (const int g = pointerGroup(); g >= 0) {
@@ -453,7 +512,25 @@ bool CraftingScreen::mouseClicked(double x, double y, int button) {
         if (in(tab(c))) {
             navigator_.playButtonClick();
             if (type_ == 0) showCategory(c);
-            else category_ = c;
+            else category_ = c, scroll_ = 0;
+            return true;
+        }
+    }
+    if (filling() && button == 0 && kSecondBar.contains(x, y)) {
+        barHeld_ = true, scrollBarTo(y);
+        return true;
+    }
+    if (Group* group = filling() ? picked() : nullptr; group != nullptr) {
+        if (kSecondCraft.contains(x, y)) return craft(*group), true;
+        if (group->variants.size() > 1 && (kSecondBack.contains(x, y) || kSecondNext.contains(x, y))) {
+            step(*group, kSecondNext.contains(x, y) ? 1 : -1);
+            navigator_.playButtonClick();
+            return true;
+        }
+        if (const int g = groupAt(x, y); g >= 0 && (g != chosen_ || button != 0)) {
+            if (g == chosen_) group->shown = (group->shown + 1) % static_cast<int>(group->variants.size());  // (Y: the group's next)
+            chosen_ = g;
+            navigator_.playButtonClick();
             return true;
         }
     }
@@ -475,7 +552,7 @@ bool CraftingScreen::mouseClicked(double x, double y, int button) {
         services_.session->setFilteringCraftable(!services_.session->filteringCraftable());
         navigator_.playButtonClick();
         build();
-        scroll_ = 0;
+        scroll_ = 0, chosen_ = 0;
         return true;
     }
     if (const int g = groupAt(x, y); g >= 0 && button == 0) {
@@ -485,7 +562,18 @@ bool CraftingScreen::mouseClicked(double x, double y, int button) {
     return Screen::mouseClicked(x, y, button);
 }
 
+void CraftingScreen::mouseDragged(double x, double y) {
+    if (barHeld_) return scrollBarTo(y);
+    Screen::mouseDragged(x, y);
+}
+
+void CraftingScreen::mouseReleased(double x, double y, int button) {
+    barHeld_ = false;
+    Screen::mouseReleased(x, y, button);
+}
+
 bool CraftingScreen::mouseScrolled(double x, double y, double dy) {
+    if (filling()) return scroll_ = std::clamp(scroll_ - (dy > 0 ? rowOf() : -rowOf()), 0, mostScroll()), true;
     if (const int g = groupAt(x, y); g >= 0) {  // over a cell: its variants
         Group& group = all_[static_cast<std::size_t>(category_)][static_cast<std::size_t>(g)];
         group.shown = std::clamp(group.shown + (dy < 0 ? 1 : -1), 0, static_cast<int>(group.variants.size()) - 1);
@@ -558,7 +646,139 @@ void CraftingScreen::renderType(GuiGraphics& g, ItemIcons& icons) {
     drawInventory(g, icons);
 }
 
+void CraftingScreen::renderSecond(GuiGraphics& g, int mouseX, int mouseY) {
+    ItemIcons& icons = services_.session->itemIcons();
+    const auto& modes = typeModes()[static_cast<std::size_t>(type_)];
+    const auto itemNamed = [&](const char* name) { return ItemStack(itemRegistry().find(name).value_or(Item::Air), 1); };
+    consoleGround(g, width_, height_);
+    if (grid_ == 3) {
+        for (int t = 0; t < kTypes; ++t) {
+            const Rect r = secondType(t);
+            consoleCell(g, r, t == type_ ? 1 : 0);
+            drawItemStack(g, icons, itemNamed(kTypeIcons[static_cast<std::size_t>(t)]), r.x + 1, r.y);
+        }
+    } else {
+        g.text(text("container.crafting"), 5.0f, 5.0f, kDark, false);
+    }
+    const std::string title = type_ == 0 ? kNames[static_cast<std::size_t>(category_)] : modes[static_cast<std::size_t>(category_)].title;
+    g.text(title, static_cast<float>(width_ / 2 - g.textWidth(title) / 2), 20.0f, kDark, false);
+
+    // The list, and under it what the Craft button makes.
+    const auto item = [&](const Rect& r, const ItemStack& stack, bool faded) {
+        drawItemStack(g, icons, stack, r.x + 1, r.y + 1);
+        if (faded) g.fill(r.x + 1, r.y + 1, r.x + r.width, r.y + r.height, 0x90C6C6C6u);
+    };
+    const auto square = [&](const Rect& r) { slot(g, r.x, r.y, r.width + 1); };
+    ItemStack result;
+    bool ok = false;
+    if (type_ == 0) {
+        const auto& list = all_[static_cast<std::size_t>(category_)];
+        if (const int at = groupAt(mouseX, mouseY); at >= 0) chosen_ = at;
+        const Group* group = picked();
+        for (int i = 0; i < strip_; ++i) square(secondCell(i));
+        for (int i = 0; i < strip_ && scroll_ + i < static_cast<int>(list.size()); ++i) {
+            const Group& each = list[static_cast<std::size_t>(scroll_ + i)];
+            item(secondCell(i), each.variants[static_cast<std::size_t>(each.shown)].result, !each.craftable);
+        }
+        if (const int at = chosen_ - scroll_; group != nullptr && at >= 0 && at < strip_) chosen(g, secondCell(at).x, secondCell(at).y, 18, 18);
+        if (group != nullptr) {
+            const Option& option = group->variants[static_cast<std::size_t>(group->shown)];
+            result = option.result, ok = craftable(option);
+            if (group->variants.size() > 1) {
+                const bool back = group->shown > 0, next = group->shown + 1 < static_cast<int>(group->variants.size());
+                consoleCell(g, kSecondBack, back ? 1 : 0), consoleCell(g, kSecondNext, next ? 1 : 0);
+                g.text("<", static_cast<float>(kSecondBack.x + 9), static_cast<float>(kSecondBack.y + 5), kDark, false);
+                g.text(">", static_cast<float>(kSecondNext.x + 9), static_cast<float>(kSecondNext.y + 5), kDark, false);
+            }
+        }
+        const bool filtering = services_.session->filteringCraftable();
+        g.blitSprite(std::string("recipe_book/") + (filtering ? "filter_enabled" : "filter_disabled") + (kSecondFilter.contains(mouseX, mouseY) ? "_highlighted" : ""), kSecondFilter.x, kSecondFilter.y, 26, 16);
+    } else {
+        Inventory& inventory = services_.session->inventory();
+        const std::vector<int> slots = offered();
+        scroll_ = std::min(scroll_, mostScroll());
+        for (int i = 0; i < 9; ++i) {
+            square(gridCell(i));
+            if (const int s = placed_[static_cast<std::size_t>(i)]; s >= 0) item(gridCell(i), inventory.item(s).copyWithCount(1), false);
+        }
+        g.fill(59, 54, 65, 57, 0xFF707070u);  // (an arrow from what there is to the grid)
+        for (int i = 0; i < 4; ++i) g.fill(58 - i, 52 + i, 59 - i, 59 - i, 0xFF707070u);
+        for (int i = 0; i < 4 * kSecondRows; ++i) square(secondCell(i / 4 * kSecondCols + 4 + i % 4));
+        for (int i = 0; i < 4 * kSecondRows && scroll_ + i < static_cast<int>(slots.size()); ++i) {
+            const int s = slots[static_cast<std::size_t>(scroll_ + i)];
+            item(invCell(s), inventory.item(s), usedOf(s) >= inventory.item(s).count);
+        }
+        result = placedResult(), ok = !result.isEmpty();
+    }
+    const int rows = mostScroll() / rowOf() + kSecondRows, thumb = std::max(14, kSecondBar.height * kSecondRows / rows);
+    const int thumbY = mostScroll() == 0 ? 0 : (kSecondBar.height - thumb) * scroll_ / mostScroll();
+    consoleWideBar(g, kSecondBar.x, kSecondBar.y, kSecondBar.width, kSecondBar.height, kSecondBar.y + thumbY, thumb);
+    consoleCell(g, kSecondCraft, ok ? 2 : 0);
+    if (!result.isEmpty()) drawItemStack(g, icons, result, kSecondCraft.x + 4, kSecondCraft.y + 1);
+    g.text("Craft", static_cast<float>(kSecondCraft.x + kSecondCraft.width / 2 - g.textWidth("Craft") / 2), static_cast<float>(kSecondCraft.y + 5), ok ? 0xFFFFFFFFu : 0xFFC0C0C0u, true);
+    for (int c = 0; c < tabCount(); ++c) {
+        const Rect r = secondTab(c);
+        consoleCell(g, r, c == category_ ? 1 : 0);
+        drawMenuPicture(g, icons, type_ == 0 ? kPictures[static_cast<std::size_t>(c)] : "", itemNamed(type_ == 0 ? kIcons[static_cast<std::size_t>(c)] : modes[static_cast<std::size_t>(c)].icon), r.x + 3, r.y + 1);
+    }
+}
+
+// On the first screen: the chosen recipe on its grid (red with "!" where the inventory lacks something), what it makes, and how many there are.
+void CraftingScreen::renderAbove(GuiGraphics& g, int width, int, const FrameTime&) {
+    if (!filling() || services_.session == nullptr) return;
+    ItemIcons& icons = services_.session->itemIcons();
+    Inventory& inventory = services_.session->inventory();
+    std::vector<Cell> cells;
+    ItemStack result;
+    int across = grid_;
+    if (const Group* group = picked(); group != nullptr) {
+        const Option& option = group->variants[static_cast<std::size_t>(group->shown)];
+        cells = plan(option), result = option.result;
+    } else if (type_ != 0) {
+        across = 3;
+        for (const int s : placed_) cells.push_back(s < 0 ? Cell{} : Cell{true, s, inventory.item(s).copyWithCount(1)});
+        result = placedResult();
+    } else {
+        return;
+    }
+    const std::string name = result.isEmpty() ? typeModes()[static_cast<std::size_t>(type_)][static_cast<std::size_t>(category_)].title : itemDisplayName(result, services_.language);
+    const bool big = 2 * g.textWidth(name) <= width - 40;
+    const int w = std::max(232, (big ? 2 : 1) * g.textWidth(name) + 24), x = (width - w) / 2, y = 24;
+    consolePanel(g, x, y, w, 150);
+    if (big) bigText(g, name, width / 2 - g.textWidth(name), y + 17, kDark, false);
+    else g.text(name, static_cast<float>(width / 2 - g.textWidth(name) / 2), static_cast<float>(y + 13), kDark, false);
+    g.pushPose();
+    g.pose().translate(static_cast<float>(width / 2 - 104), static_cast<float>(y + 32)).scale(2.0f);
+    bool ok = !result.isEmpty();
+    const int off = across == 3 ? 0 : 9;
+    for (int i = 0; i < across * across; ++i) {
+        const Cell& c = cells[static_cast<std::size_t>(i)];
+        const int cx = off + i % across * 18, cy = off + i / across * 18;
+        const bool lacking = c.used && c.slot < 0;
+        slot(g, cx, cy, 18, lacking ? 0xFFE07070u : 0xFF8B8B8Bu);
+        if (c.used) drawItemStack(g, icons, c.shown, cx + 1, cy + 1);
+        if (lacking) missing(g, cx, cy);
+        ok = ok && !lacking;
+    }
+    g.fill(60, 25, 68, 29, 0xFF707070u);
+    for (int i = 0; i < 5; ++i) g.fill(68 + i, 22 + i, 69 + i, 32 - i, 0xFF707070u);
+    slot(g, 78, 14, 26, ok || result.isEmpty() ? 0xFF8B8B8Bu : 0xFFE07070u);
+    if (!result.isEmpty()) drawItemStack(g, icons, result, 83, 19);
+    g.popPose();
+    if (result.isEmpty()) return;
+    int have = 0;
+    for (int i = 0; i < kMainSlots; ++i) {
+        if (inventory.item(i).item == result.item) have += inventory.item(i).count;
+    }
+    const std::string count = "You have " + std::to_string(have);
+    g.text(count, static_cast<float>(width / 2 + 78 - g.textWidth(count) / 2), static_cast<float>(y + 120), kDark, false);
+}
+
 void CraftingScreen::render(GuiGraphics& g, int mouseX, int mouseY, const FrameTime& time) {
+    if (filling()) {
+        if (services_.session != nullptr) renderSecond(g, mouseX, mouseY);
+        return Screen::render(g, mouseX, mouseY, time);
+    }
     ui().drawBackdrop(g, width_, height_, time.deltaTicks);
     if (services_.session == nullptr) return;
     ItemIcons& icons = services_.session->itemIcons();

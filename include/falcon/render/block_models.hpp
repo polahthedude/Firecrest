@@ -73,6 +73,8 @@ public:
     // The layer of a block texture ("ns:block/stone", "block/stone"); a magenta layer if it is missing. "entity/experience/experience_orb#3/4" is cell 3
     // (left to right, then down) of a picture cut into 4 x 4 cells.
     std::uint16_t layerFor(const std::string& texture) const;
+    [[nodiscard]] std::uint32_t plainColor(std::uint16_t layer) const override { return layer < plain_.size() ? plain_[layer].load(std::memory_order_relaxed) : 0xFFFFFF; }
+    [[nodiscard]] std::uint16_t plainLayer() const override { return plainLayer_; }
     [[nodiscard]] RenderType layerType(std::uint16_t layer) const;
     [[nodiscard]] Image layerImage(std::uint16_t layer) const;
     [[nodiscard]] std::size_t layerCount() const;
@@ -164,6 +166,15 @@ public:
     // Every quad of a block entity block's cell drawn in that pose (in block units of the cell); empty for a block that has no such renderer.
     [[nodiscard]] std::vector<ModelQuad> posedQuads(Block block, const BlockEntityPose& pose) const;
 
+    // An item the game draws with code (the "special" models of items/*.json): its type ("chest", "shield", "copper_golem_statue" ...) with the
+    // colour or kind, the picture and the pose the definition names, taken by `at` (the definition's transformation, 3 x 4) into the item's cube.
+    // The stack gives a shield's and a banner's colours and patterns, a pot's sherds and a head's skin. Empty for a type that is not known.
+    struct SpecialItem {
+        std::string type, detail, texture, pose;
+        std::array<double, 12> at{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    };
+    [[nodiscard]] std::vector<ExtraQuad> specialItemQuads(const SpecialItem& item, const ItemStack* stack) const;
+
 private:
     struct RawModel;
     struct VariantSpec {
@@ -193,6 +204,7 @@ private:
         std::string texture;
     };
     using PartAdjust = std::function<void(const std::string& name, PartPose& pose)>;
+    static void headAtRest(const std::string& name, PartPose& pose);
     [[nodiscard]] std::pair<int, int> entityTextureSize(const std::string& texture) const;
     // A block picture's width and height from its PNG header (cached; -1 when it cannot be read).
     [[nodiscard]] std::pair<int, int> blockTextureSize(const std::string& texture) const;
@@ -231,6 +243,10 @@ private:
     mutable std::vector<std::string> headsWanted_;
     mutable std::vector<std::vector<Image>> layerMips_;  // per layer: its picture, and its mip chain made the way the game makes it
     mutable std::vector<RenderType> layerTypes_;
+    mutable std::array<std::atomic<std::uint32_t>, 4096> plain_{};  // each layer's average colour (read by the meshers without the lock)
+    std::uint16_t plainLayer_ = 0;
+    std::size_t nextAnimation_ = 0, animationsLeft_ = 0;  // (animate)
+    std::uint64_t animatedTick_ = 0;
     mutable std::size_t uploaded_ = 0;
     std::vector<std::uint16_t> replaced_;  // layers below uploaded_ whose picture is another now
     std::uint16_t makeLayer(const std::string& name, int replace) const;  // (under textureMutex_) a new layer, or that one made again

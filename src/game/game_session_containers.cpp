@@ -1334,6 +1334,7 @@ bool GameSession::useBlockContainer(int x, int y, int z) {
         return false;
     }
     const std::array<int, 3> pos = {x, y, z};
+    finishLoot();
     const auto blockedAbove = [this](int bx, int by, int bz) { return registry_->state(renderer_.level().block(bx, by + 1, bz)).has(kStateOpaqueCube); };
     switch (kind) {
         case StorageKind::EnderChest:
@@ -1669,7 +1670,7 @@ std::function<std::shared_ptr<Chunk>(int, int, worldgen::ChunkExtras&)> GameSess
     };
 }
 
-void GameSession::fillGeneratedLoot() {
+void GameSession::fillGeneratedLoot(bool mayWait) {
     {
         const std::lock_guard<std::mutex> lock(lootInbox_->mutex);
         for (auto& [dimension, loot] : lootInbox_->items) {
@@ -1677,7 +1678,7 @@ void GameSession::fillGeneratedLoot() {
         }
         lootInbox_->items.clear();
     }
-    if (pendingLoot_.empty()) return;
+    if (pendingLoot_.empty()) return lootWaits_.clear();
     const Level& level = renderer_.level();
     std::erase_if(pendingLoot_, [&](std::pair<worldgen::ChunkExtras::Loot, int>& p) {
         const auto& l = p.first;
@@ -1714,12 +1715,36 @@ void GameSession::fillGeneratedLoot() {
         if (kind == StorageKind::None || storages_.find({l.x, l.y, l.z}) != nullptr || !loot_) return true;
         exploreOrigin_ = {l.x, l.y, l.z};  // (a treasure map is of the nearest buried treasure from the chest)
         // (rolled before the chest is made: out of memory here, the Wii, and it is tried again next tick instead of staying empty)
-        const std::vector<ItemStack> items = loot_->containerLoot(l.table, storageSlotCount(kind), rng_, &exploreOrigin_);
+        // (a treasure map in it may have to be looked for first: then all the roll did is undone, and it is rolled again from the same numbers)
+        const std::array<int, 3> at = exploreOrigin_;
+        const auto waited = lootWaits_.find(at);
+        std::mt19937 numbers = waited != lootWaits_.end() ? waited->second : rng_;
+        const std::mt19937 before = numbers;
+        const int firstMap = nextMapId_;
+        const auto targets = mapTargets_;
+        const std::size_t previews = mapPreviews_.size();
+        mapsMayWait_ = mayWait, mapWaits_ = false, mapsAsked_ = 0;
+        const std::vector<ItemStack> items = loot_->containerLoot(l.table, storageSlotCount(kind), numbers, &exploreOrigin_);
+        mapsMayWait_ = false;
+        if (mapWaits_) {
+            maps_.erase(maps_.lower_bound(firstMap), maps_.end());
+            nextMapId_ = firstMap, mapTargets_ = targets;
+            mapPreviews_.erase(mapPreviews_.begin() + static_cast<std::ptrdiff_t>(previews), mapPreviews_.end());
+            if (waited == lootWaits_.end()) lootWaits_.emplace(at, before), rng_.discard(1);  // (the next chest is not this one again)
+            return false;
+        }
+        if (waited != lootWaits_.end()) lootWaits_.erase(waited);
+        else rng_ = numbers;
         BlockStorage& storage = storages_.ensure({l.x, l.y, l.z}, kind);
         for (int i = 0; i < static_cast<int>(items.size()); ++i) storage.items.setItem(i, items[static_cast<std::size_t>(i)]);
         if (advancementWaits("player_generates_container_loot")) storage.data.put("OpenedLoot", NbtTag::ofString(l.table));  // (told as the player opens it: openedLoot)
         return true;
     });
+    if (lootWaits_.empty() && !mapSearch_) mapsFound_.clear();
+}
+
+void GameSession::finishLoot() {
+    if (!lootWaits_.empty()) fillGeneratedLoot(false);
 }
 
 namespace {
@@ -1954,7 +1979,7 @@ void GameSession::openCartMenu(int mobId) {
     if (cart == nullptr || !cart->cartItems) return;
     std::shared_ptr<SimpleContainer> items = cart->cartItems;  // (the window keeps them, whatever happens to the cart)
     const bool chest = items->size() == 27;
-    openLocalMenu(chest ? RemoteMenuKind::Chest : RemoteMenuKind::Hopper, chest ? 3 : 0, items.get(), false, services_.language.get(std::string("entity.minecraft.") + cart->species->id), StorageKind::None,
+    openLocalMenu(chest ? RemoteMenuKind::Chest : RemoteMenuKind::Hopper, chest ? 3 : 0, items.get(), false, services_.language.get(std::string("entity.minecraft.") + std::string(cart->species->id)), StorageKind::None,
                   nullptr);
     openCartId_ = mobId;
     remoteMenu_->onRemoved = [this, items, base = std::move(remoteMenu_->onRemoved)] {

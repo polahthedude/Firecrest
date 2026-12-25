@@ -1,5 +1,7 @@
 #pragma once
 
+#include "falcon/util/console.hpp"
+
 #include <filesystem>
 #include <system_error>
 
@@ -10,7 +12,7 @@ namespace falcon {
 // There the old file is removed first (a power cut in between loses it; the .tmp is still whole).
 inline void replaceFile(const std::filesystem::path& from, const std::filesystem::path& to, std::error_code& ec) {
     std::filesystem::rename(from, to, ec);
-#ifdef __wii__
+#ifdef FALCON_CONSOLE
     std::error_code ignored;
     if (ec && std::filesystem::exists(to, ignored)) {
         std::filesystem::remove(to, ec);

@@ -2,6 +2,7 @@
 
 // The small things the parts of GameSession share (game_session*.cpp): the length of a tick, a printf into a string, a little statistics, the light a held item gives.
 #include "falcon/game/game_session.hpp"
+#include "falcon/util/console.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -19,7 +20,7 @@ namespace session {
 inline constexpr double kReach = 5.0;
 inline constexpr double kRepeatDelay = 0.25;  // holding break or place repeats this often
 inline constexpr int kLoadRadius = 3;         // chunks around the spawn that must be ready before play starts (the game's PLAYER_SPAWN ticket, 3)
-#ifdef __wii__
+#ifdef FALCON_CONSOLE
 inline constexpr double kLoadTimeoutSeconds = 300.0;  // (a Wii makes the spawn area in ~100 s: at 30 it opened on empty sky)
 #else
 inline constexpr double kLoadTimeoutSeconds = 30.0;  // the game's client wait timeout (LevelLoadTracker.CLIENT_WAIT_TIMEOUT_MS)
@@ -45,16 +46,26 @@ using falcon::potionColor;
 int mapIdOf(const ItemStack& stack);  // a filled map's map_id, -1 for none (game_session_maps.cpp)
 void dressPotion(ItemStack& stack);  // a potion's name and colour from its kind (game_session_containers.cpp)
 
-// FALCON_LOW_MEM=1: a console-sized budget for measuring (one worker, no LODs, a 4 MB chunk cache; see world_renderer.hpp).
+// FALCON_LOW_MEM=1: a console-sized budget for measuring (no LODs, a 4 MB chunk cache; see world_renderer.hpp).
 inline bool lowMemory() { static const bool on = std::getenv("FALCON_LOW_MEM") != nullptr; return on; }
+
+// FALCON_WORKERS=n: how many threads make chunks with FALCON_LOW_MEM. Little memory and few cores are two things: the Wii has one core (1, the
+// default), the New 3DS two beside the main thread's (ports/3ds/game.cpp sets 2).
+inline unsigned lowMemoryWorkers() {
+    static const unsigned n = [] {
+        const char* e = std::getenv("FALCON_WORKERS");
+        return static_cast<unsigned>(std::clamp(e != nullptr ? std::atoi(e) : 1, 1, 8));
+    }();
+    return n;
+}
 
 // Chunks are made and meshed on this many threads: about half the logical cores (min 3, max 8), so loading and
 // terrain fill-in are quick while the main and render threads - and anything else running - still keep cores.
-inline unsigned workerCount() { if (lowMemory()) return 1u; return std::clamp(std::thread::hardware_concurrency() / 2, 3u, 8u); }
+inline unsigned workerCount() { if (lowMemory()) return lowMemoryWorkers(); return std::clamp(std::thread::hardware_concurrency() / 2, 3u, 8u); }
 // ... and while the world loads (the loading screen: nothing else is going on) all but two of them, at below-normal priority.
-inline unsigned loadWorkerCount() { if (lowMemory()) return 1u; return std::clamp(std::thread::hardware_concurrency() > 2 ? std::thread::hardware_concurrency() - 2 : 1u, workerCount(), 16u); }
+inline unsigned loadWorkerCount() { if (lowMemory()) return lowMemoryWorkers(); return std::clamp(std::thread::hardware_concurrency() > 2 ? std::thread::hardware_concurrency() - 2 : 1u, workerCount(), 16u); }
 // ... and while LOD tiles are being made (just arrived, or flying fast): three quarters of the cores (at most 12), until the tiles are there. The threads run at below-normal priority.
-inline unsigned lodWorkerCount() { if (lowMemory()) return 1u; return std::clamp(std::thread::hardware_concurrency() * 3 / 4, workerCount(), 12u); }
+inline unsigned lodWorkerCount() { if (lowMemory()) return lowMemoryWorkers(); return std::clamp(std::thread::hardware_concurrency() * 3 / 4, workerCount(), 12u); }
 
 // A body that glides with elytra (AvatarRenderer.setupRotations, HumanoidModel.setupAnim): the body leans over as it picks up speed (in the first 10 ticks), turns toward where it
 // is going when that is not where it looks, and the limbs hardly swing at speed. `flown` is how long it has glided (ticks, with the part of this one), the look is in degrees, the

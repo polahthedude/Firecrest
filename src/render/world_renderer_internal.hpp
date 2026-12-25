@@ -3,6 +3,7 @@
 // Small things the parts of WorldRenderer share (world_renderer*.cpp).
 #include "falcon/gfx/gl.hpp"
 #include "falcon/world/mesher.hpp"
+#include "falcon/util/console.hpp"
 
 #include <algorithm>
 #include <array>
@@ -122,7 +123,7 @@ void packMesh(Result& result, SectionMesh&& mesh, unsigned leaveOut = 0) {
 // Vertices moved down in one buffer (bound to both copy targets). GL forbids a copy that overlaps itself, so: pieces no longer than the way they
 // go. The Wii's copy is a memmove, and a small hole made thousands of pieces there.
 inline void moveDown(std::uint32_t from, std::uint32_t to, std::uint32_t verts) {
-#ifdef GEKKO
+#ifdef FALCON_CONSOLE
     const std::uint32_t piece = verts;
 #else
     const std::uint32_t piece = from - to;

@@ -1,5 +1,6 @@
 #include "falcon/world/block_registry.hpp"
 #include "falcon/util/replace_file.hpp"
+#include "falcon/util/console.hpp"
 
 #include <bit>
 #include <nlohmann/json.hpp>
@@ -480,7 +481,7 @@ std::size_t BlockRegistry::memoryBytes() const {
 
 std::shared_ptr<const BlockRegistry> BlockRegistry::loadFromGameData(const fs::path& dir, const fs::path& cacheDir,
                                                                      std::string& error) {
-#ifdef __wii__
+#ifdef FALCON_CONSOLE
     // A console has only the cache a PC made (blocks.cache on the SD card), not the 70 MB of JSON it was made from: it is taken as it is.
     const std::optional<Fingerprint> fingerprint = Fingerprint{};
     constexpr bool trustCache = true;
@@ -541,7 +542,7 @@ std::shared_ptr<const BlockRegistry> BlockRegistry::loadFromGameData(const fs::p
         }
     }
 
-#ifdef __wii__
+#ifdef FALCON_CONSOLE
     error = "could not read " + cachePath.string() + " (a console has no JSON to fall back on)";
     return nullptr;
 #endif

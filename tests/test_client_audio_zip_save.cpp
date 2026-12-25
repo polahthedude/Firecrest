@@ -1,6 +1,8 @@
 // Client tests: audio, zip, save.
 #include "test_support.hpp"
 
+#include "falcon/platform/memory.hpp"
+
 void test_audio_mixer() {
     using falcon::AudioEngine;
     AudioEngine engine(AudioEngine::Mode::Offline, 48000);
@@ -25,6 +27,9 @@ void test_audio_mixer() {
         CHECK(!later.isSoundActive(missing));
         later.render(out.data(), 480);
         CHECK(near(out[0], 0.4f) && near(out[2 * 479], 0.4f));
+        const std::uint64_t noStream = later.playLater(0.5f);  // (a streamed one whose file did not open)
+        later.giveStream(noStream, nullptr);
+        CHECK(!later.isSoundActive(noStream));
         const std::uint64_t stopped = later.playLater(0.5f);
         later.stopSound(stopped);
         later.giveSound(stopped, makeSound(48000, 1, 480, 0.8f));
@@ -314,6 +319,21 @@ void test_recipe_toast() {
 }
 
 void test_zip_archive() {
+    {  // The PNG decoder's memory is operator new's (malloc's failures never reached the Wii's reserve: a villager's screen ended the game).
+        const std::filesystem::path file = std::filesystem::temp_directory_path() / "falcon_decode_test.png";
+        const std::vector<unsigned char> grey(2048 * 2048 * 4, 0x80);
+        CHECK(falcon::writePng(file, 2048, 2048, grey.data()));
+        std::ifstream in(file, std::ios::binary);
+        std::vector<unsigned char> png((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        in.close();
+        std::filesystem::remove(file);
+        const std::size_t before = falcon::heapBytes();
+        const auto image = falcon::decodePng(png);
+        CHECK(image && image->width == 2048 && image->rgba == grey);
+        CHECK(before == 0 || falcon::heapPeakBytes() >= before + 2 * grey.size());  // (the decoder's copy and ours, both counted)
+        png.resize(png.size() / 2);
+        CHECK(!falcon::decodePng(png));  // cut short: no picture, no crash
+    }
     const auto zip = falcon::ZipArchive::fromBytes(makeZip({
         {"pack.mcmeta", R"({"pack":{"description":"hi"}})", false},
         {"assets/x.txt", "deflated payload", true},
@@ -823,6 +843,33 @@ void test_streamed_sound_loop() {
     if (!whole) return;
 
     // Three passes in odd-sized reads, rewinding at each end: three copies of the whole decode.
+    {   // A stream opened later is heard as one opened at once.
+        falcon::AudioEngine now(falcon::AudioEngine::Mode::Offline, 48000), later(falcon::AudioEngine::Mode::Offline, 48000);
+        std::vector<float> a(2 * 480), b(2 * 480);
+        now.playSound(falcon::OggStream::open(*bytes), 0.5f);
+        const std::uint64_t id = later.playLater(0.5f);
+        later.render(b.data(), 480);
+        later.giveStream(id, falcon::OggStream::open(*bytes));
+        for (int i = 0; i < 20; ++i) now.render(a.data(), 480), later.render(b.data(), 480);
+        CHECK(a == b);
+    }
+    // A long one decoded as it plays (many times round its ring, and 192 kHz) is heard as one decoded whole, to its end.
+    if (const auto cave = resources.readBytes(falcon::ResourceLocation("minecraft", "sounds/ambient/cave/cave1.ogg"))) {
+        falcon::AudioEngine streamed(falcon::AudioEngine::Mode::Offline, 48000), decoded(falcon::AudioEngine::Mode::Offline, 48000);
+        std::vector<float> a(2 * 4800), b(2 * 4800);
+        const auto all = falcon::decodeOgg(*cave);
+        CHECK(all && all->frames() > 40000);
+        const std::uint64_t one = streamed.playSound(falcon::OggStream::open(*cave), 0.5f, 1.3f);
+        const std::uint64_t other = decoded.playSound(std::make_shared<const falcon::PcmSound>(*all), 0.5f, 1.3f);
+        float off = 0.0f;
+        int blocks = 0;
+        for (; decoded.isSoundActive(other) && blocks < 1000; ++blocks) {
+            streamed.render(a.data(), 4800), decoded.render(b.data(), 4800);
+            for (std::size_t i = 0; i < a.size(); ++i) off = std::max(off, std::fabs(a[i] - b[i]));
+        }
+        if (off >= 1.0e-3f || blocks <= 5) std::printf("  (cave: %d blocks, off by %g)\n", blocks, static_cast<double>(off));
+        CHECK(blocks > 5 && off < 1.0e-3f && !streamed.isSoundActive(one));
+    }
     auto stream = falcon::OggStream::open(*bytes);
     CHECK(stream && stream->channels() == whole->channels && stream->sampleRate() == whole->sampleRate);
     std::vector<float> read;

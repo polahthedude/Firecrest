@@ -1,0 +1,55 @@
+; gui, lines, cracks, entity, arm and the sky's parts: a place, one picture, one colour.
+; The colour is v2 * colourScale + v2.xxxx * shadeScale + colourAdd: a colour per vertex, or a model's shade times its light. With `fogged` its
+; alpha is the fog instead, as in world.v.pica; with `fogMixed` too the alpha stays and the fog is mixed in here (what has no picture: the clouds).
+; eye.x: how far this eye's picture is moved (c3d_gl.cpp's presenter sets it; first, so that it is the same register in every program);
+; deep.xy: by how much of that a corner is, distance * x + y
+.fvec eye
+.fvec deep
+.fvec toClip[4], place, uvScale, colourScale, shadeScale, colourAdd
+.fvec fogColour
+.fvec fog       ; x, y: the haze is distance * x + y; z, w: the medium's
+.bool fogged, fogMixed
+.constf k0(0.0, 1.0, 0.0, 0.0)
+
+.out outpos position
+.out outtc0 texcoord0
+.out outclr color
+
+.proc main
+    add r0.xyz, place, v0
+    mov r0.w, k0.yyyy
+    dp4 outpos.x, toClip[0], r0
+    dp4 r7.y, toClip[1], r0
+    dp4 r7.w, toClip[3], r0
+    mul r8.x, deep.xxxx, r7.wwww
+    add r8.x, deep.yyyy, r8.xxxx
+    mul r8.x, eye.xxxx, r8.xxxx
+    add outpos.y, r7.yyyy, r8.xxxx
+    dp4 outpos.z, toClip[2], r0
+    mov outpos.w, r7.wwww
+    mul r1, uvScale, v1
+    mov outtc0, r1
+    mul r2, colourScale, v2
+    mad r2, v2.xxxx, shadeScale, r2
+    add r2, colourAdd, r2
+    max r2, k0.xxxx, r2
+    ifu fogged
+        dp3 r3.x, r0, r0
+        rsq r3.y, r3.xxxx
+        mul r3.x, r3.xxxx, r3.yyyy
+        mul r4.xy, fog.xzzz, r3.xxxx
+        add r4.xy, fog.ywww, r4.xyyy
+        max r4.x, r4.xxxx, r4.yyyy
+        max r4.x, k0.xxxx, r4.xxxx
+        min r4.x, k0.yyyy, r4.xxxx
+        ifu fogMixed
+            add r5.xyz, fogColour, -r2
+            mul r5.xyz, r4.xxxx, r5
+            add r2.xyz, r5, r2
+        .else
+            mov r2.w, r4.xxxx
+        .end
+    .end
+    mov outclr, r2
+    end
+.end

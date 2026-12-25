@@ -17,14 +17,11 @@ namespace falcon {
 int GameSession::precipitationHeight(int x, int z) const {
     const Chunk* chunk = renderer_.level().chunk({chunkOf(x), chunkOf(z)});
     if (chunk == nullptr) return kMinY;
-    for (int s = kSectionCount - 1; s >= 0; --s) {
-        if (!chunk->sections[static_cast<std::size_t>(s)]) continue;
-        for (int y = kMinY + s * 16 + 15; y >= kMinY + s * 16; --y) {
-            const Block b = chunk->at(x & 15, y, z & 15);
-            if (registry_->isAir(b)) continue;
-            const StateInfo& st = registry_->state(b);
-            if (st.has(kStateLiquid) || st.has(kStateWater) || !collisionShapes().boxes(b).empty()) return y + 1;
-        }
+    for (int y = chunk->top(x & 15, z & 15) - 1; y >= kMinY; --y) {
+        const Block b = chunk->at(x & 15, y, z & 15);
+        if (registry_->isAir(b)) continue;
+        const StateInfo& st = registry_->state(b);
+        if (st.has(kStateLiquid) || st.has(kStateWater) || !collisionShapes().boxes(b).empty()) return y + 1;
     }
     return kMinY;
 }
@@ -88,7 +85,7 @@ void GameSession::tickWeather() {
                     strikeLightning(at[0], at[1], at[2], trap);
                 }
             }
-            if (std::uniform_int_distribution<int>(0, 15)(rng_) != 0) continue;  // (tickPrecipitation: one column in 16 chunks a tick)
+            if ((rng_() >> 8 & 15u) != 0) continue;  // (tickPrecipitation: one column in 16 chunks a tick)
             const int x = cx * 16 + static_cast<int>(rng_() % 16u), z = cz * 16 + static_cast<int>(rng_() % 16u);
             const int top = precipitationHeight(x, z);
             if (top <= kMinY || top >= kMaxY) continue;
@@ -99,6 +96,7 @@ void GameSession::tickWeather() {
             };
             // Biome.shouldFreeze: still water at the top in the cold, in little block light, with something solid round it, becomes ice.
             const Block below = renderer_.level().block(x, top - 1, z);
+            if (!raining && !registry_->state(below).has(kStateWater)) continue;  // (in the dry only water freezes: no biome, name or rule looked up for the rest)
             if (precipitationAt(x, top - 1, z) == Precipitation::Snow && registry_->type(below).name == "water" && registry_->state(below).fluidLevel == 0 && blockLight(x, top - 1, z) < 10) {
                 bool edge = false;
                 for (const auto& [dx, dz] : {std::pair{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) edge = edge || registry_->type(renderer_.level().block(x + dx, top - 1, z + dz)).name != "water";

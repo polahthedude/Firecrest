@@ -1,3 +1,4 @@
+#include "falcon/util/thread_local.hpp"
 #include "falcon/util/frame_parts.hpp"
 #include "falcon/render/world_renderer.hpp"
 #include "world_renderer_internal.hpp"
@@ -30,11 +31,11 @@ void WorldRenderer::meshNow(const SectionKey& key) {
     }
     MeshResult result{key, stampOf(key), {}, 0, 0, 0, ++meshGen_[key]};
     if (level_.chunk(pos)->sections[static_cast<std::size_t>(key.y)]) try {
-        const bool lod = leafLodFor(key);
-        SectionMesh mesh = meshSection(snapshot(key.x, key.y, key.z), models_, key.x * 16, kMinY + key.y * 16, key.z * 16, smoothLighting_, cutoutLeaves_, lod);
+        const bool lod = leafLodFor(key), plain = plainFor(key);
+        SectionMesh mesh = meshSection(snapshot(key.x, key.y, key.z), models_, key.x * 16, kMinY + key.y * 16, key.z * 16, smoothLighting_, cutoutLeaves_, lod, plain);
         result.leafInterior = mesh.leafInterior;
         result.visibility = mesh.visibility;
-        result.lodFar = lod;
+        result.lodFar = lod, result.plain = plain;
         packMesh(result, std::move(mesh), facingHidden(key, 2));
     } catch (const std::bad_alloc&) {
         requestSectionMesh(key, 0.0f);  // (out of memory, the Wii: made on a worker instead, which retries; here it ended the game)
@@ -311,13 +312,19 @@ std::future<TerrainGenerator::Spawn> WorldRenderer::startSpawnSearch(worldgen::O
 int WorldRenderer::surfaceHeight(int x, int z) const {
     if (const Chunk* c = level_.chunk({chunkOf(x), chunkOf(z)})) {
         const BlockRegistry& registry = models_.registry();
-        for (int y = kMaxY - 1; y >= kMinY; --y) {
+        FALCON_THREAD_LOCAL(kinds, std::vector<std::uint8_t>);  // (of each state: 0 not looked at yet, 1 passed through, 2 ground. The mobs' spawning asks for every chunk, every tick)
+        FALCON_THREAD_LOCAL(kindsOf, const BlockRegistry*);
+        if (kindsOf != &registry) kindsOf = &registry, kinds.clear();
+        for (int y = c->top(x & 15, z & 15) - 1; y >= kMinY; --y) {
             if (!c->sections[static_cast<std::size_t>(sectionOf(y))]) {
                 y = kMinY + sectionOf(y) * 16;  // (all air: on to the one below)
                 continue;
             }
             const Block b = c->at(x & 15, y, z & 15);
-            if ((registry.state(b).flags & (kStateOpaqueCube | kStateFullCollision)) != 0 && !registry.type(b).name.ends_with("leaves")) return y;
+            const std::size_t id = stateId(b);
+            if (id >= kinds.size()) kinds.resize(registry.stateCount() + id + 1, 0);
+            if (kinds[id] == 0) kinds[id] = (registry.state(b).flags & (kStateOpaqueCube | kStateFullCollision)) != 0 && !registry.type(b).name.ends_with("leaves") ? 2 : 1;
+            if (kinds[id] == 2) return y;
         }
     }
     return overworld_ ? overworld_->surfaceHeightAt(x, z) : generator_.surfaceHeight(x, z);

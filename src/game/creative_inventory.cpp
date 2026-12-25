@@ -7,8 +7,9 @@ namespace falcon {
 // ---------------------------------------------------------------------------------------------------------------
 // The picker menu
 
-CreativePickerMenu::CreativePickerMenu(MenuPlayer player, int columns) : ContainerMenu(std::move(player)), columns_(columns), palette_(columns * kRows) {
-    for (int row = 0; row < kRows; ++row) {
+CreativePickerMenu::CreativePickerMenu(MenuPlayer player, int columns, int rows)
+    : ContainerMenu(std::move(player)), columns_(columns), rows_(rows), palette_(columns * rows) {
+    for (int row = 0; row < rows_; ++row) {
         for (int col = 0; col < columns_; ++col) addSlot(std::make_unique<CreativePaletteSlot>(palette_, col + row * columns_, 9 + col * 18, 18 + row * 18));
     }
     for (int i = 0; i < 9; ++i) addSlot(std::make_unique<Slot>(*player_.inventory, i, 9 * (columns_ - 8) + i * 18, 112));
@@ -20,11 +21,11 @@ void CreativePickerMenu::setItems(std::vector<ItemStack> items) {
 }
 
 void CreativePickerMenu::scrollTo(float offs) {
-    const int rows = (static_cast<int>(items_.size()) + columns_ - 1) / columns_ - kRows;
+    const int rows = (static_cast<int>(items_.size()) + columns_ - 1) / columns_ - rows_;
     int first = static_cast<int>(static_cast<double>(offs * static_cast<float>(rows)) + 0.5);
     if (first < 0) first = 0;
     firstRow_ = first;
-    for (int row = 0; row < kRows; ++row) {
+    for (int row = 0; row < rows_; ++row) {
         for (int col = 0; col < columns_; ++col) {
             const int at = col + (row + first) * columns_;
             palette_.item(col + row * columns_) = at >= 0 && at < static_cast<int>(items_.size()) ? items_[static_cast<std::size_t>(at)] : ItemStack();
@@ -33,7 +34,7 @@ void CreativePickerMenu::scrollTo(float offs) {
 }
 
 float CreativePickerMenu::subtractInputFromScroll(float offs, double scrollY) const {
-    const int rows = (static_cast<int>(items_.size()) + columns_ - 1) / columns_ - kRows;
+    const int rows = (static_cast<int>(items_.size()) + columns_ - 1) / columns_ - rows_;
     if (rows <= 0) return offs;
     const float step = static_cast<float>(scrollY) / static_cast<float>(rows);
     return std::clamp(offs - step, 0.0f, 1.0f);
@@ -51,7 +52,7 @@ ItemStack CreativePickerMenu::quickMoveStack(int index) {
 // The creative inventory
 
 CreativeInventory::CreativeInventory(InventoryMenu& inventoryMenu, MenuPlayer player, const CreativeTabs& tabs)
-    : tabs_(tabs), inventory_(inventoryMenu), player_(player), picker_(player, tabs.columns()) {
+    : tabs_(tabs), inventory_(inventoryMenu), player_(player), picker_(player, tabs.columns(), tabs.rows()) {
     const int left = 9 * (tabs.columns() - CreativePickerMenu::kColumns);  // (a wider grid: the rows of nine stay in the middle)
     trash_ = std::make_unique<Slot>(trashContainer_, 0, left + 173, 112);
     trash_->index = 99;

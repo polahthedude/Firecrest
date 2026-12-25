@@ -1,5 +1,6 @@
 // How mobs come and go: the animals a chunk starts with, the monsters that appear where it is dark (NaturalSpawner, in a simpler form), and the ones that fade away.
 #include "falcon/world/mob.hpp"
+#include "falcon/util/floor.hpp"
 
 #include "falcon/render/mob_renderer.hpp"
 #include "falcon/world/player.hpp"
@@ -10,7 +11,7 @@
 namespace falcon {
 namespace {
 
-int fl(double v) { return static_cast<int>(std::floor(v)); }
+int fl(double v) { return falcon::floorToInt(v); }
 
 struct Choice {
     const char* id;
@@ -334,9 +335,8 @@ void Mobs::naturalSpawning(const MobTick& in) {
     for (int k = 0; k < chunks; ++k) {
         const int n = (first + k * 101) % chunks, cx = pcx - r + n % side, cz = pcz - r + n / side;
         if (in.isChunkRendered && !in.isChunkRendered(cx, cz)) continue;
-        const bool visible = !in.isChunkVisible || in.isChunkVisible(cx, cz);
         for (std::size_t c = 0; c < kCategoryCount; ++c) {
-            if (!open[c] || (c == 0 && !visible)) continue;
+            if (!open[c] || (c == 0 && in.isChunkVisible && !in.isChunkVisible(cx, cz))) continue;
             const int x = cx * 16 + randomInt(16);
             const int z = cz * 16 + randomInt(16);
             if (!level.isLoaded(x, z)) break;

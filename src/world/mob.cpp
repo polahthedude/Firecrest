@@ -1,7 +1,10 @@
 #include <cstdio>
 #include <utility>
 #include "falcon/world/fluids.hpp"
+#include "falcon/util/floor.hpp"
 #include "falcon/world/mob.hpp"
+
+#include "falcon/util/slow_part.hpp"
 #include "falcon/world/attributes.hpp"
 #include "falcon/world/block_outlines.hpp"
 #include "falcon/world/boat.hpp"
@@ -27,7 +30,7 @@ namespace {
 constexpr double kPi = 3.14159265358979323846;
 constexpr float kDegrees = 57.29577951308232f;
 
-int fl(double v) { return static_cast<int>(std::floor(v)); }
+int fl(double v) { return falcon::floorToInt(v); }
 // The camel and the camel husk share the camel's ride, dash and saddle (CamelHusk extends Camel); the husk never breeds.
 bool camelKind(std::string_view id) { return id == "camel" || id == "camel_husk"; }
 // Camel: sitting down takes 40 ticks, getting up 52; until it is up again it goes nowhere.
@@ -4009,7 +4012,10 @@ struct MobBrain {
         };
         if (m.farmAt && !egg((*m.farmAt)[0], (*m.farmAt)[1], (*m.farmAt)[2])) m.farmAt.reset(), m.layTicks = 0;
         if (!m.farmAt && mobs.randomInt(200) == 0) {
-            for (int r = 0; r <= 24 && !m.farmAt; ++r) {
+            bool any = false;  // (nearly never: a look at the sections' palettes says so)
+            const int bx = fl(m.x), by = fl(m.y), bz = fl(m.z);
+            level.find(bx - 24, by - 3, bz - 24, bx + 24, by + 3, bz + 24, [&](Block b) { return b != Block::Air && registry.type(b).name == "turtle_egg"; }, [&](int, int, int, Block) { any = true; });
+            for (int r = 0; any && r <= 24 && !m.farmAt; ++r) {
                 for (int x = -r; x <= r && !m.farmAt; ++x) {
                     for (int z = -r; z <= r && !m.farmAt; ++z) {
                         if (std::abs(x) != r && std::abs(z) != r) continue;
@@ -8047,6 +8053,8 @@ void Mobs::tick(const MobTick& in) {
     aim_ = {in.player[0], in.playerEyeY, in.player[2], in.playerLook[0], in.playerLook[1], in.playerLook[2], in.player[1]};
     ++tickCount_;
     pathBudget_ = 3;
+    {
+    const SlowPart slow("mobs: each");
     for (Mob& m : mobs_) {
         const int mcx = chunkOf(fl(m.x));
         const int mcz = chunkOf(fl(m.z));
@@ -8061,6 +8069,7 @@ void Mobs::tick(const MobTick& in) {
         attacker_ = m.id;
         tickMob(m, in);
         attacker_ = 0;
+    }
     }
     for (Mob& r : mobs_) {  // a rider sits on its mount (Entity.positionRider), or is off when either is gone
         if (r.vehicle == 0) continue;
@@ -8165,8 +8174,8 @@ void Mobs::tick(const MobTick& in) {
     if (in.difficulty == 0) {  // peaceful: the hostile ones are gone
         mobs_.erase(std::remove_if(mobs_.begin(), mobs_.end(), [](const Mob& m) { return m.species->kind == MobKind::Hostile; }), mobs_.end());
     }
-    naturalSpawning(in);
-    populateChunks(in);
+    { const SlowPart slow("mobs: spawning"); naturalSpawning(in); }
+    { const SlowPart slow("mobs: chunks' own"); populateChunks(in); }
 }
 
 // ---------------------------------------------------------------------------------------------------------------

@@ -1,6 +1,8 @@
 // The creative menu's categories in the console look: LCE's eight, every item in exactly one of them.
 #include "falcon/game/creative_tabs.hpp"
 
+#include "falcon/platform/second_screen.hpp"
+
 #include <algorithm>
 #include <array>
 #include <initializer_list>
@@ -186,7 +188,7 @@ std::shared_ptr<const CreativeTabs> CreativeTabs::consoleCategories(std::shared_
         lists[static_cast<std::size_t>(p.category)].emplace_back(p.group, &e);
     }
     auto out = std::make_shared<CreativeTabs>();
-    out->columns_ = 10;
+    out->columns_ = secondScreen.there() ? 8 : 10, out->rows_ = secondScreen.there() ? 4 : 5;
     out->tabs_.reserve(kCategories + 3);
     for (std::size_t c = 0; c < kCategories; ++c) {
         CreativeTab tab;

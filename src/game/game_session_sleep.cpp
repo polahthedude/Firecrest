@@ -56,7 +56,7 @@ bool GameSession::useBed(int x, int y, int z) {
         bedSpawn_ = *head;
         anchorSpawn_ = false;
     }
-    const float dark = (timeline_ ? timeline_->sky(static_cast<double>(dayTime_)) : daycycle::sky(static_cast<double>(dayTime_))).darkSteps;
+    const float dark = (timeline_ ? timeline_->darkSteps(static_cast<double>(dayTime_)) : daycycle::sky(static_cast<double>(dayTime_)).darkSteps);
     if (dark < 4.0f && !weather_.thundering) {  // Level.isBrightOutside
         addChatMessage(text("block.minecraft.bed.no_sleep"));
         return true;

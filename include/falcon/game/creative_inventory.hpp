@@ -16,7 +16,7 @@ public:
     [[nodiscard]] bool mayPlace(const ItemStack&) const override { return false; }
 };
 
-// CreativeModeInventoryScreen.ItemPickerMenu: the 9 x 5 slots (10 x 5 in the console look) that show the tab's items (scrolled by rows) and the 9 hotbar
+// CreativeModeInventoryScreen.ItemPickerMenu: the 9 x 5 slots (10 x 5 in the console look, 8 x 4 on a second screen) that show the tab's items (scrolled by rows) and the 9 hotbar
 // slots under them.
 class CreativePickerMenu final : public ContainerMenu {
 public:
@@ -25,10 +25,10 @@ public:
     static constexpr int kPaletteSlots = kColumns * kRows;
     static constexpr int kHotbarStart = kPaletteSlots;
 
-    explicit CreativePickerMenu(MenuPlayer player, int columns = kColumns);
+    explicit CreativePickerMenu(MenuPlayer player, int columns = kColumns, int rows = kRows);
 
     [[nodiscard]] int columns() const { return columns_; }
-    [[nodiscard]] int paletteSlots() const { return columns_ * kRows; }
+    [[nodiscard]] int paletteSlots() const { return columns_ * rows_; }
 
     [[nodiscard]] SimpleContainer& palette() { return palette_; }
     // The items the grid shows (a tab's, or the found ones); scrolled to the top.
@@ -44,7 +44,7 @@ public:
     ItemStack quickMoveStack(int index) override;
 
 private:
-    int columns_;
+    int columns_, rows_;
     SimpleContainer palette_;
     std::vector<ItemStack> items_;
     int firstRow_ = 0;

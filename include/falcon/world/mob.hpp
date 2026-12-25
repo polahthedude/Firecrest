@@ -77,8 +77,14 @@ struct MobDrop {
     float chance = 1.0f;
 };
 
+// A mob's name with its length known: a tick asks each mob hundreds of times whether it is this or that, and every one counted the letters.
+struct KindName : std::string_view {
+    constexpr KindName(const char* name) : std::string_view(name) {}  // NOLINT: a literal's name
+    operator std::string() const { return std::string(data(), size()); }
+};
+
 struct MobSpecies {
-    const char* id;  // "zombie"
+    KindName id;  // "zombie"
     MobKind kind;
     float health;
     float speed;   // the movement speed attribute
@@ -930,7 +936,7 @@ private:
     bool griefing_ = true;  // mob_griefing this tick (a mob's blast breaks blocks only with it)
     std::vector<EffectCloud> clouds_;
     long long cloudTicks_ = 0;
-    [[nodiscard]] float random() { return uniform_(rng_); }
+    [[nodiscard]] float random() { return static_cast<float>(static_cast<std::uint32_t>(rng_() >> 40)) * (1.0f / 16777216.0f); }  // (std::uniform_real_distribution goes through long double)
     [[nodiscard]] int randomInt(int bound) { return bound <= 0 ? 0 : static_cast<int>(random() * static_cast<float>(bound)) % bound; }
 
     void tickMob(Mob& m, const MobTick& in);
@@ -981,7 +987,6 @@ private:
     std::set<std::pair<int, int>> populated_;  // chunks whose animals have been placed
     std::set<std::array<int, 3>> placed_;      // where a structure's own entities were put (a village's villagers, a mineshaft's cart): once only
     std::mt19937_64 rng_;
-    std::uniform_real_distribution<float> uniform_{0.0f, 1.0f};
     int nextId_ = 1;
     bool natural_ = false;  // (spawnGroup is at work: the mob comes by itself)
     bool loading_ = false;  // (fromNbt: what spawn would roll, a jockey or a baby, comes from the save instead)

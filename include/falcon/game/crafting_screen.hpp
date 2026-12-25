@@ -2,9 +2,12 @@
 
 #include "falcon/world/recipes.hpp"
 #include "falcon/game/screen_services.hpp"
+#include "falcon/platform/second_screen.hpp"
 #include "falcon/ui/screen.hpp"
+#include "falcon/ui/widgets.hpp"
 #include "falcon/world/item_stack.hpp"
 
+#include <algorithm>
 #include <array>
 #include <functional>
 #include <string>
@@ -26,14 +29,29 @@ class ItemIcons;
 // The PC look's book (the green button on the inventory, crafting table and furnaces; the furnaces' in the console look too) is
 // RecipeBookComponent. Left out here: the search box and the recipes-to-highlight marks. The types have no picked-item slot (Legacy4J's
 // green frame), the grid is filled by hand.
+//
+// On a second screen (scaleBelow) it is laid out for fingers, in 160 x 120 units of two pixels: the types and the filter along the top, the
+// recipes in three rows of eight beside a scroll bar, the arrows of a group and the Craft button under them, the categories at the foot; the
+// chosen recipe is on the first screen. A tap chooses a recipe, a second one on it makes it (A, which is on it already, makes it at once).
+// A type page has its grid at the left and only what the tab takes at the right.
 class CraftingScreen : public Screen {
 public:
+    static constexpr int kSecondCols = 8, kSecondRows = 3;
+    [[nodiscard]] static constexpr Rect secondCell(int i) { return {4 + i % kSecondCols * 17, 30 + i / kSecondCols * 17, 17, 17}; }
+    [[nodiscard]] static constexpr Rect secondTab(int i) { return {3 + i * 22, 102, 22, 18}; }
+    [[nodiscard]] static constexpr Rect secondType(int i) { return {2 + i * 18, 0, 18, 17}; }
+    static constexpr Rect kSecondBar{142, 30, 16, 52}, kSecondFilter{132, 0, 26, 16}, kSecondCraft{52, 83, 106, 18}, kSecondBack{4, 83, 22, 18}, kSecondNext{27, 83, 22, 18};
+
     // `closed`: after the screen has gone (a crafting table's menu is closed there).
     CraftingScreen(ScreenNavigator& navigator, ScreenServices& services, int grid, std::function<void()> closed = nullptr);
 
     void render(GuiGraphics& graphics, int mouseX, int mouseY, const FrameTime& time) override;
     bool mouseClicked(double x, double y, int button) override;
     bool mouseScrolled(double x, double y, double dy) override;
+    void mouseDragged(double x, double y) override;
+    void mouseReleased(double x, double y, int button) override;
+    [[nodiscard]] int scaleBelow() const override { return secondScreen.there() && consoleStyle ? 2 : 1; }
+    void renderAbove(GuiGraphics& graphics, int width, int height, const FrameTime& time) override;
     bool keyPressed(int key, int mods) override;
     void onClose() override;
     bool focusFirst() override;
@@ -82,6 +100,17 @@ private:
     [[nodiscard]] ItemStack placedResult() const;
     void showType(int type);
     void drawInventory(GuiGraphics& g, ItemIcons& icons);
+    [[nodiscard]] bool filling() const { return secondScreen.menu && scaleBelow() == 2; }
+    void renderSecond(GuiGraphics& g, int mouseX, int mouseY);
+    [[nodiscard]] std::vector<int> offered() const;  // the inventory slots a type page's tab takes
+    [[nodiscard]] int cells() const { return type_ == 0 ? static_cast<int>(all_[static_cast<std::size_t>(category_)].size()) : static_cast<int>(offered().size()); }
+    [[nodiscard]] int rowOf() const { return !filling() ? 1 : type_ == 0 ? kSecondCols : 4; }  // how many the list scrolls by
+    [[nodiscard]] int mostScroll() const;
+    void scrollBarTo(double y);
+    [[nodiscard]] Group* picked();  // the chosen recipe's group on a second screen
+    void step(Group& group, int by) { group.shown = std::clamp(group.shown + by, 0, static_cast<int>(group.variants.size()) - 1); }
+    int chosen_ = 0;
+    bool barHeld_ = false;
     void renderType(GuiGraphics& g, ItemIcons& icons);  // a type page's body
     void craftPlaced();
     void give(const std::vector<int>& slots, const ItemStack& result, const std::vector<ItemStack>& remainders);

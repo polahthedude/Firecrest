@@ -1,9 +1,11 @@
 #include "falcon/audio/audio_engine.hpp"
+#include "falcon/platform/system_info.hpp"
 
 // The MA_* feature switches come from CMake, shared with miniaudio_impl.cpp.
 #include <miniaudio.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <utility>
@@ -13,6 +15,11 @@ namespace {
 
 constexpr std::size_t kMaxVoices = 64;
 constexpr int kMusicChunkFrames = 4096;
+#ifdef __3DS__
+constexpr std::size_t kFeedFrames = 65536;  // (1.5 s ahead: the card has kept a read waiting for 1 s)
+#else
+constexpr std::size_t kFeedFrames = 8192;
+#endif
 
 void dataCallback(ma_device* device, void* output, const void*, ma_uint32 frameCount) {
     auto* engine = static_cast<AudioEngine*>(device->pUserData);
@@ -93,6 +100,12 @@ AudioEngine::~AudioEngine() {
     }
     if (worker_.joinable()) worker_.join();  // a switch in flight finishes first
     destroyDevice(device_);                   // stops the callback before we tear anything down
+    {
+        const std::lock_guard<std::mutex> lock(feedsMutex_);
+        feedsStop_ = true;
+    }
+    feedsWake_.notify_all();
+    if (feeder_.joinable()) feeder_.join();
 }
 
 // ---- output devices ---------------------------------------------------------------------
@@ -262,7 +275,9 @@ std::uint64_t AudioEngine::playSound(std::unique_ptr<OggStream> stream, float vo
     if (!stream) return 0;
     Voice voice;
     const int rate = stream->sampleRate();
-    voice.stream = std::move(stream);
+    voice.feed = makeFeed(std::move(stream), loop);
+    if (!voice.feed) return 0;
+    addFeed(voice.feed);
     return startVoice(std::move(voice), rate, volume, pitch, loop);
 }
 
@@ -278,6 +293,22 @@ void AudioEngine::giveSound(std::uint64_t id, std::shared_ptr<const PcmSound> so
     }
     v->step = static_cast<double>(v->pitch) * sound->sampleRate / sampleRate_.load();
     v->sound = std::move(sound);
+}
+
+void AudioEngine::giveStream(std::uint64_t id, std::unique_ptr<OggStream> stream) {
+    const int rate = stream ? stream->sampleRate() : 0;
+    const std::shared_ptr<Feed> feed = makeFeed(std::move(stream), false);
+    if (feed) addFeed(feed);
+    const std::lock_guard<std::mutex> lock(mutex_);
+    const auto v = std::find_if(voices_.begin(), voices_.end(), [id](const Voice& voice) { return voice.id == id; });
+    if (v == voices_.end()) return;  // (stopped meanwhile)
+    if (!feed) {
+        voices_.erase(v);
+        return;
+    }
+    feed->loop = v->loop;
+    v->step = static_cast<double>(v->pitch) * rate / sampleRate_.load();
+    v->feed = feed;
 }
 
 std::uint64_t AudioEngine::startVoice(Voice voice, int sourceRate, float volume, float pitch, bool loop) {
@@ -350,26 +381,54 @@ void AudioEngine::playMusic(std::unique_ptr<OggStream> stream, float volume) {
     if (!available_ || !stream) return;
     auto music = std::make_unique<Voice>();
     music->volume = volume;
+    const int rate = stream->sampleRate();
+    music->feed = makeFeed(std::move(stream), false);
+    if (!music->feed) return;
+    addFeed(music->feed);
 
     std::lock_guard<std::mutex> lock(mutex_);
-    music->step = static_cast<double>(stream->sampleRate()) / sampleRate_.load();
-    music->stream = std::move(stream);
+    music->step = static_cast<double>(rate) / sampleRate_.load();
+    music_ = std::move(music);
+    musicComing_ = false;
+}
+
+std::uint64_t AudioEngine::playMusicLater(float volume) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    music_.reset();
+    musicComing_ = available_;
+    musicVolume_ = volume;
+    return ++musicTicket_;
+}
+
+void AudioEngine::giveMusic(std::uint64_t ticket, std::unique_ptr<OggStream> stream) {
+    auto music = std::make_unique<Voice>();
+    const int rate = stream ? stream->sampleRate() : 0;
+    music->feed = makeFeed(std::move(stream), false);
+    if (music->feed) addFeed(music->feed);
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!musicComing_ || ticket != musicTicket_) return;  // (stopped, or another one asked for since)
+    musicComing_ = false;
+    if (!music->feed) return;
+    music->volume = musicVolume_;
+    music->step = static_cast<double>(rate) / sampleRate_.load();
     music_ = std::move(music);
 }
 
 void AudioEngine::setMusicVolume(float volume) {
     std::lock_guard<std::mutex> lock(mutex_);
+    musicVolume_ = volume;
     if (music_) music_->volume = volume;
 }
 
 void AudioEngine::stopMusic() {
     std::lock_guard<std::mutex> lock(mutex_);
+    musicComing_ = false;
     music_.reset();
 }
 
 bool AudioEngine::musicPlaying() const {
     std::lock_guard<std::mutex> lock(mutex_);
-    return music_ != nullptr;
+    return music_ != nullptr || musicComing_;
 }
 
 AudioEngine::Stats AudioEngine::stats() const {
@@ -379,20 +438,18 @@ AudioEngine::Stats AudioEngine::stats() const {
 float AudioEngine::takePeak() { return peak_.exchange(0.0f); }
 
 void AudioEngine::mixVoice(Voice& voice, float* out, int frames, bool& finished) {
-    const bool streamed = voice.stream != nullptr;
     finished = false;
-    if (!streamed && !voice.sound) return;  // (not decoded yet: playLater)
-    const bool stereo = (streamed ? voice.stream->channels() : voice.sound->channels) == 2;
-    finished = false;
+    if (voice.feed) return mixFeed(voice, out, frames, finished);
+    if (!voice.sound) return;  // (not decoded yet: playLater)
+    const bool stereo = voice.sound->channels == 2;
     const float gainLeft = voice.volume * voice.left, gainRight = voice.volume * voice.right;
 
     for (int i = 0; i < frames; ++i) {
-        if (streamed && static_cast<std::size_t>(voice.position) + 2 >= voice.bufferFrames) refill(voice);
-        const std::size_t total = streamed ? voice.bufferFrames : voice.sound->frames();
-        const float* f = streamed ? voice.buffer.data() : voice.sound->samples.empty() ? nullptr : voice.sound->samples.data();
+        const std::size_t total = voice.sound->frames();
+        const float* f = voice.sound->samples.empty() ? nullptr : voice.sound->samples.data();
         const std::int16_t* q = f != nullptr ? nullptr : voice.sound->samples16.data();
         const auto s = [f, q](std::size_t k) { return f != nullptr ? f[k] : static_cast<float>(q[k]) * (1.0f / 32768.0f); };
-        if (!streamed && voice.loop && voice.position >= static_cast<double>(total)) voice.position -= static_cast<double>(total);
+        if (voice.loop && voice.position >= static_cast<double>(total)) voice.position -= static_cast<double>(total);
         const auto i0 = static_cast<std::size_t>(voice.position);
         if (i0 >= total) {
             finished = true;
@@ -407,7 +464,7 @@ void AudioEngine::mixVoice(Voice& voice, float* out, int frames, bool& finished)
             right = s(i0 * 2 + 1) + (s(i1 * 2 + 1) - s(i0 * 2 + 1)) * frac;
         } else {
             left = right = s(i0) + (s(i1) - s(i0)) * frac;
-            if (voice.shaped && !streamed) {
+            if (voice.shaped) {
                 for (int ear = 0; ear < 2; ++ear) {
                     const double back = voice.position - static_cast<double>(voice.late[ear]) * voice.step;
                     const float now = voice.late[ear] == 0.0f ? left : back < 0.0 ? 0.0f : s(static_cast<std::size_t>(back));
@@ -422,37 +479,114 @@ void AudioEngine::mixVoice(Voice& voice, float* out, int frames, bool& finished)
     }
 }
 
-// Keeps a streamed voice a couple of chunks ahead. A looping one rewinds at the end and decodes on from its start, so the buffer runs
-// straight across the seam.
-void AudioEngine::refill(Voice& v) {
-    const auto channels = static_cast<std::size_t>(v.stream->channels());
-
-    // Drop frames that have been fully played, keeping the interpolation neighbour.
-    const auto consumed = static_cast<std::size_t>(v.position);
-    if (consumed > 0 && consumed <= v.bufferFrames) {
-        v.buffer.erase(v.buffer.begin(), v.buffer.begin() + static_cast<std::ptrdiff_t>(consumed * channels));
-        v.bufferFrames -= consumed;
-        v.position -= static_cast<double>(consumed);
+// The same for one decoded as it plays. What is not decoded in time is silent, and the voice goes on from there.
+void AudioEngine::mixFeed(Voice& voice, float* out, int frames, bool& finished) {
+    Feed& feed = *voice.feed;
+    const float gain = voice.volume / kFeedOne, gainLeft = gain * voice.left, gainRight = gain * voice.right;
+    const bool ended = feed.end.load(std::memory_order_acquire);  // (before `written`: the last frames came before it)
+    const std::size_t from = feed.read.load(std::memory_order_relaxed), waiting = feed.written.load(std::memory_order_acquire) - from;
+    const std::size_t right = feed.channels == 2 ? 1 : 0;
+    for (int i = 0; i < frames; ++i) {
+        const auto i0 = static_cast<std::size_t>(voice.position);
+        if (i0 + 1 >= waiting && (!ended || i0 >= waiting)) {
+            finished = ended;
+            if (!ended && from > 0) ++Feed::s_late;
+            break;
+        }
+        const FeedSample *a = feed.frame(from + i0), *b = feed.frame(from + std::min(i0 + 1, waiting - 1));
+        const auto frac = static_cast<float>(voice.position - static_cast<double>(i0));
+        out[i * 2] += (static_cast<float>(a[0]) + static_cast<float>(b[0] - a[0]) * frac) * gainLeft;
+        out[i * 2 + 1] += (static_cast<float>(a[right]) + static_cast<float>(b[right] - a[right]) * frac) * gainRight;
+        voice.position += voice.step;
     }
+    const std::size_t taken = std::min(static_cast<std::size_t>(voice.position), waiting);
+    feed.read.store(from + taken, std::memory_order_release);
+    voice.position -= static_cast<double>(taken);
+}
 
-    bool rewound = false;  // (an empty stream must not rewind forever)
-    while (!v.endOfStream && v.bufferFrames < static_cast<std::size_t>(kMusicChunkFrames) * 2) {
-        const std::size_t old = v.buffer.size();
-        v.buffer.resize(old + static_cast<std::size_t>(kMusicChunkFrames) * channels);
-        const int got = v.stream->read(v.buffer.data() + old, kMusicChunkFrames);
-        v.buffer.resize(old + static_cast<std::size_t>(std::max(got, 0)) * channels);
-        if (got > 0) {
-            v.bufferFrames += static_cast<std::size_t>(got);
-            rewound = false;
-        } else if (v.loop && !rewound && v.stream->rewind()) {
-            rewound = true;
-        } else {
-            v.endOfStream = true;
+// Null: no stream, or no room for the ring (the Wii): it is not played.
+std::shared_ptr<AudioEngine::Feed> AudioEngine::makeFeed(std::unique_ptr<OggStream> stream, bool loop) {
+    if (!stream) return nullptr;
+    try {
+        auto feed = std::make_shared<Feed>();
+        feed->channels = static_cast<std::size_t>(stream->channels());
+        feed->capacity = kFeedFrames;
+        feed->ring.resize(feed->capacity * feed->channels);
+        feed->loop = loop;
+        feed->stream = std::move(stream);
+        return feed;
+    } catch (const std::bad_alloc&) {
+        return nullptr;
+    }
+}
+
+void AudioEngine::addFeed(const std::shared_ptr<Feed>& feed) {
+    const std::lock_guard<std::mutex> lock(feedsMutex_);
+    feeds_.push_back(feed);
+#ifdef __3DS__
+    if (!feeder_.joinable()) {
+        nextThreadMakesChunks(0);  // (on the core a New 3DS leaves to the game, before the chunks made there)
+        feeder_ = std::thread([this] { feedLoop(); });
+    }
+#endif
+    feedsWake_.notify_one();
+}
+
+// A looping one rewinds at the end and decodes on from its start: the ring runs straight across the seam.
+bool AudioEngine::decodeSome(Feed& feed) {
+    if (feed.end) return false;
+    const std::size_t at = feed.written.load(std::memory_order_relaxed), used = at - feed.read.load(std::memory_order_acquire);
+    if (feed.capacity - used < static_cast<std::size_t>(kMusicChunkFrames)) return false;
+    const std::size_t place = at & (feed.capacity - 1);
+    const int room = static_cast<int>(std::min(feed.capacity - place, static_cast<std::size_t>(kMusicChunkFrames)));
+    if (decoded_.empty()) decoded_.resize(static_cast<std::size_t>(kMusicChunkFrames) * 2);
+    float* const to = decoded_.data();
+    int got = feed.stream->read(to, room);
+    if (got <= 0 && feed.loop && feed.stream->rewind()) got = feed.stream->read(to, room);  // (an empty one ends)
+    for (std::size_t i = 0; got > 0 && i < static_cast<std::size_t>(got) * feed.channels; ++i)
+        feed.ring[place * feed.channels + i] = static_cast<FeedSample>(kFeedOne == 1.0f ? to[i] : std::clamp(to[i] * kFeedOne, -kFeedOne, kFeedOne - 1.0f));
+    if (got > 0) feed.written.store(at + static_cast<std::size_t>(got), std::memory_order_release);
+    else feed.end.store(true, std::memory_order_release);
+    return got > 0;
+}
+
+// Every feed its turn, a chunk each, until all are full.
+void AudioEngine::feedAll() {
+    for (bool more = true; more;) {
+        more = false;
+        for (std::size_t i = 0;; ++i) {
+            std::shared_ptr<Feed> feed, gone;
+            {
+                const std::lock_guard<std::mutex> lock(feedsMutex_);
+                if (feedsStop_ || i >= feeds_.size()) break;
+                if (feeds_[i].use_count() == 1) {  // (no voice has it any more)
+                    gone = std::move(feeds_[i]);
+                    feeds_.erase(feeds_.begin() + static_cast<std::ptrdiff_t>(i--));
+                } else {
+                    feed = feeds_[i];
+                }
+            }
+            if (feed && decodeSome(*feed)) more = true;
         }
     }
 }
 
+void AudioEngine::feedLoop() {
+    runAheadOfWorkers(true);
+    for (;;) {
+        feedAll();
+        std::unique_lock<std::mutex> lock(feedsMutex_);
+        if (feedsStop_) return;
+        if (feeds_.empty()) feedsWake_.wait(lock, [this] { return feedsStop_ || !feeds_.empty(); });
+        else feedsWake_.wait_for(lock, std::chrono::milliseconds(30));
+    }
+}
+
 void AudioEngine::render(float* out, int frames) {
+#ifndef __3DS__
+    for (constexpr int kMost = 400; frames > kMost; out += kMost * 2, frames -= kMost) render(out, kMost);  // (the feeds have 4,096 frames at least: a sound of 192 kHz at twice its pitch takes 3,200)
+    feedAll();
+#endif
     std::fill(out, out + static_cast<std::ptrdiff_t>(frames) * 2, 0.0f);
     {
         std::lock_guard<std::mutex> lock(mutex_);

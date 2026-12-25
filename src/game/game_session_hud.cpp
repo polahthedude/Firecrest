@@ -1,6 +1,7 @@
 // GameSession: the parts of the HUD that are not there all the time: saved hotbars, a new player's hints, the locator bar and a spectator's menu.
 #include "game_session_internal.hpp"
 
+#include "falcon/platform/second_screen.hpp"
 #include "falcon/game/hud_extras.hpp"
 #include "falcon/text/text_layout.hpp"
 #include "falcon/world/enchantments.hpp"
@@ -284,7 +285,7 @@ std::vector<GameSession::LocatorDot> GameSession::locatorDots() {
 // LocatorBar: in the experience bar's place, a dot for each waypoint within 60 degrees of where the player looks, and an arrow when it is above or below the picture.
 void GameSession::drawLocatorBar(GuiGraphics& g, const std::vector<LocatorDot>& dots, int guiWidth, int guiHeight) {
     const Camera cam = camera();
-    const int top = guiHeight - 29, middle = static_cast<int>(std::ceil(static_cast<float>(guiWidth - 9) / 2.0f));
+    const int top = secondScreen.there() ? 0 : guiHeight - 29, middle = static_cast<int>(std::ceil(static_cast<float>(guiWidth - 9) / 2.0f));
     g.blitSprite("hud/locator_bar_background", guiWidth / 2 - 91, top, 182, 5);
     constexpr double kRad = 0.017453292519943295;
     const double yaw = cam.look.yaw * kRad, pitch = cam.look.pitch * kRad, half = std::tan(cam.fov * 0.5 * kRad);

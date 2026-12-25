@@ -2,6 +2,22 @@
 
 #include <algorithm>
 #include <cstring>
+#include <new>
+
+// The decoder's memory comes from operator new, not malloc: on the Wii that is what lets the main thread's reserve go (ports/wii/game.cpp). A villager's
+// screen could not decode its 256 KB picture in a heap full of holes, and that ended the game (real Wii, 2026-12-24).
+namespace {
+void* grown(void* p, std::size_t had, std::size_t n) {
+    void* const q = ::operator new(n, std::nothrow);
+    if (q == nullptr) return nullptr;  // (p stays, as with realloc)
+    if (p != nullptr) std::memcpy(q, p, std::min(had, n));
+    ::operator delete(p);
+    return q;
+}
+}  // namespace
+#define STBI_MALLOC(n) ::operator new(n, std::nothrow)
+#define STBI_REALLOC_SIZED(p, had, n) grown(p, had, n)
+#define STBI_FREE(p) ::operator delete(p)
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG

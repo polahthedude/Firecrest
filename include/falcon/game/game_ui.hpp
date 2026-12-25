@@ -3,6 +3,7 @@
 #include "falcon/game/menu_background.hpp"
 #include "falcon/game/screen_services.hpp"
 #include "falcon/game/title_screen.hpp"
+#include "falcon/platform/second_screen.hpp"
 #include "falcon/ui/context.hpp"
 
 namespace falcon {
@@ -17,11 +18,11 @@ public:
     [[nodiscard]] std::string text(const std::string& key) const override { return services_.language.get(key); }
     [[nodiscard]] const Font& font() const override { return services_.font; }
     void drawBackdrop(GuiGraphics& graphics, int guiWidth, int guiHeight, float deltaTicks) override {
-        if (darkenWorld(graphics)) return;
+        if (secondScreen.holds(guiWidth) || darkenWorld(graphics)) return;  // (there the client has laid the ground)
         renderMenuBackground(graphics, services_.panorama, services_.options, guiWidth, guiHeight, deltaTicks);
     }
     void drawBackdropFrom(GuiGraphics& graphics, int guiWidth, int guiHeight, float deltaTicks, int tintTop) override {
-        if (darkenWorld(graphics)) return;
+        if (secondScreen.holds(guiWidth) || darkenWorld(graphics)) return;  // (there the client has laid the ground)
         renderMenuBackground(graphics, services_.panorama, services_.options, guiWidth, guiHeight, deltaTicks, tintTop);
     }
 

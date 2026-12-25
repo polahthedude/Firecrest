@@ -1,6 +1,7 @@
 #include "falcon/util/frame_parts.hpp"
 #include "falcon/game/game_session.hpp"
 #include "falcon/world/enchantments.hpp"
+#include "falcon/util/slow_part.hpp"
 #include "falcon/util/log.hpp"
 #include "game_session_internal.hpp"
 
@@ -87,21 +88,21 @@ void GameSession::tickPlayer(double seconds, bool steering) {
         if (!pinnedPose_) {  // (a pinned camera, for screenshots, freezes the player; the world goes on)
             const double vx = player_.vx, vy = player_.vy, vz = player_.vz;  // (what it was going at, for a splash)
             if (mount_ != 0) {
-                tickMount(input);
+                { const SlowPart slow("tickMount"); tickMount(input); }
             } else if (sleepTicks_ >= 0) {
-                tickSleep(input.shift);
+                { const SlowPart slow("tickSleep"); tickSleep(input.shift); }
             } else if (riding()) {
-                tickRiding(input);
+                { const SlowPart slow("tickRiding"); tickRiding(input); }
             } else {
                 if (ridingEntity_ >= 0 || boat_) leaveVehicle();
                 {
                     const Aimed aimed(player_, aimLook());  // (a bow, crossbow, trident or rod lets go through the Wii Remote's crosshair)
-                    tickUsingItem();
-                    tickBow();
-                    tickBundle();
-                    tickCrossbow();
-                    tickTrident();
-                    tickFishing();
+                    { const SlowPart slow("tickUsingItem"); tickUsingItem(); }
+                    { const SlowPart slow("tickBow"); tickBow(); }
+                    { const SlowPart slow("tickBundle"); tickBundle(); }
+                    { const SlowPart slow("tickCrossbow"); tickCrossbow(); }
+                    { const SlowPart slow("tickTrident"); tickTrident(); }
+                    { const SlowPart slow("tickFishing"); tickFishing(); }
                     // A spear's charge: the ticks the use is held with a spear in hand; let go, it starts again.
                     spearCharge_ = useHeld_ && inventory_.selectedItem().type().name.ends_with("_spear") ? spearCharge_ + 1 : 0;
                     if (spearCharge_ > 0) spearStab();
@@ -160,7 +161,7 @@ void GameSession::tickPlayer(double seconds, bool steering) {
                     }
                 }
                 const double fellBefore = player_.fallDistance, yBefore = player_.y;
-                player_.tick(input, renderer_.level());
+                { const SlowPart slow("player_.tick"); player_.tick(input, renderer_.level()); }
                 if (!wasOnGround && player_.onGround) {
                     crackTurtleEgg(3);  // (TurtleEggBlock.fallOn)
                     if (const double fell = fellBefore + std::max(0.0, yBefore - player_.y); fell > 3.0 && !player_.flying) landingBits(player_.x, player_.y, player_.z, fell);
@@ -173,25 +174,25 @@ void GameSession::tickPlayer(double seconds, bool steering) {
                     }
                 }
                 jumpedThisTick = input.jump && wasOnGround && !player_.onGround && player_.vy > 0.0;
-                tickGlide();
+                { const SlowPart slow("tickGlide"); tickGlide(); }
                 if (player_.fallFlying && player_.fallFlyTicks % 10 == 9) vibration(player_.x, player_.y, player_.z, 4);  // (GameEvent.ELYTRA_GLIDE)
                 sendRemoteTick(input);
             }
-            tickFovModifier();
+            { const SlowPart slow("tickFovModifier"); tickFovModifier(); }
             waterVisionTicks_ = nextWaterVisionTicks(waterVisionTicks_, player_.isUnderWater(), info_.gameType == 3);  // the eyes get used to the water
             if (ready_ && !dead_) {
-                footsteps(input.shift);
+                { const SlowPart slow("footsteps"); footsteps(input.shift); }
                 if (player_.honeySliding && randomFloat() < 0.2f) playWorldSound("block.honey_block.slide", SoundSource::Players, 1.0f, 1.0f);
                 if (const int damage = player_.takeFallDamage(); damage > 0 && survivalBars() && !remote_) fallDamage(damage);  // (on a server it says how much it hurt)
                 if (player_.inWater && !wasInWater_) splash(vx, vy, vz);
                 wasInWater_ = player_.inWater;
-                tickBody();
-                pickUpItems();
-                tickStatistics(jumpedThisTick);
+                { const SlowPart slow("tickBody"); tickBody(); }
+                { const SlowPart slow("pickUpItems"); pickUpItems(); }
+                { const SlowPart slow("tickStatistics"); tickStatistics(jumpedThisTick); }
             }
         }
-        tickHealth();
-        tickBossDark();
+        { const SlowPart slow("tickHealth"); tickHealth(); }
+        { const SlowPart slow("tickBossDark"); tickBossDark(); }
         if (!remote_) {  // Depth Strider's water_movement_efficiency, a third a level
             player_.attributes.waterMovementEfficiency = std::min(1.0, enchantmentLevel(inventory_.item(Inventory::kFeet), "depth_strider") * 0.3333333432674408);
             // Soul Speed (boots) on a soul sand or soul soil block under the feet, and Swift Sneak (leggings) for the sneaking speed.
@@ -229,16 +230,16 @@ void GameSession::tickPlayer(double seconds, bool steering) {
                 }
             }
         }
-        tickAir();
-        tickBurning();
-        tickHazards();
+        { const SlowPart slow("tickAir"); tickAir(); }
+        { const SlowPart slow("tickBurning"); tickBurning(); }
+        { const SlowPart slow("tickHazards"); tickHazards(); }
         if (totemTicks_ > 0) --totemTicks_;
         if (totemTicks_ > kTotemTicks - 30) particles_.hitBurst("totem_of_undying", player_.x, player_.y + 0.9, player_.z, 0.6, 1.8, 16);  // (TrackingEmitter: sixteen a tick for thirty ticks)
         if (remote_ || cmd_.worldRuns()) {
-            tickWorldOnce(true);
+            { const SlowPart slow("tickWorldOnce"); tickWorldOnce(true); }
             if (cmd_.steps > 0) --cmd_.steps;
         } else {
-            tickFrozen();
+            { const SlowPart slow("tickFrozen"); tickFrozen(); }
         }
         if (camera_ != 0) followCamera(input.shift);
         tickTutorial();
@@ -254,11 +255,11 @@ void GameSession::tickPlayer(double seconds, bool steering) {
 // Minecraft.tick with the game frozen: the player goes on (and its effects), the rest stands where it is.
 void GameSession::tickFrozen() {
     if (!ready_) return;
-    if (!dead_) tickEffects();
-    tickPortal();
+    if (!dead_) { const SlowPart slow("tickEffects"); tickEffects(); }
+    { const SlowPart slow("tickPortal"); tickPortal(); }
     if (mobSim_) mobSim_->standStill();
     for (ItemEntity& e : itemEntities_.items()) e.xo = e.x, e.yo = e.y, e.zo = e.z;
-    particles_.tick(renderer_, player_.x, player_.y, player_.z);
+    { const SlowPart slow("particles_.tick"); particles_.tick(renderer_, player_.x, player_.y, player_.z); }
 }
 
 // Spectating a mob: the eyes are where its are, until it is gone or the player sneaks.
@@ -300,26 +301,26 @@ void GameSession::tickWorldOnce(bool withPlayer) {
         const auto feet = info_.gameType == 3 || dead_ ? std::nullopt : std::optional<std::array<double, 3>>({player_.x, player_.y, player_.z});
         orbs_.tick(renderer_.level(), feet, player_.eyeHeight() / 2.0, [this](int cx, int cz) { return renderer_.isChunkRendered(cx, cz); });
     }
-    if (ready_) tickTime();
-    if (ready_ && !remote_) tickCommands();
+    if (ready_) { const SlowPart slow("tickTime"); tickTime(); }
+    if (ready_ && !remote_) { const SlowPart slow("tickCommands"); tickCommands(); }
     if (bonusChestPending_ && ready_ && dimension_ == 0) placeBonusChest();
-    if (ready_) tickWeather();
-    if (ready_) tickBorder();
-    if (ready_) tickWeatherEffects();
-    if (ready_ && !dead_ && withPlayer) tickAmbience();
-    if (ready_ && !dead_ && withPlayer) tickEffects();
-    if (ready_ && !remote_) fillGeneratedLoot();
-    if (ready_ && !remote_) tickVillagers();
-    if (ready_ && !remote_) tickMobs();
-    if (ready_ && remote_) tickSpawners(), tickJukeboxes(), tickFollowingSounds(), tickServerVaults();
+    if (ready_) { const SlowPart slow("tickWeather"); tickWeather(); }
+    if (ready_) { const SlowPart slow("tickBorder"); tickBorder(); }
+    if (ready_) { const SlowPart slow("tickWeatherEffects"); tickWeatherEffects(); }
+    if (ready_ && !dead_ && withPlayer) { const SlowPart slow("tickAmbience"); tickAmbience(); }
+    if (ready_ && !dead_ && withPlayer) { const SlowPart slow("tickEffects"); tickEffects(); }
+    if (ready_ && !remote_) { const SlowPart slow("fillGeneratedLoot"); fillGeneratedLoot(mapsAside()); }
+    if (ready_ && !remote_) { const SlowPart slow("tickVillagers"); tickVillagers(); }
+    if (ready_ && !remote_) { const SlowPart slow("tickMobs"); tickMobs(); }
+    if (ready_ && remote_) { const SlowPart slow("tickSpawners"); tickSpawners(), tickJukeboxes(), tickFollowingSounds(), tickServerVaults(); }
     if (ghostTicks_ > 0) --ghostTicks_;
     if (!remote_) pumpHeadSkins();
-    if (mount_ != 0 && !pinnedPose_) positionRider();  // (the mount has moved: now the rider)
-    if (ready_) tickPortal();  // (on a server only its test commands)
-    tickAnchorRespawn();
-    if (ready_ && !remote_ && dimension_ == 2) tickEndGateway();
-    if (ready_ && !remote_) tickTravellers();
-    if (ready_ && !remote_) tickDragonFight();
+    if (mount_ != 0 && !pinnedPose_) { const SlowPart slow("positionRider"); positionRider(); }  // (the mount has moved: now the rider)
+    if (ready_) { const SlowPart slow("tickPortal"); tickPortal(); }  // (on a server only its test commands)
+    { const SlowPart slow("tickAnchorRespawn"); tickAnchorRespawn(); }
+    if (ready_ && !remote_ && dimension_ == 2) { const SlowPart slow("tickEndGateway"); tickEndGateway(); }
+    if (ready_ && !remote_) { const SlowPart slow("tickTravellers"); tickTravellers(); }
+    if (ready_ && !remote_) { const SlowPart slow("tickDragonFight"); tickDragonFight(); }
     // The water that flows: its updates that are due this tick.
     if (ready_ && !remote_) {  // ServerLevel.tick: the scheduled block ticks first, in the game's order, then the fluids
         renderer_.beginBatch();  // (lit and meshed once a tick, however many parts change)
@@ -327,19 +328,19 @@ void GameSession::tickWorldOnce(bool withPlayer) {
             if (owner == TickQueue::kPhysics && physics_) physics_->runScheduled(p[0], p[1], p[2]);
             else if (owner == TickQueue::kRedstone && redstone_) redstone_->runScheduled(p[0], p[1], p[2]);
         }, [this](int x, int z) { return renderer_.level().isLoaded(x, z); });
-        renderer_.endBatch();
+        { const SlowPart slow("renderer_.endBatch"); renderer_.endBatch(); }
     }
-    if (!remote_) tickFluids();
+    if (!remote_) { const SlowPart slow("tickFluids"); tickFluids(); }
     if (ready_) renderer_.beginBatch();
-    if (ready_ && physics_) physics_->tick();
-    if (ready_ && redstone_) redstone_->tick();
-    if (ready_) renderer_.endBatch();
-    if (ready_) tickContainers();
-    if (ready_) tickMaps();
-    if (ready_) tickFrames();
-    if (ready_) tickHoppers();
-    if (ready_) tickBlockAnims();
-    if (ready_) particles_.tick(renderer_, player_.x, player_.y, player_.z);
+    if (ready_ && physics_) { const SlowPart slow("physics_.tick"); physics_->tick(); }
+    if (ready_ && redstone_) { const SlowPart slow("redstone_.tick"); redstone_->tick(); }
+    if (ready_) { const SlowPart slow("renderer_.endBatch"); renderer_.endBatch(); }
+    if (ready_) { const SlowPart slow("tickContainers"); tickContainers(); }
+    if (ready_) { const SlowPart slow("tickMaps"); tickMaps(), tickPanelMap(); }
+    if (ready_) { const SlowPart slow("tickFrames"); tickFrames(); }
+    if (ready_) { const SlowPart slow("tickHoppers"); tickHoppers(); }
+    if (ready_) { const SlowPart slow("tickBlockAnims"); tickBlockAnims(); }
+    if (ready_) { const SlowPart slow("particles_.tick"); particles_.tick(renderer_, player_.x, player_.y, player_.z); }
     if (ready_ && hook_) particles_.bobber({hook_->xo, hook_->yo, hook_->zo}, {hook_->x, hook_->y, hook_->z});
     if (ready_ && mobSim_) {  // FireworkRocketEntity.tick (client): a white spark behind a rocket every tick, thrown back at half its climb
         for (const Projectile& p : mobSim_->projectiles()) {
@@ -443,7 +444,7 @@ void GameSession::tickMobs() {
     in.difficulty = difficulty_;
     in.dayTime = dayTime_;
     in.dimension = dimension_;
-    in.darkSteps = dimension_ != 0 ? 0.0f : (timeline_ ? timeline_->sky(static_cast<double>(dayTime_)) : daycycle::sky(static_cast<double>(dayTime_))).darkSteps;
+    in.darkSteps = dimension_ != 0 ? 0.0f : (timeline_ ? timeline_->darkSteps(static_cast<double>(dayTime_)) : daycycle::sky(static_cast<double>(dayTime_)).darkSteps);
     in.spectating = info_.gameType == 3;
     in.spawnMobs = gameRuleOn("spawn_mobs");
     in.spawnMonsters = gameRuleOn("spawn_monsters");
@@ -456,7 +457,7 @@ void GameSession::tickMobs() {
     if (dimension_ == 0) in.worldSpawn = worldSpawn();
     in.isChunkVisible = [this](int cx, int cz) { return renderer_.isChunkVisible(cx, cz); };
     in.isChunkRendered = [this](int cx, int cz) { return renderer_.isChunkRendered(cx, cz); };
-    mobSim_->tick(in);
+    { const SlowPart slow("mobSim.tick"); mobSim_->tick(in); }
     if (in.maxCramming > 0 && mobSim_->playerCrowd() > in.maxCramming - 1 && rng_() % 4u == 0) hurt(6.0f, false, true, DamageKind::Generic, "cramming");
     for (const auto& [id, amount] : std::exchange(thorns_, {})) {
         if (const Mob* m = mobSim_->find(id); m != nullptr && !m->dead()) {
@@ -498,7 +499,7 @@ void GameSession::tickMobs() {
     static const bool log = std::getenv("FALCON_MOB_LOG") != nullptr;  // (a test aid: what every mob does, once a second)
     if (log && gameTime_ % 20 == 0) {
         for (const Mob& m : mobSim_->mobs()) {
-            std::printf("[mob] t=%lld %s #%d at %.1f %.1f %.1f hp %.1f %s%s%s path=%zu/%zu speed=%.2f fuse=%d\n", gameTime_, m.species->id, m.id, m.x, m.y, m.z, static_cast<double>(m.health),
+            std::printf("[mob] t=%lld %s #%d at %.1f %.1f %.1f hp %.1f %s%s%s path=%zu/%zu speed=%.2f fuse=%d\n", gameTime_, m.species->id.data(), m.id, m.x, m.y, m.z, static_cast<double>(m.health),
                         m.onGround ? "ground " : "air ", m.target != 0 ? "TARGET " : "", m.dead() ? "DEAD " : "", m.pathIndex, m.path.size(), static_cast<double>(m.moveSpeed), m.fuse);
         }
         std::printf("[mob] player %.1f %.1f %.1f health %.1f\n", player_.x, player_.y, player_.z, static_cast<double>(vitals_.health));
@@ -901,8 +902,8 @@ void GameSession::tickStatistics(bool jumped) {
     }
     statPosition_ = now;
     statPositionKnown_ = true;
-    tickAdvancements();
-    if (gameTime_ % 20 == 0) checkAdvancements();
+    { const SlowPart slow("tickAdvancements"); tickAdvancements(); }
+    if (gameTime_ % 20 == 0) { const SlowPart slow("checkAdvancements"); checkAdvancements(); }
 }
 
 bool GameSession::recipeSeen(const std::string& id) {

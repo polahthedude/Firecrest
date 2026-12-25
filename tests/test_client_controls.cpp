@@ -1,8 +1,10 @@
 // Client tests: the console's control schemes (platform/control_schemes.hpp).
 #include "test_support.hpp"
 
+#include "falcon/game/game_options.hpp"
 #include "falcon/platform/control_schemes.hpp"
 #include "falcon/render/camera.hpp"
+#include "falcon/util/console.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -71,10 +73,31 @@ void test_control_schemes() {
     CHECK((take({pad::kClassicMinus, 0}) == PadButton{pad::kClassicMinus, 0}));
     CHECK((take({pad::kClassicMinus, pad::kClassicMinus | pad::kClassicX}) == PadButton{pad::kClassicX, pad::kClassicMinus}));
 
+    // The 3DS: its own names for the buttons, everywhere, and its sticks' dead zones and other settings kept.
+    CHECK(padButtonName(ControlScheme::Classic, {pad::kClassicPlus, 0}) == "+");
+    handheld = true;
+    CHECK(padButtonName(ControlScheme::Classic, {pad::kClassicPlus, 0}) == "START");
+    CHECK(padButtonGlyph(ControlScheme::Classic, {pad::kClassicLeft, pad::kClassicMinus}) == "SELECT&Left");
+    CHECK(controlTips(ControlScheme::Classic).front().find("Circle Pad") != std::string::npos);
+    CHECK(of(ControlScheme::Classic, PadAction::Attack) == "R" && of(ControlScheme::Classic, PadAction::Use) == "L" && of(ControlScheme::Classic, PadAction::HotbarRight) == "ZR");
+    for (const PadBinding& a : padBindings(ControlScheme::Classic, {}))
+        for (const PadBinding& b : padBindings(ControlScheme::Classic, {})) CHECK(a.action == b.action || a.button != b.button);
+    handheld = false;
+    CHECK(pastDeadZone(0.14, 0.14) == 0.0 && pastDeadZone(-0.1, 0.14) == 0.0 && pastDeadZone(1.0, 0.14) == 1.0 && pastDeadZone(-1.2, 0.5) == -1.0);
+    CHECK(pastDeadZone(0.57, 0.14) > 0.49 && pastDeadZone(0.57, 0.14) < 0.51 && pastDeadZone(0.3, 0.0) == 0.3);
+    GameOptions kept, read;
+    kept.controls.padDeadZone = 0.25, kept.controls.stickDeadZone = 0.125, kept.controls.swapSticks = true, kept.controls.sneakByHolding = true;
+    OptionsFile written;
+    kept.save(written), read.load(written);
+    CHECK(read.controls.padDeadZone == 0.25 && read.controls.stickDeadZone == 0.125 && read.controls.swapSticks && read.controls.sneakByHolding);
+
     SneakLatch sneak;
     CHECK(sneak.update(true, 0.1) && sneak.update(false, 0.1) && sneak.update(false, 5.0));  // a tap stays
     CHECK(!sneak.update(true, 0.1) && !sneak.update(false, 0.1));                            // the next ends it
     CHECK(sneak.update(true, 0.1) && sneak.update(true, 0.5) && !sneak.update(false, 0.1));  // held: only as long
+    CHECK(sneak.update(true, 0.1, true) && !sneak.update(false, 0.1, true) && !sneak.update(false, 0.1));   // in flight a tap sinks only while it is down
+    CHECK(sneak.update(true, 0.1, true) && sneak.update(true, 0.1) && !sneak.update(false, 0.1));           // landing with it down: until it is let go
+    CHECK(sneak.update(true, 0.1) && sneak.update(false, 0.1) && !sneak.update(false, 0.1, true) && !sneak.update(false, 0.1));  // taking off ends what a tap began
 
     // MotionPlus: at rest, yaw a slow 10 degrees a second, and the Nunchuk between its packets.
     const auto packet = [](int yaw, int roll, int pitch) {

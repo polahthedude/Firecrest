@@ -35,10 +35,54 @@ ContainerScreen::ContainerScreen(ScreenNavigator& navigator, ScreenServices& ser
 void ContainerScreen::init() {
     leftPos_ = book_ ? book_->windowLeft(width_, imageWidth_) : (width_ - imageWidth_) / 2;
     topPos_ = (height_ - imageHeight_) / 2;
+    if (filling()) leftPos_ = kSecondShift, topPos_ = 0;
     if (book_) book_->place(width_, height_, leftPos_, topPos_);
 }
 
+void ContainerScreen::settle(std::vector<SlotView>& views) const {
+    const auto* own = const_cast<ContainerScreen*>(this)->menu().player().inventory;
+    for (SlotView& v : views) {
+        const int i = v.slot->slot;
+        if (v.slot->container != own || i < 0 || i >= 36) continue;
+        v.x = secondSlot(i).x - kSecondShift;
+        v.y = secondSlot(i).y;
+    }
+}
+
+void ContainerScreen::tell(GuiGraphics& g, std::vector<TooltipLine> lines, int mouseX, int mouseY) {
+    if (filling()) above_ = std::move(lines);
+    else g.setItemTooltip(std::move(lines), mouseX, mouseY);
+}
+
+std::vector<SlotView> ContainerScreen::placedViews() {
+    std::vector<SlotView> views = slotViews();
+    if (filling()) settle(views);
+    return views;
+}
+
+void ContainerScreen::renderAbove(GuiGraphics& g, int width, int height, const FrameTime&) {
+    if (!filling()) return;
+    if (above_.empty()) {
+        const std::string title = titleAbove();
+        return bigText(g, title, width / 2 - g.textWidth(title), height - 44, kWhite);
+    }
+    int wide = 0;
+    for (std::size_t i = 0; i < above_.size(); ++i) wide = std::max(wide, g.textWidth(above_[i].text) * (i == 0 ? 2 : 1));
+    const bool big = wide <= width - 16;  // (the name at twice its size, unless it is a very long one)
+    if (!big) wide = 0;
+    for (const TooltipLine& l : above_) wide = std::max(wide, g.textWidth(l.text));
+    const int first = big ? 20 : 12, high = first + 10 * (static_cast<int>(above_.size()) - 1), top = std::max(4, height - 30 - high);
+    consoleTip(g, width / 2 - wide / 2 - 7, top - 5, wide + 14, high + 7);
+    for (std::size_t i = 0; i < above_.size(); ++i) {
+        const TooltipLine& l = above_[i];
+        const int w = g.textWidth(l.text);
+        if (i == 0 && big) bigText(g, l.text, width / 2 - w, top + 8, l.argb);
+        else g.text(l.text, static_cast<float>((width - w) / 2), static_cast<float>(top + (i == 0 ? 0 : first + 10 * (static_cast<int>(i) - 1))), l.argb);
+    }
+}
+
 void ContainerScreen::addRecipeBook(RecipeBookComponent::Setup setup) {
+    if (secondScreen.there() && consoleStyle) return;  // ponytail: the book is taller than that screen; the crafting screen has its own list
     book_ = std::make_unique<RecipeBookComponent>(services_, navigator_, std::move(setup));
     book_->onToggle = [this] { relayout(); };
 }
@@ -178,7 +222,7 @@ void ContainerScreen::render(GuiGraphics& g, int mouseX, int mouseY, const Frame
     nowMillis_ = time.millis;
     mouseX_ = mouseX;
     mouseY_ = mouseY;
-    views_ = slotViews();
+    views_ = placedViews();
     const bool covered = book_ && book_->covers();  // (a narrow GUI: the open book over the window, which is not shown)
     hovered_ = covered ? nullptr : hoveredSlot(mouseX, mouseY);
     // A drag over slots adds the slot under the cursor (the game does it from the mouse-drag event; this is the same, every frame).
@@ -188,7 +232,8 @@ void ContainerScreen::render(GuiGraphics& g, int mouseX, int mouseY, const Frame
         recalculateQuickCraftRemaining();
     }
 
-    veil(g);
+    above_.clear();
+    if (!filling()) veil(g);
     if (!covered) {
         drawBackground(g, mouseX, mouseY);
         for (auto& widget : widgets_) widget->render(g, mouseX, mouseY);  // (an anvil's name box, over the picture)
@@ -205,7 +250,12 @@ void ContainerScreen::render(GuiGraphics& g, int mouseX, int mouseY, const Frame
     if (book_) book_->render(g, mouseX, mouseY, time.millis);
     drawCarried(g, mouseX, mouseY);
     // The tooltip of the hovered stack, unless the cursor holds one.
-    if (hovered_ != nullptr && hovered_->slot->hasItem() && menu().carried().isEmpty()) {
+    if (filling()) {
+        if (hovered_ != nullptr && hovered_->slot->hasItem()) {
+            std::vector<TooltipLine> lines = tooltipLines(*hovered_);
+            above_.insert(above_.begin(), lines.begin(), lines.end());
+        }
+    } else if (hovered_ != nullptr && hovered_->slot->hasItem() && menu().carried().isEmpty()) {
         g.setItemTooltip(tooltipLines(*hovered_), mouseX, mouseY);
     }
     g.renderTooltip();
@@ -239,7 +289,7 @@ bool ContainerScreen::mouseClicked(double x, double y, int button) {
     if (book_ && book_->covers()) return true;
     mouseX_ = static_cast<int>(x);
     mouseY_ = static_cast<int>(y);
-    views_ = slotViews();
+    views_ = placedViews();
     const bool clone = pickItemMatchesMouse(button) && menu().player().infiniteMaterials;
     const SlotView* slot = hoveredSlot(x, y);
     doubleClick_ = lastClickSlot_ == (slot != nullptr ? slot->slot : nullptr) && nowMillis_ - lastClickMillis_ < kDoubleClickMillis;
@@ -280,7 +330,7 @@ bool ContainerScreen::mouseClicked(double x, double y, int button) {
 
 void ContainerScreen::mouseReleased(double x, double y, int button) {
     if (book_ && book_->covers()) return;
-    views_ = slotViews();
+    views_ = placedViews();
     const SlotView* slot = hoveredSlot(x, y);
     const bool outside = hasClickedOutside(x, y);
     int id = -1;
@@ -350,7 +400,7 @@ bool ContainerScreen::keyPressed(int key, int mods) {
         onClose();
         return true;
     }
-    views_ = slotViews();
+    views_ = placedViews();
     hovered_ = hoveredSlot(mouseX_, mouseY_);
     if (checkHotbarKeyPressed(key)) return true;
     if (hovered_ != nullptr && hovered_->slot->hasItem()) {

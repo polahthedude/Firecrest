@@ -222,35 +222,43 @@ std::optional<std::array<double, 4>> Timeline::evaluate(const std::string& name,
     return out;
 }
 
+float Timeline::darkSteps(double dayTime) const {
+    static const std::string kName = "minecraft:gameplay/sky_light_level";
+    const auto v = evaluate(kName, dayTime);
+    return v ? static_cast<float>((1.0 - (*v)[0]) * 15.0) : daycycle::sky(dayTime).darkSteps;
+}
+
 Sky Timeline::sky(double dayTime) const {
     Sky s = daycycle::sky(dayTime);  // what a track does not say stays as the approximation has it
-    const auto track = [&](const char* name) { return evaluate(std::string("minecraft:visual/") + name, dayTime); };
-    if (const auto v = track("sun_angle")) {
+    // (the names are made once: this is asked every frame)
+#define FALCON_TRACK(name) [&] { static const std::string full = "minecraft:visual/" name; return evaluate(full, dayTime); }()
+    if (const auto v = FALCON_TRACK("sun_angle")) {
         const float angle = static_cast<float>((*v)[0] * kPi / 180.0);
         s.sunDir = {-std::sin(angle), std::cos(angle), 0.0f};
     }
-    if (const auto v = track("star_angle")) {
+    if (const auto v = FALCON_TRACK("star_angle")) {
         const float angle = static_cast<float>((*v)[0] * kPi / 180.0);
         s.sinAngle = std::sin(angle);
         s.cosAngle = std::cos(angle);
     }
-    if (const auto v = track("sky_color")) {
+    if (const auto v = FALCON_TRACK("sky_color")) {
         s.zenith = {baseSky_[0] * static_cast<float>((*v)[0]), baseSky_[1] * static_cast<float>((*v)[1]), baseSky_[2] * static_cast<float>((*v)[2])};
     }
-    if (const auto v = track("fog_color")) {
+    if (const auto v = FALCON_TRACK("fog_color")) {
         s.horizon = {baseFog_[0] * static_cast<float>((*v)[0]), baseFog_[1] * static_cast<float>((*v)[1]), baseFog_[2] * static_cast<float>((*v)[2])};
     }
-    if (const auto v = track("star_brightness")) s.stars = static_cast<float>((*v)[0]);
-    if (const auto v = track("sunrise_sunset_color")) s.glow = {static_cast<float>((*v)[0]), static_cast<float>((*v)[1]), static_cast<float>((*v)[2]), static_cast<float>((*v)[3])};
-    if (const auto v = track("sky_light_factor")) s.skyLightFactor = static_cast<float>((*v)[0]);
-    if (const auto v = track("sky_light_color")) s.skyLightColor = rgb(*v);
-    if (const auto v = evaluate("minecraft:gameplay/sky_light_level", dayTime)) s.darkSteps = static_cast<float>((1.0 - (*v)[0]) * 15.0);
+    if (const auto v = FALCON_TRACK("star_brightness")) s.stars = static_cast<float>((*v)[0]);
+    if (const auto v = FALCON_TRACK("sunrise_sunset_color")) s.glow = {static_cast<float>((*v)[0]), static_cast<float>((*v)[1]), static_cast<float>((*v)[2]), static_cast<float>((*v)[3])};
+    if (const auto v = FALCON_TRACK("sky_light_factor")) s.skyLightFactor = static_cast<float>((*v)[0]);
+    if (const auto v = FALCON_TRACK("sky_light_color")) s.skyLightColor = rgb(*v);
+    s.darkSteps = darkSteps(dayTime);
     s.ambient = baseAmbient_;
     std::array<double, 4> cloud = baseCloud_;
-    if (const auto v = track("cloud_color")) for (std::size_t c = 0; c < 4; ++c) cloud[c] *= (*v)[c];  // (the track multiplies)
+    if (const auto v = FALCON_TRACK("cloud_color")) for (std::size_t c = 0; c < 4; ++c) cloud[c] *= (*v)[c];  // (the track multiplies)
     for (std::size_t c = 0; c < 4; ++c) s.cloud[c] = static_cast<float>(cloud[c]);
     s.cloudHeight = cloudHeight_;
     return s;
+#undef FALCON_TRACK
 }
 
 void EndFlash::tick(long long dayTime) {

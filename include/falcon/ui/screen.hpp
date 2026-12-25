@@ -102,6 +102,12 @@ public:
     void pointAtTarget(int index);
     // Whether the console look's pointer shows even while the d-pad moves it (containers: there it is LCE's cursor); elsewhere the highlight is enough.
     [[nodiscard]] virtual bool alwaysShowsPointer() const { return false; }
+    // With a second screen (platform/second_screen.hpp): whether this one stays on the first, over the world. Every menu goes to the second.
+    [[nodiscard]] virtual bool staysOnFirst() const { return false; }
+    // How many of the second screen's pixels a unit of this menu is there (2: 160 x 120 units, so slots a finger can hit).
+    [[nodiscard]] virtual int scaleBelow() const { return 1; }
+    // What such a menu adds to the first screen, `width` x `height`, over the world or the title's picture and logo.
+    virtual void renderAbove(GuiGraphics& /*graphics*/, int /*width*/, int /*height*/, const FrameTime& /*time*/) {}
     [[nodiscard]] virtual const char* prompts() const { return shouldCloseOnEsc() ? "A Select|B Back" : "A Select"; }
 
 protected:

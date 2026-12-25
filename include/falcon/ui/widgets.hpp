@@ -3,6 +3,7 @@
 #include "falcon/ui/text_edit.hpp"
 #include "falcon/ui/gui_graphics.hpp"
 #include "falcon/ui/rect.hpp"
+#include "falcon/util/console.hpp"
 
 #include <cstdint>
 #include <functional>
@@ -16,7 +17,7 @@ namespace falcon {
 // border on the one under the pointer, instead of the game's sprites, and the arrow keys (a controller's d-pad) moving the
 // pointer from one button or slot to the next. Not vanilla, so off on the PC; on by default on the Wii, which has no mouse.
 // FALCON_CONSOLE_UI=1 or 0 sets it anywhere (client.cpp).
-#ifdef __wii__
+#ifdef FALCON_CONSOLE
 inline bool consoleStyle = true;
 #else
 inline bool consoleStyle = false;
@@ -63,6 +64,16 @@ struct PadShape {
 [[nodiscard]] PadShape padShape(std::string_view name, bool classic, bool compact = false);
 // how far in that row starts (and whatever is at its right end stops): nothing where the screen size already keeps it off the edge;
 [[nodiscard]] int consolePromptLeft(const GuiGraphics& g, int width);
+// Words at twice their size, the middle of the line at `middle`; and a row's: at that size on a second screen where `room` is enough;
+void bigText(GuiGraphics& g, const std::string& text, int x, int middle, std::uint32_t argb, bool shadow = true);
+void rowText(GuiGraphics& g, const std::string& text, int x, int middle, int room, std::uint32_t argb);
+// a second screen's menus: the title on a tab over the panel (drawn after it), a scroll bar a finger can hold; and where a unit is two
+// pixels, the ground of an item window and a small tab or button (0 grey, 1 the open one, 2 green);
+constexpr int kConsoleTitle = 30, kConsoleWideBar = 28;
+void consoleTitle(GuiGraphics& g, const std::string& text, int width);
+void consoleGround(GuiGraphics& g, int width, int height);
+void consoleCell(GuiGraphics& g, const Rect& r, int kind);
+void consoleWideBar(GuiGraphics& g, int x, int y, int w, int h, int thumbY, int thumbHeight);
 // a tooltip's or a tip's slate box.
 void consoleTip(GuiGraphics& g, int x, int y, int w, int h);
 

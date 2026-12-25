@@ -660,7 +660,7 @@ void Window::pollEvents() {
         const auto act = [&](PadAction a) { return (acts & PadMapper::bit(a)) != 0; };
         if (!extends) nx = ny = lx = ly = 0.0;
         const bool sneakTap = act(PadAction::SneakToggle);
-        const bool sneak = sneakKeyToggles ? sneakTap : sneakLatch.update(sneakTap, dt);  // (with the game's own toggle on, a press is enough)
+        const bool sneak = sneakKeyToggles ? sneakTap : sneakLatch.update(sneakTap, dt, sneakOnlyHeld);  // (with the game's own toggle on, a press is enough)
         static u32 actsBefore = 0;
         const u32 started = acts & ~actsBefore;
         actsBefore = acts;
@@ -880,7 +880,7 @@ extern "C" double __wrap_sqrt(double x) {
 }
 extern "C" float __wrap_sqrtf(float x) { return static_cast<float>(__wrap_sqrt(static_cast<double>(x))); }  // (rounded twice, still exact: a double has more than twice the bits)
 
-void falcon::runAheadOfWorkers() { KThreadSetPrio(KThreadGetSelf(), 35); }  // (the main thread 30, the others 40)
+void falcon::runAheadOfWorkers(bool soonest) { KThreadSetPrio(KThreadGetSelf(), soonest ? 34 : 35); }  // (the main thread 30, the others 40)
 
 // A thread that ends lets go of its FALCON_THREAD_LOCAL copies (each world's workers left theirs, ~4.9 MB a world opened) and leaves
 // the list (powerOff suspended threads already ended and freed).

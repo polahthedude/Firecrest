@@ -1,3 +1,4 @@
+#include "falcon/util/thread_local.hpp"
 #include "falcon/world/player.hpp"
 #include "player_internal.hpp"
 
@@ -663,7 +664,8 @@ std::array<double, 3> collideAabb(const Level& level, const Aabb& box, double dx
         VoxelShape shape;
         int x, y, z;
     };
-    std::vector<Hit> shapes;
+    FALCON_THREAD_LOCAL(shapes, std::vector<Hit>);  // (kept: every mob asks this several times a tick)
+    shapes.clear();
     forEachCollider<Hit>(level, box.expandedTowards(dx, dy, dz), [&](const Hit& h) {
         shapes.push_back(h);
         return false;

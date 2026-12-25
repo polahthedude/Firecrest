@@ -11,6 +11,7 @@
 #include "falcon/game/safety_screen.hpp"
 #include "falcon/game/select_world_screen.hpp"
 #include "falcon/text/text_layout.hpp"
+#include "falcon/util/console.hpp"
 #include "falcon/util/math.hpp"
 
 #include <algorithm>
@@ -25,6 +26,7 @@ constexpr int kButtonHeight = 20;
 constexpr int kRowSpacing = 24;
 
 void drawLogo(GuiGraphics& graphics, int width, int height, std::uint32_t color, bool easterEgg, bool badge = true) {
+    if (secondScreen.holds(width)) return;  // (it is on the first screen)
     const Texture2D& logo = graphics.textures().get(easterEgg ? "gui/title/minceraft.png" : "gui/title/minecraft.png");
     if (consoleStyle) {  // (as large as the screen has room for)
         const ConsoleLogo l = consoleLogo(width, height);
@@ -148,10 +150,11 @@ void TitleScreen::render(GuiGraphics& graphics, int mouseX, int mouseY, const Fr
         for (auto& widget : widgets_) widget->alpha = alpha;
     }
 
+    if (secondScreen.holds(width_)) return Screen::render(graphics, mouseX, mouseY, time);  // (the rest is on the first screen)
     panorama_.render(graphics, time.deltaTicks);
     Screen::render(graphics, mouseX, mouseY, time);  // widgets
     renderLogo(graphics, alpha);
-    if (options_.splash && !services_.options.hideSplashTexts) renderSplash(graphics, alpha, time.millis);
+    if (options_.splash && !services_.options.hideSplashTexts) renderSplash(graphics, width_, height_, alpha, time.millis);
 
     if (consoleStyle) return;  // (no text at the bottom on consoles: Ty, 2026-12-23)
     graphics.text(options_.versionText, 2.0f, static_cast<float>(versionY_), argbWhite(alpha));
@@ -230,47 +233,48 @@ std::function<void()> openHelpAndOptions(ScreenNavigator& navigator, ScreenServi
     return [&navigator, &services] {
         auto& n = navigator;
         auto& s = services;
-        // Advanced (LCE's Settings): its four pages and the buttons. Game Options links to every page without a place of its own, so every setting the
-        // PC game has stays reachable; Accessibility holds most of what LCE calls "User Interface".
-        const auto settings = [&n, &s] {
-            n.push(std::make_unique<ConsoleMenuScreen>(n, s, std::vector<ConsoleMenuScreen::Item>{
-                {"Game Options", openScreen<ConsoleGameOptionsScreen>(n, s)},
-                {"Audio", openScreen<SoundOptionsScreen>(n, s)},
-                {"Graphics", openScreen<ConsoleGraphicsScreen>(n, s)},
-                {"User Interface", openScreen<AccessibilityOptionsScreen>(n, s)},
-                {"Controller Mapping", [&n, &s] { n.push(std::make_unique<ControlSchemeScreen>(n, s, ControlSchemeScreen::Page::Mapping)); }},
-                {"Reset to Defaults", [&n, &s] {
-                     n.push(std::make_unique<ConfirmScreen>(
-                         n, "Reset Settings", "Are you sure you would like to reset your settings to their default values?",
-                         "OK", s.language.get("gui.cancel"), [&s](bool yes) {
-                             if (!yes) return;
-                             // ponytail: the language, the packs and the view distances stay; a default view distance
-                             // of 12 would not fit in the Wii's memory.
-                             GameOptions fresh;
-                             fresh.language = s.options.language;
-                             fresh.resourcePacks = s.options.resourcePacks;
-                             fresh.renderDistance = s.options.renderDistance;
-                             fresh.simulationDistance = s.options.simulationDistance;
-                             s.options = std::move(fresh);
-                         }));
-                 }},
-            }));
-        };
-        n.push(std::make_unique<ConsoleMenuScreen>(n, s, std::vector<ConsoleMenuScreen::Item>{
+        // All of LCE's Settings in one list, the ones a player looks for first at the top. Each page holds only what this console does something with.
+        std::vector<ConsoleMenuScreen::Item> items = {
             {"Change Skin", openScreen<SkinCustomizationScreen>(n, s)},
-            {"Controls", openScreen<ControlSchemeScreen>(n, s)},
-            {"Advanced", settings},
-        }));
+            {"Controls", handheld ? openScreen<HandheldControlsScreen>(n, s) : openScreen<ControlSchemeScreen>(n, s)},
+            {handheld ? "Button Mapping" : "Controller Mapping", [&n, &s] { n.push(std::make_unique<ControlSchemeScreen>(n, s, ControlSchemeScreen::Page::Mapping)); }},
+            {"Game Options", openScreen<ConsoleGameOptionsScreen>(n, s)},
+            {"Audio", openScreen<SoundOptionsScreen>(n, s)},
+            {"Graphics", openScreen<ConsoleGraphicsScreen>(n, s)},
+            {"User Interface", openScreen<ConsoleInterfaceScreen>(n, s)},
+            {"Reset to Defaults", [&n, &s] {
+                 n.push(std::make_unique<ConfirmScreen>(
+                     n, "Reset Settings", "Are you sure you would like to reset your settings to their default values?",
+                     "OK", s.language.get("gui.cancel"), [&s](bool yes) {
+                         if (!yes) return;
+                         // ponytail: the language, the packs and the view distance stay; a default view distance
+                         // of 12 would not fit in the Wii's memory.
+                         GameOptions fresh;
+                         fresh.language = s.options.language;
+                         fresh.resourcePacks = s.options.resourcePacks;
+                         fresh.highContrast = s.options.highContrast;
+                         fresh.tutorialStep = s.options.tutorialStep;
+                         fresh.lastServer = s.options.lastServer;
+                         if (!handheld) fresh.renderDistance = s.options.renderDistance;
+                         s.options = std::move(fresh);
+                     }));
+             }},
+        };
+        n.push(std::make_unique<ConsoleMenuScreen>(n, s, std::move(items)));
     };
 }
 
-void TitleScreen::renderSplash(GuiGraphics& graphics, float alpha, double millis) {
+void TitleScreen::renderAbove(GuiGraphics& graphics, int width, int height, const FrameTime& time) {
+    if (options_.splash && !services_.options.hideSplashTexts) renderSplash(graphics, width, height, 1.0f, time.millis);
+}
+
+void TitleScreen::renderSplash(GuiGraphics& graphics, int width, int height, float alpha, double millis) {
     const std::string& splash = *options_.splash;
     const int textWidth = graphics.textWidth(splash);
 
     const auto ms = static_cast<long long>(millis) % 1000;
     float scale = 1.8f - std::abs(std::sin(static_cast<float>(ms) / 1000.0f * 6.2831855f) * 0.1f);
-    const SplashPlace place = consoleStyle ? consoleSplash(width_, height_, textWidth) : SplashPlace{static_cast<float>(width_) / 2.0f + 123.0f, 69.0f, 0.0f};
+    const SplashPlace place = consoleStyle ? consoleSplash(width, height, textWidth) : SplashPlace{static_cast<float>(width) / 2.0f + 123.0f, 69.0f, 0.0f};
     scale = consoleStyle ? place.scale * scale / 1.8f : scale * 100.0f / static_cast<float>(textWidth + 32);
 
     graphics.pushPose();

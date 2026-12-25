@@ -165,12 +165,21 @@ inline void drawArmorGlint(std::vector<Vertex> list, const Texture2D& glint, gl:
     gl::Disable(gl::BLEND);
 }
 
-// An affine map p -> M p + t in doubles (the same arithmetic as the inventory preview; mul(a, b) applies b first).
+// The numbers models are posed with. The New 3DS's CPU works out a double's product in twice a float's time and its sine in many times that, and a
+// crowd took 5 ms of every frame (2026-12-25); places are relative to the camera, where a float is good to a thousandth of a pixel.
+#ifdef __3DS__
+using Real = float;
+#else
+using Real = double;
+#endif
+// An affine map p -> M p + t (the same arithmetic as the inventory preview; mul(a, b) applies b first).
 struct V3 {
-    double x = 0, y = 0, z = 0;
+    Real x = 0, y = 0, z = 0;
+    constexpr V3() = default;
+    template <class X, class Y, class Z> constexpr V3(X x_, Y y_, Z z_) : x(static_cast<Real>(x_)), y(static_cast<Real>(y_)), z(static_cast<Real>(z_)) {}
 };
 struct Xf {
-    double m[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    Real m[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
     V3 t;
 };
 inline Xf mul(const Xf& a, const Xf& b) {
@@ -201,27 +210,27 @@ inline Xf scaling(V3 s) {
     f.m[2][2] = s.z;
     return f;
 }
-inline Xf rotX(double a) {
+inline Xf rotX(Real a) {
     Xf f;
-    const double c = std::cos(a), s = std::sin(a);
+    const Real c = std::cos(a), s = std::sin(a);
     f.m[1][1] = c;
     f.m[1][2] = -s;
     f.m[2][1] = s;
     f.m[2][2] = c;
     return f;
 }
-inline Xf rotY(double a) {
+inline Xf rotY(Real a) {
     Xf f;
-    const double c = std::cos(a), s = std::sin(a);
+    const Real c = std::cos(a), s = std::sin(a);
     f.m[0][0] = c;
     f.m[0][2] = s;
     f.m[2][0] = -s;
     f.m[2][2] = c;
     return f;
 }
-inline Xf rotZ(double a) {
+inline Xf rotZ(Real a) {
     Xf f;
-    const double c = std::cos(a), s = std::sin(a);
+    const Real c = std::cos(a), s = std::sin(a);
     f.m[0][0] = c;
     f.m[0][1] = -s;
     f.m[1][0] = s;
@@ -231,7 +240,7 @@ inline Xf rotZ(double a) {
 // ModelPart.translateAndRotate: the part's offset, then Quaternionf.rotationZYX(z, y, x) (x first), then its scale.
 // (A turn of 0 or a scale of 1 is left out: the same numbers, without the sines and products most parts would pay for nothing.)
 inline Xf partTransform(const EntityPart& p) {
-    Xf f = translation({p.offset[0] / 16.0, p.offset[1] / 16.0, p.offset[2] / 16.0});
+    Xf f = translation({p.offset[0] * 0.0625f, p.offset[1] * 0.0625f, p.offset[2] * 0.0625f});
     if (p.rotation[2] != 0.0f) f = mul(f, rotZ(p.rotation[2]));
     if (p.rotation[1] != 0.0f) f = mul(f, rotY(p.rotation[1]));
     if (p.rotation[0] != 0.0f) f = mul(f, rotX(p.rotation[0]));
@@ -241,7 +250,7 @@ inline Xf partTransform(const EntityPart& p) {
 
 // A square root for shading. The Wii's CPU has no square root instruction and newlib's works bit by bit (slow enough to show in a
 // crowd of mobs): there, the CPU's reciprocal estimate refined three times (about 40 bits, plenty for a shade).
-inline double shadeSqrt(double x) {
+inline Real shadeSqrt(Real x) {
 #if defined(__PPC__) || defined(__powerpc__)
     if (!(x > 0.0)) return 0.0;
     double r;
@@ -271,23 +280,23 @@ inline void collect(const EntityPart& part, const Xf& parent, const Xf& toWorld,
     if (!parts[6] && name == "hat"sv) return;
     const Xf here = mul(parent, partTransform(part));
     const Xf full = mul(toWorld, here);
+    constexpr Real k16th = static_cast<Real>(1.0 / 16.0);
     float m[3][3], t[3] = {static_cast<float>(full.t.x), static_cast<float>(full.t.y), static_cast<float>(full.t.z)};  // (from sixteenths of a block)
     for (int i = 0; i < 3; ++i)
-        for (int j = 0; j < 3; ++j) m[i][j] = static_cast<float>(full.m[i][j] / 16.0);
+        for (int j = 0; j < 3; ++j) m[i][j] = static_cast<float>(full.m[i][j] * k16th);
     std::size_t at = out.size();
     out.resize(at + part.polygons.size() * 6);
     for (const EntityPolygon& poly : part.polygons) {
         // The game's entity lighting (two lights from above, 0.4 of ambient), with the normal turned like the face, in the world's orientation.
         float shade = 1.0f;
-        V3 n = applyLinear(full, {poly.normal[0], poly.normal[1], poly.normal[2]});
-        const double len = shadeSqrt(n.x * n.x + n.y * n.y + n.z * n.z);
-        if (len > 1e-6) {
-            const double inv = 1.0 / len;
-            n = {n.x * inv, n.y * inv, n.z * inv};
-            constexpr double k0 = 1.0 / 1.42828568, k1 = 1.0 / 1.01980390;
-            const double d0 = std::max(0.0, (uiLight ? -0.2 * n.x + n.y - n.z : 0.2 * n.x + 1.0 * n.y - 0.7 * n.z) * k0);
-            const double d1 = std::max(0.0, (uiLight ? 0.2 * n.x + n.y : -0.2 * n.x + 1.0 * n.y + 0.7 * n.z) * k1);
-            shade = static_cast<float>(std::min(1.0, (d0 + d1) * 0.6 + 0.4));
+        const V3 n = applyLinear(full, {poly.normal[0], poly.normal[1], poly.normal[2]});
+        if (const Real len = shadeSqrt(n.x * n.x + n.y * n.y + n.z * n.z); len > static_cast<Real>(1e-6)) {
+            constexpr Real k0 = static_cast<Real>(1.0 / 1.42828568), k1 = static_cast<Real>(1.0 / 1.01980390), kNone = 0, kWhole = 1;
+            constexpr Real kSide = static_cast<Real>(0.2), kFront = static_cast<Real>(0.7), kLights = static_cast<Real>(0.6), kAmbient = static_cast<Real>(0.4);
+            const Real inv = kWhole / len, x = n.x * inv, y = n.y * inv, z = n.z * inv;
+            const Real d0 = std::max(kNone, (uiLight ? y - kSide * x - z : kSide * x + y - kFront * z) * k0);
+            const Real d1 = std::max(kNone, (uiLight ? kSide * x + y : y - kSide * x + kFront * z) * k1);
+            shade = static_cast<float>(std::min(kWhole, (d0 + d1) * kLights + kAmbient));
         }
         Vertex v[4];
         for (std::size_t i = 0; i < 4; ++i) {

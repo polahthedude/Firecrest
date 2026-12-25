@@ -74,6 +74,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <atomic>
 #include <optional>
 #include <random>
 #include <string>
@@ -102,6 +103,19 @@ public:
         std::shared_ptr<const BlockRegistry> registry;
         std::shared_ptr<WorldPipeline> pipeline;
         std::shared_ptr<const worldgen::OverworldGenerator> overworld;
+        // What the session reads of the game's data that needs no picture and no session (18 s of a frozen loading screen on a New 3DS).
+        struct Rules {
+            std::shared_ptr<const AdvancementTree> advancements;
+            WaterFogTable waterFogs;
+            std::shared_ptr<const BlockSupport> support;
+            std::shared_ptr<const BlockBehaviours> behaviours;
+            std::shared_ptr<const daycycle::Timeline> timeline;
+            std::unique_ptr<BlockTags> blockTags;
+            std::unique_ptr<MiningRules> mining;  // (of those tags)
+            std::shared_ptr<const CommandTree> commands;
+            std::string supportError, behaviourError, timelineError, commandError;
+        };
+        std::optional<Rules> rules;
     };
     [[nodiscard]] static Prepared prepare(const ScreenServices& services, const ResourceManager& resources, const LevelInfo& info);
     GameSession(ScreenServices& services, const ResourceManager& resources, Window& window, const LevelInfo& info, Prepared prepared = {});
@@ -123,6 +137,8 @@ public:
     void renderWorld(int framebufferWidth, int framebufferHeight);
     // The crosshair, hotbar, the survival bars (hearts, food, experience) and the (F3) debug screen.
     void renderHud(GuiGraphics& graphics, int guiWidth, int guiHeight, bool chatFocused = false);
+    // What the second screen shows while playing (game_session_panel.cpp), drawn there when it is not as it was, or `fresh`; whether it was.
+    bool renderTouchPanel(GuiGraphics& graphics, double millis, bool fresh);
     // The recipe toast (top right). Drawn over every screen by the client, so it runs on the time, not the HUD's pass.
     void renderToasts(GuiGraphics& graphics, int guiWidth, double nowMillis);
     // The game's "Loading terrain..." screen (LevelLoadingScreen), drawn instead of the HUD until ready(): the blurred panorama,
@@ -434,7 +450,8 @@ public:
     // Writes the player, the items lying about and every changed block to <world>/falcon_save.dat. Only worlds Falcon made are saved (a world made by
     // the reference game is not ours to write into), and not from test runs (a pinned camera, --capture, --bench) unless FALCON_SAVE=1. Also done every five minutes.
     // False when the world should have been saved and could not be.
-    bool save();
+    // `aside`: written on another thread from a copy, for the save every five minutes (it stopped a 3DS for 3.4 s); true then means it was begun.
+    bool save(bool aside = false);
     void endOpenBatches() { renderer_.endOpenBatches(); }  // (see WorldRenderer)
     void setSavingEnabled(bool enabled) { savingEnabled_ = enabled; }
     [[nodiscard]] const WorldEdits& edits() const { return *edits_; }
@@ -505,6 +522,9 @@ public:
     // The natural spawns of a biome by category, read from its file once (game_session_growth.cpp).
     const std::vector<MobSpawnChoice>* biomeSpawns(const char* category, int x, int y, int z);
     std::map<std::string, std::map<std::string, std::vector<MobSpawnChoice>>> biomeSpawns_;
+    // A file of the game's data; on a New 3DS read beside the game, null until it is there (the card kept a tick waiting for 2 s, 2026-12-25).
+    std::optional<nlohmann::json> dataFileSoon(const std::string& file);
+    std::map<std::string, std::future<nlohmann::json>> filesComing_;
 
 public:
     // The background music where the player is (the environment attribute minecraft:audio/background_music: the dimension's, or the
@@ -567,7 +587,7 @@ private:
         std::vector<std::pair<int, worldgen::ChunkExtras::Loot>> items;  // (dimension, container)
     };
     [[nodiscard]] std::function<std::shared_ptr<Chunk>(int, int, worldgen::ChunkExtras&)> withLoot(int dimension, std::function<std::shared_ptr<Chunk>(int, int, worldgen::ChunkExtras&)> make);
-    void fillGeneratedLoot();
+    void fillGeneratedLoot(bool mayWait);
 
     // Villagers played here (game_session_villagers.cpp): their trades window, their job sites and restocking.
     void openTrades(int mobId);
@@ -725,6 +745,7 @@ private:
 private:
     [[nodiscard]] bool isDown(const char* action) const;
     [[nodiscard]] int renderDistance() const;
+    [[nodiscard]] int shownDistance() const;
     void applyLook(bool active);
     // The keys held right now, as the game's KeyboardInput reads them once per tick.
     [[nodiscard]] PlayerInput sampleInput() const;
@@ -915,11 +936,26 @@ private:
     // ExplorationMapFunction: `stack` becomes a map of the nearest structure the modifier names round exploreOrigin_; false if none.
     bool exploreMap(ItemStack& stack, const nlohmann::json& modifier);
     std::array<int, 3> exploreOrigin_{};
+    // A chest's treasure map looks for its structure on another thread, and the chest waits for it (5.6 s of one tick on a New 3DS): with
+    // mapsMayWait_ set, exploreMap says in mapWaits_ that it is not found yet, and the chest is rolled again from the same numbers.
+    struct MapSearch {
+        std::string of;
+        std::future<std::optional<StructureSystem::Located>> found;
+    };
+    std::optional<MapSearch> mapSearch_;                                          // the one under way
+    std::map<std::string, std::optional<StructureSystem::Located>> mapsFound_;  // what the chests waiting have asked for so far
+    bool mapsMayWait_ = false, mapWaits_ = false;
+    int mapsAsked_ = 0;  // in this roll
+    std::map<std::array<int, 3>, std::mt19937> lootWaits_;  // the chests waiting for a map, and the numbers they are rolled from
+    void finishLoot();   // now, whatever it takes: something is about to look into a chest
+    static bool mapsAside();
     // The biome previews still to be painted on explorer maps: 128 x 128 biomes held one tick for ~0.5 s on the Wii, so a few rows are asked for a tick.
     struct MapPreview {
         int map = 0;
         std::vector<bool> wet;  // (row by row, as far as it got)
+        std::future<std::vector<bool>> made;  // (mapsAside: all of it, on another thread)
     };
+    std::atomic<bool> mapWorkStops_{false};
     std::vector<MapPreview> mapPreviews_;
     void paintMapPreviews(int points);  // asks for up to `points` more biomes, and paints each preview that is complete
     [[nodiscard]] NbtTag mapsToNbt() const;
@@ -928,6 +964,14 @@ private:
     bool mapColorsTried_ = false;
     std::map<int, MapData> maps_;
     int nextMapId_ = 0;
+    // The second screen's map and when that screen was last drawn (game_session_panel.cpp)
+    void tickPanelMap();
+    MapData panelMap_;
+    bool panelMapMade_ = false;
+    Texture2D panelTexture_;
+    int panelTextureX_ = 0, panelTextureZ_ = 0;  // the middle of the map as the texture has it
+    double panelMapAt_ = 0.0, panelDrawnAt_ = -1.0e9;
+    std::uint64_t panelHotbar_ = 0, panelRest_ = 0;
     std::set<std::array<int, 3>> mapTargets_;  // the structures an explorer map leads to: dimension, x, z
     struct MapPicture {
         Texture2D texture;
@@ -1118,7 +1162,20 @@ private:
         bool portal = false;
         double x = 0.0, y = 0.0, z = 0.0;
     };
+    // A trip under way behind the loading screen: the dimension's data is read on another thread (24 s of a frozen picture on a New 3DS).
+    struct Trip {
+        bool pending = false;
+        int dimension = 0;
+        bool portal = false;
+        double x = 0.0, y = 0.0, z = 0.0;
+        std::future<bool> ready;  // (last: it waits for its thread as it goes)
+    };
+    void bookTrip(int dimension, double x, double y, double z, bool portal);  // update() makes it
     bool prepareDimension(int dimension);
+    void leaveForTrip();                                  // the world being left goes
+    bool readForTrip(int dimension);                      // (any thread) what the next one needs; false when it cannot be had
+    void arrive(int dimension, double x, double y, double z, bool portal, bool prepared);
+    bool tripUnderWay();                                  // goes on with it; false when there is none
     void stashDimension();
     void completeArrival();
     [[nodiscard]] const worldgen::OverworldGenerator* activeGenerator() const;
@@ -1494,6 +1551,7 @@ private:
     std::filesystem::path savePath_;
     bool savingEnabled_ = true;
     double lastSaveTicks_ = 0.0;
+    std::future<bool> savingAside_;  // (it uses nothing of this session)
     std::mt19937 rng_{static_cast<std::mt19937::result_type>(randomSeed())};
     struct TakenItem {
         ItemEntity item;
@@ -1509,6 +1567,7 @@ private:
     std::array<DimensionState, 3> dims_;
     int dimension_ = 0;
     Arrival arrival_;
+    Trip trip_;
     int portalTicks_ = 0;
     float portalOverlay_ = 0.0f, portalOverlayO_ = 0.0f;
     static constexpr int kPortalWait = 10;  // Player.getDimensionChangingDelay
@@ -1691,6 +1750,7 @@ private:
     std::array<double, 3> spawn_{};
     // The spawn still being looked for (a new session's: on a worker, while the loading screen draws); placeAtSpawn() takes it once found.
     std::future<TerrainGenerator::Spawn> spawnSearch_;
+    bool spawnKept_ = false;  // (falcon_spawn.txt has it)
     bool playerPlaced_ = false;  // (the save or a teleport put the player somewhere: the spawn found later does not move them)
     void placeAtSpawn();
     // The world spawn as the game hands it out: spawn_, or the border's centre column when spawn_ lies outside the border.

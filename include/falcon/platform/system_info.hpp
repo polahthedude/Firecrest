@@ -41,6 +41,10 @@ struct GpuAdapter {
 // Lets the calling thread run only on time the frame thread and the other programs on the PC leave over (Windows: below-normal priority; elsewhere it does nothing). For the
 // worker threads that make chunks: with it there can be many of them while the world loads without taking the frame thread's cores.
 void lowerCurrentThreadPriority();
-void runAheadOfWorkers();  // this thread before the workers, still after the main one (the Wii; elsewhere as lowerCurrentThreadPriority)
+// `soonest`: before the others that are ahead of the workers too (a sound the player waits for).
+void runAheadOfWorkers(bool soonest = false);  // this thread before the workers, still after the main one (a console; elsewhere as lowerCurrentThreadPriority)
+// The next thread this one starts is chunk worker `index` (0, 1, ...): the 3DS gives it a core away from the main thread's, which can only be
+// chosen as a thread is made. Nothing elsewhere.
+void nextThreadMakesChunks(unsigned index);
 
 }  // namespace falcon

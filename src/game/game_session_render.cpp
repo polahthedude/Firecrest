@@ -1,5 +1,6 @@
 #include "falcon/net/session_auth.hpp"
 #include "falcon/game/game_session.hpp"
+#include "falcon/platform/second_screen.hpp"
 #include "falcon/world/hazards.hpp"
 #include "falcon/platform/control_schemes.hpp"
 #include "falcon/game/control_hints.hpp"
@@ -27,6 +28,7 @@
 #include "falcon/worldgen/underground.hpp"
 
 #include "falcon/assets/image.hpp"
+#include "falcon/util/slow_part.hpp"
 #include <algorithm>
 #include <chrono>
 #include <array>
@@ -128,7 +130,7 @@ void GameSession::renderLocalMobs(const std::array<double, 3>& camPos) {
         return d;
     };
     const Matrix4f viewProj = renderer_.viewProjection();
-    const double maxDist = static_cast<double>(renderDistance()) * 16.0;
+    const double maxDist = static_cast<double>(shownDistance()) * 16.0;
     const double maxDistSq = maxDist * maxDist;
     const Frustum frustum = extractFrustum(viewProj);
     for (const Mob& m : mobSim_->mobs()) {
@@ -554,6 +556,8 @@ void GameSession::findEndPortals() {
 
 void GameSession::renderWorld(int framebufferWidth, int framebufferHeight) {
     const FramePart part(FramePart::kModels);
+    SlowSteps steps;
+    const auto drew = [](const char* what) { if (gpuPart != nullptr) gpuPart(what); };
     const Camera cam = camera();
     {  // What the compasses and clocks drawn this frame point at (the HUD and the menus after the world use it too)
         ItemDials::World& w = itemIcons_.dials.world;
@@ -619,7 +623,10 @@ void GameSession::renderWorld(int framebufferWidth, int framebufferHeight) {
     renderer_.setSky(skyNow);
     setEntitySkyLight(skyNow.skyLightFactor, skyNow.skyLightColor, skyNow.ambient);
     setGlintOptions(static_cast<float>(services_.options.glintSpeed), static_cast<float>(services_.options.glintStrength));
+    steps.done("models: the sky's state");
     renderer_.render(cam, framebufferWidth, framebufferHeight, renderDistance());
+    steps.done("models: (the blocks)");
+    drew("blocks");
     if (!ready_) renderer_.renderTranslucent();
     if (ready_ && target_) renderer_.drawSelection(cam, framebufferWidth, framebufferHeight, target_->x, target_->y, target_->z, services_.options.highContrastBlockOutline);
     if (ready_ && digPos_ && destroyStage(digProgress_) >= 0) renderer_.drawBreakOverlay(cam, framebufferWidth, framebufferHeight, (*digPos_)[0], (*digPos_)[1], (*digPos_)[2], destroyStage(digProgress_));
@@ -644,8 +651,10 @@ void GameSession::renderWorld(int framebufferWidth, int framebufferHeight) {
             }
             hand_.renderGroundItems(renderer_, renderer_.viewProjection(), camPos, flying, partialTick_);
         }
+        steps.done("models: outlines, items");
         renderRemotePlayers(camPos);
         renderLocalMobs(camPos);
+        steps.done("models: mobs");
         if (!remote_) renderFrames(camPos);
         renderShelves(camPos);
         renderSpawners(camPos);
@@ -665,11 +674,18 @@ void GameSession::renderWorld(int framebufferWidth, int framebufferHeight) {
             for (const LandedBlock& l : landedBlocks_) draws.push_back({l.as ? *l.as : level.block(l.pos[0], l.pos[1], l.pos[2]), {double(l.pos[0]), double(l.pos[1]), double(l.pos[2])}});
             hand_.renderMovingBlocks(renderer_, renderer_.viewProjection(), draws, camPos);
         }
+        steps.done("models: frames to pistons");
         renderBlockAnims(camPos);
+        steps.done("models: chests and others");
         renderShadows(cam);
         renderBanners(camPos);
+        steps.done("models: shadows, banners");
+        drew("models");
         renderer_.renderTranslucent();  // (the water after the entities, so what is under it is seen through it)
+        steps.done("models: water");
+        drew("water");
         particles_.render(renderer_, cam, partialTick_);
+        steps.done("models: particles");
         if (remote_) {  // the leads a server tells of, from each held thing to its holder (the knots are entities of their own)
             // ponytail: the game's sag and its two-lead ends are not worked out here: Particles draws one plain rope
             std::vector<Particles::Rope> ropes;
@@ -720,6 +736,7 @@ void GameSession::renderWorld(int framebufferWidth, int framebufferHeight) {
                 mobs_->render(renderer_.viewProjection(), {cam.x, cam.y, cam.z}, "leash_knot", pose);
             }
         }
+        steps.done("models: leads");
         findEndPortals();
         particles_.renderEndPortals(renderer_, cam, endPortals_, static_cast<double>(remote_ ? remoteTicks_ : gameTime_) + partialTick_);
         particles_.renderOrbs(renderer_, cam, partialTick_, orbs_.orbs());
@@ -779,10 +796,14 @@ void GameSession::renderWorld(int framebufferWidth, int framebufferHeight) {
         }
         std::vector<Particles::BoltDraw> bolts;
         for (const Bolt& b : bolts_) bolts.push_back({b.x, b.y, b.z, b.seed});
+        steps.done("models: portals to beams");
+        drew("particles");
         if (services_.options.cloudStatus != CloudStatus::Off && !eyesInWater) {
             particles_.renderClouds(renderer_, cam, partialTick_, gameTime_, services_.options.cloudStatus == CloudStatus::Fancy, services_.options.cloudRange, skyNow.cloud,
                                     skyNow.cloudHeight, skyNow.horizon);
         }
+        steps.done("models: clouds");
+        drew("clouds");
         particles_.renderWeather(renderer_, cam, partialTick_, weatherColumns_, skyDimension() == 0 ? weather_.rain(partialTick_) : 0.0f, gameTime_, bolts, static_cast<float>(services_.options.gamma));
         {  // the world border (BorderStatus: still, growing, shrinking)
             const std::uint32_t rgb = border_.lerpLeft <= 0 || border_.toSize == border_.fromSize ? 0x20A0FFu : border_.toSize > border_.fromSize ? 0x40FF80u : 0xFF3030u;
@@ -820,6 +841,8 @@ void GameSession::renderWorld(int framebufferWidth, int framebufferHeight) {
     if (mobs_) mobs_->renderGlowOutlines(renderer_.viewProjection());  // (over everything in the world)
     if (const auto lines = ready_ ? debugGizmos() : std::vector<WorldRenderer::DebugLine>(); !lines.empty()) renderer_.drawDebugLines(cam, framebufferWidth, framebufferHeight, lines);  // (after the entities: the lines are not drawn into the depth)
     if (ready_ && perspective_ == 0 && !hudHidden_ && info_.gameType != 3 && !usingSpyglass_ && sleepTicks_ < 0) {  // (nor a sleeper)  // the hand (F1 hides it, and spectators have none; spyglass view hides hand)
+        steps.done("models: weather, border");
+        drew("weather");
         HandFrame frame;
         frame.width = framebufferWidth;
         frame.height = framebufferHeight;
@@ -858,7 +881,9 @@ void GameSession::renderWorld(int framebufferWidth, int framebufferHeight) {
         const Texture2D* const skin = worn.customSkin != nullptr ? worn.customSkin : body_ ? &body_->skinTexture(worn.skin) : nullptr;
         hand_.setSkin(skin, worn.customSkin != nullptr ? worn.customSlim : worn.skin >= 0 && worn.skin < 9);
         hand_.render(renderer_, frame);
+        steps.done("models: hand");
     }
+    drew("hand");
     renderer_.endFrame();
 }
 
@@ -1252,7 +1277,7 @@ void GameSession::renderHud(GuiGraphics& g, int guiWidth, int guiHeight, bool ch
         drawNameTags(g, screenWidth, screenHeight, camera());
     }
     g.endWholeScreen();
-    if (consoleStyle && services_.options.controlHints && !hudHidden_) {  // LCE: what the buttons do, under the hotbar
+    if (consoleStyle && services_.options.controlHints && !hudHidden_ && !secondScreen.menu) {  // LCE: what the buttons do, under the hotbar
         refreshHints();
         if (!chatFocused) drawConsolePrompts(g, hints_, guiWidth, guiHeight, controlSettings.scheme == ControlScheme::Classic);
         guiHeight -= kConsolePromptRow;
@@ -1467,7 +1492,9 @@ void GameSession::drawAttackIndicator(GuiGraphics& g, int x, int y) {
 // Hud.extractItemHotbar and extractSelectedItemName: the 182x22 bar at the bottom middle with the nine hotbar stacks, the selected
 // slot ringed, the offhand stack in its own little frame to the left, and the fading name of the held item above.
 void GameSession::drawHotbar(GuiGraphics& g, int guiWidth, int guiHeight) {
-    const HotbarLayout layout = computeHotbarLayout(guiWidth, guiHeight, survivalBars());  // (the name sits higher where the bars are)
+    HotbarLayout layout = computeHotbarLayout(guiWidth, guiHeight, survivalBars());  // (the name sits higher where the bars are)
+    if (secondScreen.there()) layout.nameY = guiHeight - 24;
+    if (!secondScreen.there()) {  // (there it is on that one: renderTouchPanel)
     g.blitSprite("hud/hotbar", layout.left, layout.top, 182, 22);
     g.blitSprite("hud/hotbar_selection", layout.selectionX(inventory_.selected), layout.selectionY(), 24, 23);
     const ItemStack& offhand = inventory_.offhand();
@@ -1480,6 +1507,8 @@ void GameSession::drawHotbar(GuiGraphics& g, int guiWidth, int guiHeight) {
         const int x = guiWidth / 2 + 91 + 6, y = guiHeight - 20, filled = static_cast<int>(strength * 19.0f);
         g.blitSprite("hud/hotbar_attack_indicator_background", x, y, 18, 18);
         if (filled > 0) g.blit(g.sprite("hud/hotbar_attack_indicator_progress"), x, y + 18 - filled, 0.0f, static_cast<float>(18 - filled), 18, filled, 18, 18);
+    }
+
     }
 
     const int alpha = highlight_.alpha();
@@ -1501,7 +1530,7 @@ void GameSession::drawHotbar(GuiGraphics& g, int guiWidth, int guiHeight) {
 
 // Hud.extractPlayerHealth (hearts and food, 9x9 sprites) and ExperienceBar (the 182x5 strip, the level in green with a black outline above it).
 void GameSession::drawSurvivalBars(GuiGraphics& g, int guiWidth, int guiHeight) {
-    const SurvivalLayout l = computeSurvivalLayout(guiWidth, guiHeight, vitals_.maxHealth);
+    const SurvivalLayout l = secondScreen.there() ? cornerSurvivalLayout(guiWidth, guiHeight) : computeSurvivalLayout(guiWidth, guiHeight, vitals_.maxHealth);
     const long long tick = static_cast<long long>(playerAgeTicks_);
     const bool hardcore = info_.hardcore;
     const int maxHearts = static_cast<int>(std::ceil(vitals_.maxHealth / 2.0f));
@@ -1528,12 +1557,10 @@ void GameSession::drawSurvivalBars(GuiGraphics& g, int guiWidth, int guiHeight) 
     };
     // The armor bar above the hearts (Hud.extractArmor): ten icons, each two points, only while something is worn.
     if (const int armor = static_cast<int>(armorPoints()); armor > 0) {
-        const int rows = static_cast<int>(std::ceil(vitals_.maxHealth / 2.0f / 10.0f));
-        const int armorY = l.rowY - (rows - 1) * l.rowHeight - 10;
         for (int i = 0; i < 10; ++i) {
             const int x = l.left + i * 8;
             const int k = i * 2 + 1;
-            g.blitSprite(k < armor ? "hud/armor_full" : k == armor ? "hud/armor_half" : "hud/armor_empty", x, armorY, 9, 9);
+            g.blitSprite(k < armor ? "hud/armor_full" : k == armor ? "hud/armor_half" : "hud/armor_empty", x, l.armorY, 9, 9);
         }
     }
     for (int heart = maxHearts - 1; heart >= 0; --heart) {
@@ -1571,13 +1598,13 @@ void GameSession::drawSurvivalBars(GuiGraphics& g, int guiWidth, int guiHeight) 
         const int air = std::max(shownAir, 0);
         const int bubbles = std::max(static_cast<int>(std::ceil((air - 2) * 10.0 / maxAir)), 0);
         const int popping = std::max(static_cast<int>(std::ceil(air * 10.0 / maxAir)) - bubbles, 0);
-        for (int i = 0; i < bubbles + popping; ++i) g.blitSprite(i < bubbles ? "hud/air" : "hud/air_bursting", l.foodX(i), l.rowY - 10, 9, 9);
+        for (int i = 0; i < bubbles + popping; ++i) g.blitSprite(i < bubbles ? "hud/air" : "hud/air_bursting", l.foodX(i), l.airY, 9, 9);
     }
     // The experience strip: the sprite is 182 wide and only the filled part of it is drawn.
-    if (!jumpBarShown() && !locatorShown_) g.blitSprite("hud/experience_bar_background", l.xpLeft, l.xpTop, 182, 5);
+    if (!jumpBarShown() && !locatorShown_) g.blitSprite("hud/experience_bar_background", l.xpLeft, l.xpTop, l.xpWidth, 5);
     if (const int filled = experienceFillWidth(vitals_.progress); filled > 0 && !jumpBarShown() && !locatorShown_) {
-        g.pushScissor(l.xpLeft, l.xpTop, l.xpLeft + filled, l.xpTop + 5);
-        g.blitSprite("hud/experience_bar_progress", l.xpLeft, l.xpTop, 182, 5);
+        g.pushScissor(l.xpLeft, l.xpTop, l.xpLeft + filled * l.xpWidth / 182, l.xpTop + 5);
+        g.blitSprite("hud/experience_bar_progress", l.xpLeft, l.xpTop, l.xpWidth, 5);
         g.popScissor();
     }
     if (vitals_.level > 0) {
@@ -1607,9 +1634,10 @@ void GameSession::drawMountBars(GuiGraphics& g, int guiWidth, int guiHeight) {
     if (hearts > 0) {
         const Mob* m = mobSim_->find(mount_);
         const int health = static_cast<int>(std::ceil(m->health));
-        const int right = guiWidth / 2 + 91;
-        int y = guiHeight - 39;
-        for (int base = 0; hearts > 0; base += 20, y -= 10) {
+        const bool corner = secondScreen.there();  // (where the food is there: cornerSurvivalLayout)
+        const int right = corner ? guiWidth - 3 : guiWidth / 2 + 91;
+        int y = corner ? 8 : guiHeight - 39;
+        for (int base = 0; hearts > 0; base += 20, y += corner ? 10 : -10) {
             const int row = std::min(hearts, 10);
             hearts -= row;
             for (int i = 0; i < row; ++i) {
@@ -1621,7 +1649,7 @@ void GameSession::drawMountBars(GuiGraphics& g, int guiWidth, int guiHeight) {
         }
     }
     if (jumpBarShown()) {
-        const int x = (guiWidth - 182) / 2, y = guiHeight - 24 - 5;
+        const int x = (guiWidth - 182) / 2, y = secondScreen.there() ? 0 : guiHeight - 24 - 5;
         g.blitSprite("hud/jump_bar_background", x, y, 182, 5);
         if (const int filled = static_cast<int>(ridingJump_.scale * 183.0f); filled > 0) {
             g.pushScissor(x, y, x + std::min(filled, 182), y + 5);

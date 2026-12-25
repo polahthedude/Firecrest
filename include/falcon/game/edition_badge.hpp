@@ -18,6 +18,8 @@ namespace falcon {
 [[nodiscard]] std::optional<Image> makeCppEditionBadge(const Image& originalBadge);
 // The same with "WII EDITION", for the console: W and I are Falcon's own shapes, drawn as the + is.
 [[nodiscard]] std::optional<Image> makeWiiEditionBadge(const Image& originalBadge);
+// And with "3DS EDITION", all three of its characters Falcon's own shapes.
+[[nodiscard]] std::optional<Image> make3dsEditionBadge(const Image& originalBadge);
 
 // The badge's texture path, as the texture manager knows it.
 inline constexpr const char* kEditionTexturePath = "gui/title/edition.png";

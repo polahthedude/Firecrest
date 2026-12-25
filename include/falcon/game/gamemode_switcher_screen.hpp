@@ -18,6 +18,7 @@ public:
     void render(GuiGraphics& graphics, int mouseX, int mouseY, const FrameTime& time) override;
     bool keyPressed(int key, int mods) override;
     void keyReleased(int key, int mods) override;
+    [[nodiscard]] bool staysOnFirst() const override { return true; }
     [[nodiscard]] bool keepsWorldTicking() const override { return true; }
 
     // The geometry of the slots (the game's constants), for the tests: the left edge of slot `index` and the common top.

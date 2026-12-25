@@ -25,8 +25,12 @@ namespace falcon {
 class PriorityPool {
 public:
     // `ahead`: its threads run before those of the other pools (the Wii, whose one core has no turns: only the priority decides).
-    explicit PriorityPool(unsigned threads, bool ahead = false) : ahead_(ahead), active_(std::max(1u, threads)) {
-        for (unsigned i = 0; i < std::max(1u, threads); ++i) workers_.emplace_back([this, i] { run(i); });
+    // `soonest`: and before those of other such pools.
+    explicit PriorityPool(unsigned threads, bool ahead = false, bool soonest = false) : ahead_(ahead), soonest_(soonest), active_(std::max(1u, threads)) {
+        for (unsigned i = 0; i < std::max(1u, threads); ++i) {
+            nextThreadMakesChunks(ahead ? 0 : i);  // (ahead: on the core a New 3DS leaves to the game alone, before the chunks made there)
+            workers_.emplace_back([this, i] { run(i); });
+        }
     }
     ~PriorityPool() {
         {
@@ -110,7 +114,7 @@ private:
 
     void run(unsigned index) {
         falcon::profiler::registerThread("worker");  // (does nothing unless FALCON_SAMPLE is set)
-        if (ahead_) runAheadOfWorkers();
+        if (ahead_) runAheadOfWorkers(soonest_);
         else lowerCurrentThreadPriority();
         for (;;) {
             Task task;
@@ -135,7 +139,7 @@ private:
         }
     }
 
-    const bool ahead_;
+    const bool ahead_, soonest_;
     mutable std::mutex mutex_;
     std::condition_variable wake_;
     std::condition_variable idle_;

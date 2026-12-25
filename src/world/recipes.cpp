@@ -2,6 +2,7 @@
 #include "falcon/util/replace_file.hpp"
 #include "falcon/assets/snbt.hpp"
 #include "falcon/world/enchantments.hpp"
+#include "falcon/util/console.hpp"
 
 #include <bit>
 #include <nlohmann/json.hpp>
@@ -532,7 +533,7 @@ public:
         std::int64_t tagDirTime = 0;
         std::uint32_t itemCount = 0;
         bool operator==(const Fingerprint& o) const {
-#ifdef __wii__
+#ifdef FALCON_CONSOLE
             return registrySize == o.registrySize && itemCount == o.itemCount;  // (no times on the Wii: see fingerprintOf; a PC's cache matches)
 #else
             return registrySize == o.registrySize && registryTime == o.registryTime && recipeDirTime == o.recipeDirTime && tagDirTime == o.tagDirTime && itemCount == o.itemCount;
@@ -544,7 +545,7 @@ public:
         std::error_code ec;
         f.registrySize = fs::file_size(dir / "registries.json", ec);
         if (ec) return std::nullopt;
-#ifdef __wii__
+#ifdef FALCON_CONSOLE
         // No times there: Dolphin makes its card image afresh each run and writes every file back after it, so they are all dated anew
         // and the cache never matched: ~1,400 recipe files were opened and parsed while the world was being made (a fifth of the game
         // threads' time). The card's data changes only when make_sd.ps1 copies a new version, which changes registries.json's size.

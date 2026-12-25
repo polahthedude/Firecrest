@@ -1,5 +1,6 @@
 #pragma once
 
+#include "falcon/platform/second_screen.hpp"
 #include "falcon/ui/rect.hpp"
 #include "falcon/ui/widgets.hpp"
 
@@ -86,7 +87,7 @@ public:
     bool fixedRows = false;  // the same few rows always: no bar while they fit
     [[nodiscard]] int scrollerHeight() const;
     [[nodiscard]] int scrollbarX() const;
-    [[nodiscard]] int rowLeft() const { return x + width / 2 - baseRowWidth() / 2; }
+    [[nodiscard]] int rowLeft() const { return wide() ? x + 14 : x + width / 2 - baseRowWidth() / 2; }
     [[nodiscard]] int entryWidth() const;
     // The rectangle of entry `index` at the current scroll position.
     [[nodiscard]] Rect entryRect(std::size_t index) const;
@@ -122,7 +123,9 @@ protected:
     void renderContents(GuiGraphics& graphics) override;
 
 private:
-    [[nodiscard]] int baseRowWidth() const { return rowWidth_ > 0 ? rowWidth_ : width - 4; }
+    [[nodiscard]] int baseRowWidth() const { return wide() ? width - 14 - 4 - kConsoleWideBar - 12 : rowWidth_ > 0 ? rowWidth_ : width - 4; }
+    // A list as wide as the second screen: its rows from edge to edge beside a scroll bar for a finger.
+    [[nodiscard]] bool wide() const { return secondScreen.roomy() && width >= 300; }
     [[nodiscard]] int scrollbarY() const;
     [[nodiscard]] bool overScrollbar(double px, double py) const;
     [[nodiscard]] int entryIndexAt(double px, double py) const;
@@ -151,8 +154,7 @@ public:
     void render(GuiGraphics& g, const Rect& r, int, int, const ScrollList::RowState& state) override {
         const Texture2D& icon = g.textures().get(icon_);
         g.blit(icon, r.x + 5, r.y + (r.height - 20) / 2, 0.0f, 0.0f, 20, 20, 16, 16, 16, 16);
-        g.text(label_, static_cast<float>(r.x + 33), static_cast<float>(r.y + (r.height - 8) / 2),
-               state.hovered ? 0xFFFFFF40u : 0xFFFFFFFFu);
+        rowText(g, label_, r.x + 33, r.y + r.height / 2, r.width - 38, state.hovered ? 0xFFFFFF40u : 0xFFFFFFFFu);
     }
     ScrollList::ClickOutcome mouseClicked(const Rect&, double, double, int) override {
         press_();

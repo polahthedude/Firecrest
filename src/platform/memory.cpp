@@ -1,4 +1,5 @@
 #include "falcon/platform/memory.hpp"
+#include "falcon/util/console.hpp"
 
 #include <algorithm>
 
@@ -50,21 +51,23 @@ void operator delete[](void* p, std::size_t) noexcept { countedDelete(p); }
 
 namespace falcon {
 
-#ifdef GEKKO
+#ifdef FALCON_CONSOLE
 namespace {
-std::size_t wiiHeapPeak = 0;  // (the most heapBytes() has seen: mallinfo keeps no peak)
+std::size_t consoleHeapPeak = 0;  // (the most heapBytes() has seen: mallinfo keeps no peak)
 }  // namespace
 #endif
 
 std::size_t heapBytes() {
 #ifdef _WIN32
     return heapNow.load(std::memory_order_relaxed);
-#elif defined(GEKKO)
-    // The Wii: all of malloc's, less the address gap between MEM1 (24 MB at 0x80000000) and MEM2 (at 0x90000000), which mallinfo
+#elif defined(FALCON_CONSOLE)
+    // All of malloc's; on the Wii less the address gap between MEM1 (24 MB at 0x80000000) and MEM2 (at 0x90000000), which mallinfo
     // counts as used once the heap has grown into MEM2.
     std::size_t used = static_cast<std::size_t>(mallinfo().uordblks);
+#ifdef GEKKO
     if (used > 200u * 1048576u) used -= 0x90000000u - 0x81800000u;
-    wiiHeapPeak = std::max(wiiHeapPeak, used);
+#endif
+    consoleHeapPeak = std::max(consoleHeapPeak, used);
     return used;
 #else
     return 0;
@@ -74,15 +77,15 @@ std::size_t heapBytes() {
 std::size_t heapPeakBytes() {
 #ifdef _WIN32
     return heapPeak.load(std::memory_order_relaxed);
-#elif defined(GEKKO)
-    return std::max(wiiHeapPeak, heapBytes());
+#elif defined(FALCON_CONSOLE)
+    return std::max(consoleHeapPeak, heapBytes());
 #else
     return 0;
 #endif
 }
 
 std::size_t largestFreeBytes() {
-#ifdef GEKKO
+#ifdef FALCON_CONSOLE
     for (std::size_t n = 32u << 20; n != 0; n -= 256u << 10) {
         if (void* volatile p = std::malloc(n)) {  // (volatile: the compiler drops a malloc that is only freed)
             std::free(p);

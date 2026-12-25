@@ -1,6 +1,7 @@
 #include "falcon/platform/control_schemes.hpp"
 
 #include "falcon/audio/ogg.hpp"
+#include "falcon/util/console.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -29,6 +30,23 @@ constexpr PadBinding kClassic[] = {
     {pad::kClassicMinus, 0, Players},
     // The Remote it is plugged into: enough to reach the Controls menu with nothing plugged in.
     {pad::kPlus, 0, Pause, false},
+};
+
+// The 3DS: its L and R lie under the forefingers and are pressed all day, where a Classic Controller has ZL and ZR: they mine and place, and the
+// small ZL and ZR inside of them choose the item (Ty, 2026-12-25).
+constexpr PadBinding kHandheld[] = {
+    {pad::kClassicR, 0, Attack},
+    {pad::kClassicL, 0, Use},
+    {pad::kClassicZR, 0, HotbarRight},
+    {pad::kClassicZL, 0, HotbarLeft},
+    {pad::kClassicA, 0, Jump},
+    {pad::kClassicB, 0, SneakToggle},
+    {pad::kClassicX, 0, Inventory},
+    {pad::kClassicY, 0, Crafting},
+    {pad::kClassicDown, 0, Drop},
+    {pad::kClassicUp, 0, Camera},
+    {pad::kClassicPlus, 0, Pause},
+    {pad::kClassicMinus, 0, Players},
 };
 
 constexpr PadBinding kStandard[] = {
@@ -74,6 +92,15 @@ constexpr const char* kClassicTips[] = {
     "%u uses the item in your hand, %a mines.",
     "Press %c to craft from what you carry.",
     "Press %v to change the camera view.",
+};
+constexpr const char* kHandheldTips[] = {
+    "Push the Circle Pad forward twice to sprint.",
+    "Tap %s to sneak, and again to stand up.",
+    "%u uses the item in your hand, %a mines.",
+    "Press %c to craft from what you carry.",
+    "Press %v to change the camera view.",
+    "Tap a slot on the lower screen to hold that item.",
+    "Every button can be changed: Help & Options, Button Mapping.",
 };
 constexpr const char* kStandardTips[] = {
     "Point near the edge of the screen to turn.",
@@ -123,7 +150,7 @@ namespace {
 
 std::span<const PadBinding> ownBindings(ControlScheme scheme) {
     switch (scheme) {
-        case ControlScheme::Classic: return kClassic;
+        case ControlScheme::Classic: return handheld ? std::span<const PadBinding>(kHandheld) : kClassic;
         case ControlScheme::Active: return kActive;
         case ControlScheme::Standard: break;
     }
@@ -140,6 +167,8 @@ const char* oneButtonName(ControlScheme scheme, std::uint32_t button) {
         {pad::kA, "A"}, {pad::kB, "B"}, {pad::k1, "1"}, {pad::k2, "2"}, {pad::kUp, "Up"}, {pad::kDown, "Down"}, {pad::kLeft, "Left"}, {pad::kRight, "Right"}, {pad::kPlus, "+"}, {pad::kMinus, "-"},
         {pad::kC, "C"}, {pad::kZ, "Z"}};
     const std::span<const std::pair<std::uint32_t, const char*>> names = scheme == ControlScheme::Classic ? std::span<const std::pair<std::uint32_t, const char*>>(kClassicNames) : kRemoteNames;
+    if (handheld && button == pad::kClassicPlus) return "START";
+    if (handheld && button == pad::kClassicMinus) return "SELECT";
     for (const auto& [bit, name] : names)
         if (bit == button) return name;
     return "";
@@ -239,7 +268,7 @@ std::optional<PadButton> PadCapture::update(ControlScheme scheme, std::uint32_t 
 
 std::vector<std::string> controlTips(ControlScheme scheme) {
     std::span<const char* const> own = kStandardTips;
-    if (scheme == ControlScheme::Classic) own = kClassicTips;
+    if (scheme == ControlScheme::Classic) own = handheld ? std::span<const char* const>(kHandheldTips) : kClassicTips;
     if (scheme == ControlScheme::Active) own = kActiveTips;
     const PadBindingList bindings = padBindings(scheme);
     const auto button = [&](char letter) -> std::string {
@@ -270,6 +299,10 @@ std::string controlPrompts(std::string_view prompts) {
     return out;
 }
 
+double pastDeadZone(double way, double deadZone) {
+    return std::copysign(std::clamp((std::abs(way) - deadZone) / (1.0 - deadZone), 0.0, 1.0), way);
+}
+
 std::uint32_t PadMapper::update(ControlScheme scheme, std::uint32_t held, const ControlSettings& settings) {
     const PadBindingList bindings = padBindings(scheme, settings);
     const std::uint32_t pressed = held & ~held_;
@@ -283,7 +316,11 @@ std::uint32_t PadMapper::update(ControlScheme scheme, std::uint32_t held, const 
     return actions;
 }
 
-bool SneakLatch::update(bool down, double dt) {
+bool SneakLatch::update(bool down, double dt, bool onlyHeld) {
+    if (onlyHeld) {  // (still down on landing: it goes on as a hold, and ends when it is let go)
+        heldFor_ = 1.0;
+        return down_ = on_ = down;
+    }
     if (down && !down_) on_ = !on_, heldFor_ = 0.0;
     if (down) heldFor_ += dt;
     if (!down && down_ && heldFor_ > 0.35) on_ = false;

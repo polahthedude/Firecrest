@@ -16,12 +16,13 @@ int javaRound(double v) { return static_cast<int>(std::floor(v + 0.5)); }
 class HeaderRow : public ScrollList::Entry {
 public:
     HeaderRow(std::string text, int screenWidth, bool first)
-        : Entry(consoleStyle ? (first ? 13 : 19) : first ? 18 : 36), text_(std::move(text)), screenWidth_(screenWidth), paddingTop_(first ? 0 : 18) {}
+        : Entry(secondScreen.roomy() ? 22 : consoleStyle ? (first ? 13 : 19) : first ? 18 : 36), text_(std::move(text)), screenWidth_(screenWidth), paddingTop_(first ? 0 : 18) {}
 
     void render(GuiGraphics& g, const Rect& r, int, int, const ScrollList::RowState&) override {
         const int widgetWidth = g.textWidth(text_, true) + 8;
         const int widgetX = screenWidth_ / 2 - widgetWidth / 2;
         const int widgetY = r.y + 2 + paddingTop_;
+        if (secondScreen.roomy() && 2 * g.textWidth(text_) <= r.width) return bigText(g, text_, r.x, r.y + 12, 0xFF404040u, false);
         if (consoleStyle) return g.text(text_, static_cast<float>(r.x), static_cast<float>(r.y + r.height - 11), 0xFF404040u, false);  // (on the light panel)
         g.text(text_, static_cast<float>(widgetX + 4), static_cast<float>(widgetY + 4), kWhite, true, true, true);
     }
@@ -121,6 +122,7 @@ void ListScreen::render(GuiGraphics& graphics, int mouseX, int mouseY, const Fra
     ui().drawBackdrop(graphics, width_, height_, time.deltaTicks);
     if (consoleStyle) ui().drawLogo(graphics, width_, height_), scroll_ = list_->scrollAmount();
     Screen::render(graphics, mouseX, mouseY, time);
+    if (secondScreen.roomy()) consoleTitle(graphics, text(titleKey_), width_);
 }
 
 void ListScreen::addBig(std::unique_ptr<Widget> widget) {
@@ -129,8 +131,9 @@ void ListScreen::addBig(std::unique_ptr<Widget> widget) {
         const auto* cycle = dynamic_cast<const CycleButton*>(widget.get());
         const bool tick = cycle != nullptr && !cycle->tickCaption.empty();
         const bool bar = dynamic_cast<const SliderWidget*>(widget.get()) != nullptr || (cycle != nullptr && cycle->valueCount() > 1);
-        widget->height = tick ? 15 : bar ? 16 : 18;
-        row.height = widget->height + (tick ? 0 : 3);
+        const bool roomy = secondScreen.roomy();
+        widget->height = roomy ? 28 : tick ? 15 : bar ? 16 : 18;
+        row.height = widget->height + (tick && !roomy ? 0 : 3);
     }
     row.add(std::move(widget));
 }

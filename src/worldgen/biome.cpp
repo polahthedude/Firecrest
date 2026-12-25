@@ -1,5 +1,6 @@
 #include "falcon/worldgen/biome.hpp"
 #include "falcon/util/thread_local.hpp"
+#include "falcon/util/console.hpp"
 
 #include <cstdlib>
 #include <algorithm>
@@ -762,7 +763,7 @@ std::unique_ptr<BiomeSource> BiomeSource::create(const std::filesystem::path& pa
         if (!climate::loadParameterList(parameterFile, *s->registry_, loadedList, error)) return nullptr;
         loadedTree = std::make_shared<const climate::RTree>(loadedList);
         if (std::getenv("FALCON_LOW_MEM") != nullptr) std::vector<climate::ParameterPoint>().swap(loadedList.points);  // (the tree holds them now: 0.8 MB on the Wii; the biome ids stay)
-#ifdef __wii__
+#ifdef FALCON_CONSOLE
         loadedList.points = {};  // (0.85 MB: after the tree is made only the tests read the points; the biomes stay for possibleBiomes)
 #endif
         loadedKey = key;
@@ -922,7 +923,7 @@ void BiomeSource::column(Context& ctx, int qx, int qz, std::uint8_t* out) const 
         tree_->searchColumn(t, depths.data(), ChunkBiomes::kQuartsY, ids.data(), ctx.cache_);
         for (int i = 0; i < ChunkBiomes::kQuartsY; ++i) out[i] = static_cast<std::uint8_t>(ids[static_cast<std::size_t>(i)]);
     }
-#ifdef __wii__  // (~240 KB; the Overworld's stays filled in the Nether)
+#ifdef FALCON_CONSOLE  // (~240 KB; the Overworld's stays filled in the Nether)
     constexpr std::size_t kCap = 2048;
 #else
     constexpr std::size_t kCap = 4096;

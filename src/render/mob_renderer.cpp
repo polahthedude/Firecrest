@@ -536,7 +536,8 @@ void MobRenderer::render(const Matrix4f& viewProj, const std::array<double, 3>& 
         }
         return name + "_baby";
     };
-    EntityPart model = loaded.kind == 'S' && (pose.standFlags & 1) != 0 && loaded.small ? *loaded.small : loaded.model;  // posed on a copy
+    EntityPart& model = loaded.posed;  // posed on a copy
+    model = loaded.kind == 'S' && (pose.standFlags & 1) != 0 && loaded.small ? *loaded.small : loaded.model;
     if (loaded.kind == 'S') {  // ArmorStandModel.setupAnim: every part turned as the pose says; the sticks follow the body; arms and the base plate only when the flags say so
         const auto turn = [&](const char* name, const std::array<float, 3>& degrees) {
             if (EntityPart* part = model.find(name)) part->rotation = {degrees[0] * kDegrees, degrees[1] * kDegrees, degrees[2] * kDegrees};

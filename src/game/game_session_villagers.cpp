@@ -380,7 +380,7 @@ void GameSession::tickPhantoms() {
     if (dimension_ != 0 || --phantomTimer_ > 0) return;
     phantomTimer_ += (60 + static_cast<int>(rng_() % 60u)) * 20;
     if (dead_ || info_.gameType == 3 || difficulty_ <= 0 || !gameRuleOn("spawn_phantoms") || !gameRuleOn("spawn_monsters")) return;
-    const float dark = (timeline_ ? timeline_->sky(static_cast<double>(dayTime_)) : daycycle::sky(static_cast<double>(dayTime_))).darkSteps;
+    const float dark = (timeline_ ? timeline_->darkSteps(static_cast<double>(dayTime_)) : daycycle::sky(static_cast<double>(dayTime_)).darkSteps);
     if (dark < 5.0f) return;
     const int px = static_cast<int>(std::floor(player_.x)), py = static_cast<int>(std::floor(player_.y)), pz = static_cast<int>(std::floor(player_.z));
     if (py < 63 || renderer_.surfaceHeight(px, pz) > py) return;
@@ -455,7 +455,8 @@ void GameSession::tickCats() {
     bool spawns = homes > 4 && cats(48.0) < 5;
     if (homes == 0 && cats(16.0) == 0) {
         if (const WorldPipeline* pipeline = dims_[0].pipeline.get()) {
-            for (const auto& [name, inPiece] : pipeline->structuresAt(x, y, z)) spawns = spawns || name.find("swamp_hut") != std::string::npos;
+            const auto near = pipeline->structuresSoonAt(x, y, z).value_or(std::vector<std::pair<std::string, bool>>{});
+            for (const auto& [name, inPiece] : near) spawns = spawns || name.find("swamp_hut") != std::string::npos;
         }
     }
     if (spawns && mobSim_->spawn("cat", x + 0.5, y, z + 0.5) != nullptr) log::line("cat: a stray at %d %d %d\n", x, y, z);
@@ -598,7 +599,8 @@ std::string GameSession::pickMobVariant(const std::string& kind, int x, int y, i
         }
         if (type == "minecraft:structure") {  // (cats in a swamp hut: the hut's start within the chunk's reach)
             if (const WorldPipeline* pipeline = dims_[static_cast<std::size_t>(dimension_)].pipeline.get()) {
-                for (const auto& [name, inPiece] : pipeline->structuresAt(x, y, z)) {
+                const auto near = pipeline->structuresSoonAt(x, y, z).value_or(std::vector<std::pair<std::string, bool>>{});
+                for (const auto& [name, inPiece] : near) {
                     if (name.find("swamp_hut") != std::string::npos) return true;
                 }
             }

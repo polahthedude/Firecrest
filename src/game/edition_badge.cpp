@@ -245,6 +245,19 @@ std::optional<Image> makeWiiEditionBadge(const Image& orig) {
     return out;
 }
 
+std::optional<Image> make3dsEditionBadge(const Image& orig) {
+    if (!looksLikeOriginalBadge(orig)) return std::nullopt;
+    constexpr int kStem = 11, kTop = 4, kCell = 8, kWide = kCWidth;  // (rows 4..43 in five, as above)
+    constexpr int total = 3 * kWide + 2 * kLetterGap + kWordGap + kEditionFaceRight - kEditionFaceLeft + 1;
+    const int three = (kWidth - total) / 2, d = three + kWide + kLetterGap, s = d + kWide + kLetterGap;
+    const auto row = [](int x, int cell, int width = kCWidth) { return Rect{x, kTop + cell * kCell, width, kCell}; };
+    Image out = withEdition(orig, s + kWide + kWordGap);
+    alphaOver(out, renderFace(orig, {row(three, 0), row(three, 2), row(three, 4), {three + kWide - kStem, kTop, kStem, 5 * kCell}}));
+    alphaOver(out, renderFace(orig, {row(d, 0, kWide - 6), row(d, 4, kWide - 6), {d, kTop, kStem, 5 * kCell}, {d + kWide - kStem, kTop + kCell, kStem, 3 * kCell}}));
+    alphaOver(out, renderFace(orig, {row(s, 0), row(s, 1, kStem), row(s, 2), row(s + kWide - kStem, 3, kStem), row(s, 4)}));
+    return out;
+}
+
 std::optional<Image> makeCppEditionBadge(const Image& originalBadge) {
     if (!looksLikeOriginalBadge(originalBadge)) return std::nullopt;
     const Image& orig = originalBadge;
@@ -291,7 +304,11 @@ std::optional<Image> makeCppEditionBadge(const Image& originalBadge) {
 std::optional<Image> buildEditionBadge(const ResourceManager& resources) {
     const auto original = TextureManager::decode(resources, kEditionTexturePath);
     if (!original) return std::nullopt;
+#ifdef __3DS__
+    return make3dsEditionBadge(*original);
+#else
     return consoleStyle ? makeWiiEditionBadge(*original) : makeCppEditionBadge(*original);
+#endif
 }
 
 bool installEditionBadge(const ResourceManager& resources, TextureManager& textures) {

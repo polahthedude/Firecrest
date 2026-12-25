@@ -6,6 +6,7 @@
 #include "falcon/render/entity_model.hpp"
 #include "falcon/world/item_registry.hpp"
 #include "falcon/world/item_stack.hpp"
+#include "falcon/util/console.hpp"
 
 #include <nlohmann/json_fwd.hpp>
 
@@ -44,6 +45,12 @@ struct IconPart {
     std::string special;
     std::string specialDetail;         // the banner's colour, the head's kind
     std::string specialTexture;        // a chest's texture ("normal", "ender" ...)
+    std::string specialPose;           // a copper golem statue's ("standing", "sitting" ...)
+    // The definition's transformations down to this part (3 x 4, row major): where its model stands in the item's cube, before the display transform.
+    std::array<double, 12> at{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    // Its geometry with `at` in it: the model's own, or what the game's code draws (BlockModels::specialItemQuads). Empty for a flat model and for a
+    // special type that is not known.
+    [[nodiscard]] std::vector<ExtraQuad> geometry(const BlockModels& models, const ItemModelInfo& info, const std::vector<std::uint32_t>& tints, const ItemStack* stack) const;
 };
 
 struct ResolvedItemModel {
@@ -119,7 +126,7 @@ private:
 // Pictures are made the first time they are asked for and kept in one texture atlas.
 class ItemIcons {
 public:
-#ifdef __wii__  // (640 x 480: the GUI scale is 2 at most, so 32-pixel icons; 1 MB instead of 8, which the Wii did not have)
+#ifdef FALCON_CONSOLE  // (640 x 480: the GUI scale is 2 at most, so 32-pixel icons; 1 MB instead of 8, which the Wii did not have)
     static constexpr int kMaxSize = 32;
     static constexpr int kColumns = 32;
     static constexpr int kRows = 8;  // room for 256 icons
@@ -193,6 +200,7 @@ public:
 private:
     struct Rendered;
     [[nodiscard]] Rendered renderPart(const IconPart& part, int size, int stackColor = -1);
+    [[nodiscard]] Rendered renderParts(const std::vector<IconPart>& parts, std::size_t from, std::size_t& used, int size, int stackColor);
 
     struct Wanted {
         std::string key;
@@ -226,8 +234,6 @@ private:
     std::mutex renderMutex_;
     std::unordered_map<std::string, ResolvedItemModel> resolved_;
     std::unordered_map<std::string, Image> textures_;  // item textures, first animation frame
-    std::optional<EntityPart> chestModel_;  // the game's chest model ("ns:chest#main"), read the first time a chest icon is made
-    bool chestModelTried_ = false;
 
     // The background work.
     std::mutex queueMutex_;

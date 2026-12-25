@@ -57,6 +57,7 @@ void ScrollList::setScrollAmount(double amount) {
 void ScrollList::clampScroll() { setScrollAmount(scroll_); }
 
 int ScrollList::scrollerHeight() const {
+    if (wide()) return std::clamp(height * height / std::max(contentHeight(), 1), 32, std::max(height, 32));
     if (consoleStyle) return kConsoleScrollThumb;  // (LCE's is as large whatever the list)
     const int content = std::max(contentHeight(), 1);
     const auto raw = static_cast<int>(static_cast<float>(height * height) / static_cast<float>(content));
@@ -64,6 +65,7 @@ int ScrollList::scrollerHeight() const {
 }
 
 int ScrollList::scrollbarX() const {
+    if (wide()) return x + width - kConsoleWideBar - 12;
     return placement_ == ScrollbarPlacement::RightOfRow ? rowLeft() + baseRowWidth() + (consoleStyle ? 2 : 6 + 2)
                                                         : x + width - scrollbarWidth();
 }
@@ -71,11 +73,12 @@ int ScrollList::scrollbarX() const {
 int ScrollList::scrollbarY() const {
     const int max = maxScroll();
     if (max <= 0) return y;
-    const int top = y + trackInset();
-    return std::max(top, static_cast<int>(scroll_) * (height - 2 * trackInset() - scrollerHeight()) / max + top);
+    const int inset = wide() ? 0 : trackInset(), top = y + inset;
+    return std::max(top, static_cast<int>(scroll_) * (height - 2 * inset - scrollerHeight()) / max + top);
 }
 
 int ScrollList::entryWidth() const {
+    if (wide()) return baseRowWidth();
     return baseRowWidth() - ((shrinkRows_ && showsBar()) ? scrollbarWidth() + (consoleStyle ? 2 : 0) : 0);
 }
 
@@ -88,7 +91,7 @@ Rect ScrollList::entryRect(std::size_t index) const {
 bool ScrollList::overScrollbar(double px, double py) const {
     if (!scrollable()) return false;
     const int sx = scrollbarX();
-    return px >= sx && px <= sx + scrollbarWidth() && py >= y && py < y + height;
+    return px >= sx && px <= sx + (wide() ? kConsoleWideBar : scrollbarWidth()) && py >= y && py < y + height;
 }
 
 int ScrollList::entryIndexAt(double px, double py) const {
@@ -115,7 +118,7 @@ void ScrollList::renderContents(GuiGraphics& graphics) {
     if (consoleStyle) {
         const Rect f = consoleFrame();
         consolePanel(graphics, f.x, f.y, f.width, f.height);
-        if (selectable_) consoleWell(graphics, f.x + 6, y - 1, (showsBar() ? scrollbarX() - 1 : f.x + f.width - 6) - f.x - 6, height + 2);  // (the scroll bar stands beside it)
+        if (selectable_) consoleWell(graphics, f.x + 6, y - 1, (wide() || showsBar() ? scrollbarX() - (wide() ? 3 : 1) : f.x + f.width - 6) - f.x - 6, height + 2);  // (the scroll bar stands beside it)
     } else {
         graphics.fill(x, y, x + width, y + height, kBackground);
     }
@@ -150,8 +153,10 @@ void ScrollList::renderContents(GuiGraphics& graphics) {
         graphics.fill(x, bottom + 1, x + width, bottom + 2, kSeparatorLight);
     }
 
-    if (showsBar()) {
-        if (consoleStyle) {
+    if (wide() || showsBar()) {
+        if (wide()) {
+            consoleWideBar(graphics, scrollbarX(), y, kConsoleWideBar, height, scrollbarY(), scrollerHeight());
+        } else if (consoleStyle) {
             consoleScrollbar(graphics, scrollbarX(), y, height, scroll_ / std::max(1, maxScroll()), scrollable());
         } else {
             graphics.blitSprite("widget/scroller_background", scrollbarX(), y, scrollbarWidth(), height);
@@ -168,6 +173,7 @@ void ScrollList::renderContents(GuiGraphics& graphics) {
 // ---- input ------------------------------------------------------------------------------
 
 Rect ScrollList::consoleFrame() const {
+    if (wide()) return {x + 6, y - 6, width - 12, height + 12 + consoleFoot};
     return {rowLeft() - kConsolePad, y - 6, baseRowWidth() + 2 * kConsolePad, height + 12 + consoleFoot};  // (the scrollbar is in the right pad)
 }
 

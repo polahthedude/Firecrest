@@ -350,7 +350,7 @@ void GameSession::tickCreakingHearts() {
         level.find(px - 34, py - 34, pz - 34, px + 34, py + 34, pz + 34, [&](Block b) { return static_cast<int>(registry_->state(b).block) == heart; },
                    [&](int x, int y, int z, Block) { creakingHearts_.push_back({x, y, z}); });
     }
-    const float dark = (timeline_ ? timeline_->sky(static_cast<double>(dayTime_)) : daycycle::sky(static_cast<double>(dayTime_))).darkSteps;
+    const float dark = (timeline_ ? timeline_->darkSteps(static_cast<double>(dayTime_)) : daycycle::sky(static_cast<double>(dayTime_)).darkSteps);
     const bool night = dimension_ == 0 && dark >= 4.0f;
     for (const auto& h : creakingHearts_) {
         const Block b = level.block(h[0], h[1], h[2]);

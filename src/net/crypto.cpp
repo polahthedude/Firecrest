@@ -1,9 +1,10 @@
 #include "falcon/net/crypto.hpp"
+#include "falcon/util/console.hpp"
 
 #include <string>
 
 // (the Wii has its own in ports/wii/crypto_wii.cpp, on mbedTLS)
-#ifndef __wii__
+#ifndef FALCON_CONSOLE
 
 #include <algorithm>
 #include <climits>
@@ -335,4 +336,4 @@ void Cfb8::process(std::uint8_t* data, std::size_t n, bool encrypt) {
 
 }  // namespace falcon::net
 
-#endif  // __wii__
+#endif  // FALCON_CONSOLE

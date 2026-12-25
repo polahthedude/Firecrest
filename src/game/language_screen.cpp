@@ -164,6 +164,7 @@ void LanguageSelectScreen::init() {
 void LanguageSelectScreen::render(GuiGraphics& graphics, int mouseX, int mouseY, const FrameTime& time) {
     ui().drawBackdrop(graphics, width_, height_, time.deltaTicks);
     Screen::render(graphics, mouseX, mouseY, time);
+    if (secondScreen.roomy()) consoleTitle(graphics, text("options.language.title"), width_);
     if (consoleStyle) drawConsoleLogo(graphics, width_, height_, false);
 }
 

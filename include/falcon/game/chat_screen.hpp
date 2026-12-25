@@ -23,6 +23,7 @@ public:
     bool mouseScrolled(double x, double y, double dy) override;
     bool mouseClicked(double x, double y, int button) override;
 
+    [[nodiscard]] bool staysOnFirst() const override { return true; }
     // The world keeps running behind the chat, and the player cannot steer (the chat is not InGameScreen).
     [[nodiscard]] bool keepsWorldTicking() const override { return true; }
     // Typing must reach the box, so the hide-GUI key is held back (F11 and F2 still work in chat, as in the game).

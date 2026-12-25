@@ -83,25 +83,6 @@ std::string sherdPicture(std::string id) {
 
 }  // namespace
 
-// The pot_decorations component (back, left, right, front item ids) in either text form; empty for none.
-static std::vector<std::string> potDecorations(const std::string& components) {
-    std::vector<std::string> out;
-    for (const auto& [key, value] : componentEntries(components)) {
-        if (key != "pot_decorations" && key != "minecraft:pot_decorations") continue;
-        std::string item;
-        for (const char c : value + ",") {
-            if (c == ',') {
-                if (!item.empty()) out.push_back(item.find(':') == std::string::npos ? "minecraft:" + item : item);
-                item.clear();
-            } else if (c != '[' && c != ']' && c != '"' && c != '\'' && c != ' ') {
-                item += c;
-            }
-        }
-    }
-    if (out.size() > 4) out.resize(4);
-    return out;
-}
-
 // SignItem / BannerItem put down: a sign opens its editor for the front (SignBlockEntity.openTextEdit); a banner keeps the item's patterns.
 void GameSession::blockEntityPlaced(const std::array<int, 3>& at, Block placed, const ItemStack& from) {
     const std::string& name = registry_->type(placed).name;

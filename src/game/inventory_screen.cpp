@@ -47,12 +47,23 @@ std::vector<SlotView> InventoryScreen::slotViews() {
     for (int i = 0; i < m.slotCount(); ++i) {
         if (consoleStyle && i < InventoryMenu::kCraftEnd) continue;  // (LCE's inventory has no crafting grid: crafting is its own screen)
         const bool worn = m.slot(i).y < 84;  // (the armour and the other hand)
+        if (worn && filling()) {  // (in a row beside the player)
+            const int at = i == InventoryMenu::kOffhandSlot ? 5 : i - InventoryMenu::kArmorStart;
+            views.push_back({&m.slot(i), 57 + at * kSecondPitch, 35});
+            continue;
+        }
         views.push_back({&m.slot(i), m.slot(i).x + (consoleStyle && worn ? kConsoleWornShift : 0), m.slot(i).y});
     }
     return views;
 }
 
 void InventoryScreen::drawBackground(GuiGraphics& g, int mouseX, int mouseY) {
+    if (filling()) {
+        consoleGround(g, width_, height_);
+        for (const SlotView& v : views_) consoleSlot(g, leftPos_ + v.x - 1, topPos_ + v.y - 1);
+        g.fill(5, 19, 41, 67, 0xFF000000u);
+        return session().drawPlayerPreview(g, 5, 19, 41, 67, 21.0f, static_cast<float>(mouseX), static_cast<float>(mouseY));
+    }
     const int shift = consoleStyle ? kConsoleWornShift : 0;
     if (consoleStyle) {
         consolePanel(g, leftPos_, topPos_, imageWidth_, imageHeight_);
@@ -75,6 +86,8 @@ void InventoryScreen::drawLabels(GuiGraphics& g, int, int) {
 
 namespace {
 constexpr int kConsoleBarY = 17 - kConsoleScrollArrow, kConsoleBarHeight = 91 + 2 * kConsoleScrollArrow;  // (the groove as high as the rows of slots)
+constexpr Rect kSecondBar{142, 18, 17, 68};  // (the scroll bar on a second screen, and the height of its thumb)
+constexpr int kSecondThumb = 22;
 constexpr int kConsoleTabs = 8;  // LCE's categories, side by side over the panel
 std::string g_lastTab = "minecraft:building_blocks";  // CreativeModeInventoryScreen.selectedTab: the tab stays when the screen is closed
 }
@@ -94,6 +107,24 @@ ContainerMenu& CreativeScreen::menu() { return logic_->activeMenu(); }
 
 std::vector<SlotView> CreativeScreen::slotViews() { return logic_->slotViews(); }
 
+void CreativeScreen::settle(std::vector<SlotView>& views) const {
+    ContainerScreen::settle(views);
+    const bool own = logic_->isInventoryTab();
+    int worn = 0;
+    for (std::size_t i = 0; i < views.size(); ++i) {
+        SlotView& v = views[i];
+        const int n = static_cast<int>(i), left = 4 - kSecondShift;
+        if (!own && n < logic_->picker().paletteSlots()) v.x = left + n % logic_->picker().columns() * kSecondPitch, v.y = 18 + n / logic_->picker().columns() * kSecondPitch;
+        else if (own && v.y >= kSecondRows && v.slot != &logic_->trashSlot() && v.slot->slot >= 9 && v.slot->slot < 36) v.y -= kSecondRows - 18 - kSecondPitch;
+        else if (own && (v.slot == &logic_->trashSlot() || v.slot->slot >= 36)) v.x = left + (v.slot == &logic_->trashSlot() ? 8 : worn++) * kSecondPitch, v.y = 18;
+    }
+}
+
+Rect CreativeScreen::tabCell(const CreativeTab& tab) const {
+    return {-kSecondShift + std::clamp(tab.column, 0, kConsoleTabs - 1) * 20, tab.top ? 87 : 104, 20, tab.top ? 17 : 16};
+}
+Rect CreativeScreen::searchBox() const { return filling() ? Rect{49, 105, 98, 14} : Rect{28, 3, 160, 13}; }
+
 std::string CreativeScreen::tabName(const CreativeTab& tab) const {
     if (!tab.translationKey.empty()) return services_.language.get(tab.translationKey);
     return tab.title;
@@ -106,6 +137,7 @@ int CreativeScreen::tabY(const CreativeTab& tab) const { return tab.top ? -(tabH
 bool CreativeScreen::shown(const CreativeTab& tab) const { return tab.visible || (tab.id == "minecraft:op_blocks" && services_.options.operatorItemsTab); }
 
 bool CreativeScreen::tabHit(const CreativeTab& tab, double x, double y) const {
+    if (filling()) return tabCell(tab).contains(x, y);
     const int tx = tabX(tab), ty = tabY(tab);
     return x >= tx && x <= tx + 26 && y >= ty && y <= ty + tabHeight() + 4;
 }
@@ -120,6 +152,7 @@ bool CreativeScreen::hasClickedOutside(double x, double y) const {
 }
 
 bool CreativeScreen::insideScrollbar(double x, double y) const {
+    if (filling()) return kSecondBar.contains(x, y) && logic_->tab().canScroll();
     const int left = leftPos_ + scrollbarX() - 1, top = topPos_ + (consoleStyle ? kConsoleBarY : 18);
     return x >= left && y >= top && x < left + 14 && y < top + (consoleStyle ? kConsoleBarHeight : 112) && logic_->tab().canScroll();
 }
@@ -127,6 +160,7 @@ bool CreativeScreen::insideScrollbar(double x, double y) const {
 int CreativeScreen::scrollbarX() const { return consoleStyle ? 197 : 176; }
 
 void CreativeScreen::scrollTo(double mouseY) {
+    if (filling()) return logic_->setScroll(static_cast<float>((mouseY - kSecondBar.y - kSecondThumb / 2.0) / (kSecondBar.height - kSecondThumb)));
     const int top = topPos_ + (consoleStyle ? kConsoleBarY + kConsoleScrollArrow : 18);
     const int bottom = top + (consoleStyle ? kConsoleBarHeight - 2 * kConsoleScrollArrow : 112);
     const float thumb = consoleStyle ? static_cast<float>(kConsoleScrollThumb) : 15.0f;
@@ -159,6 +193,29 @@ void CreativeScreen::drawBackground(GuiGraphics& g, int mouseX, int mouseY) {
         const int first = std::max(0, logic_->picker().firstRow() - 2) * logic_->picker().columns();
         const int last = std::min(static_cast<int>(items.size()), (logic_->picker().firstRow() + 5 + 5) * logic_->picker().columns());
         for (int i = first; i < last; ++i) icons.prefetch(items[static_cast<std::size_t>(i)]);
+    }
+    if (filling()) {
+        consoleGround(g, width_, height_);
+        for (const SlotView& v : views_) consoleSlot(g, leftPos_ + v.x - 1, topPos_ + v.y - 1);
+        for (const CreativeTab& tab : tabs_->tabs()) {
+            if (!shown(tab)) continue;
+            const Rect r = tabCell(tab);
+            const int x = leftPos_ + r.x, y = topPos_ + r.y;
+            const bool open = &tab == &selected;
+            consoleCell(g, {x, y, r.width, r.height}, open ? 1 : 0);
+            drawMenuPicture(g, icons, tab.picture, tab.icon, x + 2, y + (r.height - 16) / 2);
+        }
+        if (selected.type == CreativeTabType::Search) {
+            const Rect r = searchBox();
+            const std::string shownText = logic_->searchText() + (static_cast<long long>(nowMillis() / 500.0) % 2 == 0 ? "_" : "");
+            g.fill(leftPos_ + r.x, topPos_ + r.y, leftPos_ + r.x + r.width, topPos_ + r.y + r.height, 0xFF2B2B2Bu);
+            g.text(shownText, static_cast<float>(leftPos_ + r.x + 4), static_cast<float>(topPos_ + r.y + 3), kWhite);
+        }
+        if (selected.canScroll()) {
+            const int thumb = kSecondBar.y + static_cast<int>(logic_->scrollOffs() * static_cast<float>(kSecondBar.height - kSecondThumb));
+            consoleWideBar(g, kSecondBar.x, kSecondBar.y, kSecondBar.width, kSecondBar.height, logic_->canScroll() ? thumb : kSecondBar.y, logic_->canScroll() ? kSecondThumb : kSecondBar.height);
+        }
+        return;
     }
     if (consoleStyle) {  // LCE's look: the panel, the game's slot squares drawn, and plain icon tabs (the open one joins the panel)
         const Rect panel{leftPos_, topPos_, imageWidth_, imageHeight_};
@@ -230,6 +287,16 @@ void CreativeScreen::drawLabels(GuiGraphics& g, int, int) {
         }
     }
     const CreativeTab& tab = logic_->tab();
+    if (filling()) {  // (between the small tabs; the search's box is there)
+        if (tab.type == CreativeTabType::Search) return;
+        const std::string name = tabName(tab);
+        const float scale = std::min(1.0f, 96.0f / static_cast<float>(std::max(g.textWidth(name), 1)));  // (a long one smaller)
+        g.pushPose();
+        g.pose().translate(static_cast<float>(width_) / 2.0f, 112.0f).scale(scale);
+        g.text(name, static_cast<float>(-g.textWidth(name) / 2), -4.0f, kLabelColor, /*shadow=*/false);
+        g.popPose();
+        return;
+    }
     if (!tab.showTitle() || (consoleStyle && tab.type == CreativeTabType::Search)) return;
     const std::string name = tabName(tab);
     const int x = consoleStyle ? imageWidth_ / 2 - g.textWidth(name) / 2 : 8;  // (LCE: the title in the middle)
@@ -272,7 +339,7 @@ std::vector<TooltipLine> CreativeScreen::tooltipLines(const SlotView& view) {
 
 bool CreativeScreen::mouseClicked(double x, double y, int button) {
     if (button == 0) {
-        if (consoleStyle && logic_->tab().type == CreativeTabType::Search && x >= leftPos_ + 28 && x < leftPos_ + 188 && y >= topPos_ + 3 && y < topPos_ + 16) {
+        if (consoleStyle && logic_->tab().type == CreativeTabType::Search && searchBox().contains(x - leftPos_, y - topPos_)) {
             openSearchKeyboard();
             return true;
         }
@@ -280,7 +347,7 @@ bool CreativeScreen::mouseClicked(double x, double y, int button) {
             if (shown(tab) && tabHit(tab, x - leftPos_, y - topPos_)) return true;  // (the tab opens when the button is released)
         }
         if (!logic_->isInventoryTab() && insideScrollbar(x, y)) {
-            if (const double py = y - topPos_ - kConsoleBarY; consoleStyle && (py < kConsoleScrollArrow || py >= kConsoleBarHeight - kConsoleScrollArrow)) {
+            if (const double py = y - topPos_ - kConsoleBarY; consoleStyle && !filling() && (py < kConsoleScrollArrow || py >= kConsoleBarHeight - kConsoleScrollArrow)) {
                 logic_->scrollBy(py < kConsoleScrollArrow ? 1.0 : -1.0);  // an arrow: a row
                 return true;
             }

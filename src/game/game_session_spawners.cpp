@@ -244,7 +244,7 @@ void GameSession::tickSpawner(const std::array<int, 3>& pos) {
     // (SpawnPlacements has no rule for these: any light, any ground)
     const bool anywhere = id == "villager" || id == "wandering_trader" || id == "allay" || id.ends_with("_golem");
     const bool anyLight = id == "blaze" || id == "magma_cube" || id == "silverfish";
-    const float dark = dimension_ != 0 ? 0.0f : (timeline_ ? timeline_->sky(static_cast<double>(dayTime_)) : daycycle::sky(static_cast<double>(dayTime_))).darkSteps;
+    const float dark = dimension_ != 0 ? 0.0f : (timeline_ ? timeline_->darkSteps(static_cast<double>(dayTime_)) : daycycle::sky(static_cast<double>(dayTime_)).darkSteps);
     const Level& level = renderer_.level();
     float w = 0.6f, h = 1.8f;
     (void)MobRenderer::sizeOf(id, w, h);

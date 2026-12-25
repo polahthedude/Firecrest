@@ -12,14 +12,9 @@ constexpr std::uint8_t kWater = 12, kLava = 4, kDirt = 10, kStone = 11;
 
 // The top of a column, WORLD_SURFACE's height (the highest block that is not air, plus one); kMinY when nothing is there.
 int surfaceY(const Chunk& chunk, const BlockRegistry& registry, int lx, int lz) {
-    for (int s = kSectionCount - 1; s >= 0; --s) {
-        const SectionPtr& section = chunk.sections[static_cast<std::size_t>(s)];
-        if (!section || (section->isUniform() && registry.isAir(section->uniform))) continue;
-        for (int y = 15; y >= 0; --y) {
-            if (!registry.isAir(section->at(lx, y, lz))) return kMinY + s * 16 + y + 1;
-        }
-    }
-    return kMinY;
+    int y = chunk.top(lx, lz);
+    while (y > kMinY && registry.isAir(chunk.at(lx, y - 1, lz))) --y;  // (cave air)
+    return y;
 }
 
 }  // namespace

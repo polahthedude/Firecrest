@@ -18,6 +18,7 @@ public:
     [[nodiscard]] const char* prompts() const override { return ""; }  // (the HUD: no prompt row, the whole screen)
     bool mouseClicked(double x, double y, int button) override;
     bool mouseScrolled(double x, double y, double dy) override;
+    [[nodiscard]] bool staysOnFirst() const override { return true; }
     // Escape opens the pause menu (keyPressed), it does not leave the world.
     [[nodiscard]] bool shouldCloseOnEsc() const override { return false; }
 

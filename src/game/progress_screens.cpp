@@ -229,17 +229,19 @@ void AdvancementsScreen::mouseReleased(double, double, int) { dragging_ = false;
 // ---- Statistics -----------------------------------------------------------------------------------------------------
 
 void StatisticsScreen::init() {
-    constexpr int kButtonWidth = 100, kGap = 4;
-    const int startX = (width_ - (3 * kButtonWidth + 2 * kGap)) / 2, y = height_ - 52;
+    constexpr int kGap = 4;
+    const int kButtonWidth = secondScreen.roomy() ? 96 : 100;
+    const bool roomy = secondScreen.roomy();  // (tall buttons at the foot, and B is Done)
+    const int startX = (width_ - (3 * kButtonWidth + 2 * kGap)) / 2, y = height_ - (roomy ? 41 : 52);
     static constexpr const char* kTabs[3] = {"stat.generalButton", "stat.itemsButton", "stat.mobsButton"};
     for (int i = 0; i < 3; ++i) {
-        addButton(text(kTabs[i]), {startX + i * (kButtonWidth + kGap), y, kButtonWidth, 20}, [this, i] {
+        addButton(text(kTabs[i]), {startX + i * (kButtonWidth + kGap), y, kButtonWidth, roomy ? 28 : 20}, [this, i] {
             tab_ = i;
             scroll_ = 0.0;
             list_ = rows();
         });
     }
-    addButton(text("gui.done"), {width_ / 2 - 100, height_ - 28, 200, 20}, [this] { onClose(); });
+    if (!roomy) addButton(text("gui.done"), {width_ / 2 - 100, height_ - 28, 200, 20}, [this] { onClose(); });
     if (services_.session != nullptr) services_.session->askStats();
     list_ = rows();  // (built as the screen opens, as a tab is picked and as a server answers, not every frame)
 }
@@ -315,9 +317,10 @@ void StatisticsScreen::render(GuiGraphics& g, int mouseX, int mouseY, const Fram
     if (services_.session != nullptr && services_.session->statsRevision() != revision_) revision_ = services_.session->statsRevision(), list_ = rows();
     ui().drawBackdrop(g, width_, height_, time.deltaTicks);
     const std::string title = text("gui.stats");
-    g.text(title, static_cast<float>(width_ / 2 - g.textWidth(title) / 2), 14.0f, kWhite);
-    const int listW = std::min(width_ - 40, 360), listX = (width_ - listW) / 2, top = 32, bottom = height_ - 60, rowH = 14;
-    g.fill(listX, top, listX + listW, bottom, 0x90000000u);
+    if (secondScreen.roomy()) consolePanel(g, 6, 30, width_ - 12, height_ - 36), consoleTitle(g, title, width_);
+    else g.text(title, static_cast<float>(width_ / 2 - g.textWidth(title) / 2), 14.0f, kWhite);
+    const int listW = std::min(width_ - (secondScreen.roomy() ? 24 : 40), 360), listX = (width_ - listW) / 2, top = secondScreen.roomy() ? 36 : 32, bottom = height_ - (secondScreen.roomy() ? 45 : 60), rowH = 14;
+    g.fill(listX, top, listX + listW, bottom, secondScreen.roomy() ? 0xFF3C3C3Cu : 0x90000000u);
     const std::vector<Row>& list = list_;
     // Columns stand 90 apart, closer where four of them and a name would not fit.
     const std::size_t columns = tab_ == 1 ? 4 : tab_ == 2 ? 2 : 1;
@@ -348,6 +351,23 @@ void StatisticsScreen::render(GuiGraphics& g, int mouseX, int mouseY, const Fram
     }
     g.disableScissor();
     Screen::render(g, mouseX, mouseY, time);
+}
+
+// A finger moves the list with it (there is no wheel to do it).
+bool StatisticsScreen::mouseClicked(double x, double y, int button) {
+    if (Screen::mouseClicked(x, y, button)) return true;
+    dragged_ = secondScreen.roomy() && button == 0, lastY_ = y;
+    return dragged_;
+}
+
+void StatisticsScreen::mouseDragged(double x, double y) {
+    if (!dragged_) return Screen::mouseDragged(x, y);
+    scroll_ += lastY_ - y, lastY_ = y;
+}
+
+void StatisticsScreen::mouseReleased(double x, double y, int button) {
+    dragged_ = false;
+    Screen::mouseReleased(x, y, button);
 }
 
 bool StatisticsScreen::mouseScrolled(double, double, double dy) {

@@ -1,5 +1,8 @@
 #include "falcon/gfx/texture_manager.hpp"
 
+#include "falcon/util/log.hpp"
+
+#include <new>
 #include <stdexcept>
 
 namespace falcon {
@@ -17,14 +20,24 @@ std::optional<Image> TextureManager::decode(const ResourceManager& resources, co
 const Texture2D& TextureManager::get(const std::string& path) {
     if (const auto it = cache_.find(path); it != cache_.end()) return *it->second;
 
-    const ResourceLocation loc = locationOf(path);
-    const auto bytes = resources_.readBytes(loc);
-    if (!bytes) throw std::runtime_error("missing texture " + loc.toString());
-    const auto image = decodePng(*bytes);
-    if (!image) throw std::runtime_error("cannot decode texture " + loc.toString());
-
-    auto texture = std::make_unique<Texture2D>(*image, FilterMode::Nearest);
-    return *cache_.emplace(path, std::move(texture)).first->second;
+    // ponytail: after one failure every picture not loaded yet waits out the second, not only that one.
+    const auto now = std::chrono::steady_clock::now();
+    if (blank_ == nullptr || now >= retryAt_) {
+        const ResourceLocation loc = locationOf(path);
+        try {
+            const auto bytes = resources_.readBytes(loc);
+            if (!bytes) throw std::runtime_error("missing texture " + loc.toString());
+            if (const auto image = decodePng(*bytes)) {
+                auto texture = std::make_unique<Texture2D>(*image, FilterMode::Nearest);
+                return *cache_.emplace(path, std::move(texture)).first->second;
+            }
+        } catch (const std::bad_alloc&) {
+        }
+        log::line("texture %s could not be decoded (no memory, or a broken file): left out, tried again in a second\n", loc.toString().c_str());
+        retryAt_ = now + std::chrono::seconds(1);
+    }
+    if (blank_ == nullptr) blank_ = std::make_unique<Texture2D>(Image{1, 1, {0, 0, 0, 0}}, FilterMode::Nearest);
+    return *blank_;
 }
 
 void TextureManager::add(const std::string& path, const Image& image) {

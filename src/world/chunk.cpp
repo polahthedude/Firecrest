@@ -254,12 +254,6 @@ SectionPtr sectionWithBlock(const SectionPtr& section, int x, int y, int z, Bloc
     return builder.build();
 }
 
-Block Chunk::at(int x, int y, int z) const {
-    if (y < kMinY || y >= kMaxY) return Block::Air;
-    const SectionPtr& s = sections[static_cast<std::size_t>(sectionOf(y))];
-    return s ? s->at(x, (y - kMinY) & 15, z) : Block::Air;
-}
-
 std::size_t Chunk::memoryBytes() const {
     std::size_t bytes = sizeof(Chunk);
     for (const SectionPtr& s : sections) {
@@ -268,23 +262,26 @@ std::size_t Chunk::memoryBytes() const {
     return bytes;
 }
 
-Chunk* Level::find(ChunkPos pos) const {
-    Recent::Entry& e = recent_.at[static_cast<std::size_t>((pos.x & 3) | (pos.z & 3) << 2)];
-    if (e.chunk != nullptr && e.pos == pos) return e.chunk;
+int Chunk::top(int x, int z) const {
+    std::uint16_t& kept = tops_.at[static_cast<std::size_t>(z << 4 | x)];
+    if (kept != 0) return kMinY + kept - 1;
+    int found = kMinY;
+    for (int s = kSectionCount - 1; s >= 0 && found == kMinY; --s) {
+        const SectionPtr& section = sections[static_cast<std::size_t>(s)];
+        if (!section || (section->isUniform() && section->uniform == Block::Air)) continue;
+        for (int y = 15; y >= 0 && found == kMinY; --y)
+            if (section->at(x, y, z) != Block::Air) found = kMinY + s * 16 + y + 1;
+    }
+    kept = static_cast<std::uint16_t>(found - kMinY + 1);
+    return found;
+}
+
+Chunk* Level::lookUp(ChunkPos pos) const {
+    Recent::Entry& e = recent_.at[static_cast<std::size_t>((pos.x & 15) | (pos.z & 15) << 4)];
     const auto it = chunks_.find(pos);
     if (it == chunks_.end()) return nullptr;
     e = {pos, it->second.get()};
     return e.chunk;
-}
-
-Chunk* Level::chunk(ChunkPos pos) { return find(pos); }
-const Chunk* Level::chunk(ChunkPos pos) const { return find(pos); }
-
-bool Level::isLoaded(int blockX, int blockZ) const { return chunk({chunkOf(blockX), chunkOf(blockZ)}) != nullptr; }
-
-Block Level::block(int x, int y, int z) const {
-    const Chunk* c = chunk({chunkOf(x), chunkOf(z)});
-    return c != nullptr ? c->at(x & 15, y, z & 15) : Block::Air;
 }
 
 bool Level::setBlock(int x, int y, int z, Block b) {
@@ -293,6 +290,7 @@ bool Level::setBlock(int x, int y, int z, Block b) {
     if (c == nullptr) return false;
     SectionPtr& s = c->sections[static_cast<std::size_t>(sectionOf(y))];
     s = sectionWithBlock(s, x & 15, (y - kMinY) & 15, z & 15, b);
+    c->tops_.at[static_cast<std::size_t>((z & 15) << 4 | (x & 15))] = 0;
     return true;
 }
 

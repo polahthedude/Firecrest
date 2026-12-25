@@ -32,6 +32,9 @@ public:
     [[nodiscard]] static ResourceLocation faceLocation(unsigned face);
     // Reads one face without touching GL (safe on any thread); null if it is missing or broken.
     [[nodiscard]] static std::optional<Image> decodeFace(const ResourceManager& resources, unsigned face);
+    // The same at 256 x 256, all a console keeps of it: averaged down once and then read from `cache` (the six PNGs of 1024 x 1024 took a
+    // New 3DS 23 s, at the start, on every way through a portal and on the way back to the title). A resource pack's own is decoded.
+    [[nodiscard]] static std::optional<Image> smallFace(const ResourceManager& resources, const std::filesystem::path& cache, unsigned face);
     // Swaps in a finished cube map (built with CubeMapTexture::allocate/setFace); `fresh` ends up
     // holding the old one.
     void replaceCubeMap(CubeMapTexture& fresh) {

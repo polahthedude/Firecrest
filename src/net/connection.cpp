@@ -79,7 +79,7 @@ bool Connection::dial(const std::string& host, int port, std::string& error) {
 #else
     setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one), sizeof one);
 #endif
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__3DS__)  // (the 3DS's sockets have no such option)
     setsockopt(s, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof one);  // (a server that vanished without a word is noticed in the end)
 #endif
     std::lock_guard<std::mutex> lock(mutex_);

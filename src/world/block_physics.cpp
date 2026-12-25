@@ -1,4 +1,5 @@
 #include "falcon/world/block_physics.hpp"
+#include "falcon/util/floor.hpp"
 #include "falcon/world/hazards.hpp"
 
 #include "falcon/world/player.hpp"
@@ -16,7 +17,7 @@ namespace {
 
 constexpr int kRandomTickChunks = 4;
 
-int blockFloor(double v) { return static_cast<int>(std::floor(v)); }
+int blockFloor(double v) { return falcon::floorToInt(v); }
 
 }  // namespace
 
@@ -190,6 +191,15 @@ void BlockPhysics::randomTicks() {
                 const SectionPtr& section = chunk->sections[static_cast<std::size_t>(s)];
                 if (!section) continue;
                 if (section->isUniform() && !registry_.state(section->uniform).has(kStateLava)) continue;
+                const auto takes = [&](const StateInfo& info) {
+                    return info.has(kStateLava) || info.has(kStateRandomTicks) || static_cast<int>(info.block) == frogspawn_ || static_cast<int>(info.block) == snifferEgg_;
+                };
+                if (section->ticking == 0) {
+                    const bool some = section->isUniform() || section->packing == Packing::Wide ||
+                                      std::any_of(section->palette.begin(), section->palette.end(), [&](Block b) { return takes(registry_.state(b)); });
+                    section->ticking = some ? 2 : 1;
+                }
+                if (section->ticking == 1) continue;  // (three blocks picked of stone and dirt: nothing would come of it)
                 for (int i = 0; i < randomTickSpeed_; ++i) {
                     const int lx = nextInt(16), ly = nextInt(16), lz = nextInt(16);
                     const Block sampled = section->at(lx, ly, lz);

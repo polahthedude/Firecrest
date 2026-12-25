@@ -4,6 +4,7 @@
 #include "falcon/world/world_pipeline.hpp"
 #include "falcon/util/frame_parts.hpp"
 #include "falcon/util/log.hpp"
+#include "falcon/util/slow_part.hpp"
 #include "world_renderer_internal.hpp"
 
 #include "falcon/assets/image.hpp"
@@ -412,8 +413,7 @@ WorldRenderer::WorldRenderer(BlockModels& models, std::int64_t seed, TerrainStyl
       cracks_("cracks", kCrackVertex, kCrackFragment),
       pool_(workerThreads),
       meshPool_(lowMemory_ ? std::make_unique<PriorityPool>(1, true) : nullptr) {
-    const char* drafts = std::getenv("FALCON_DRAFTS");
-    draftsOn_ = lowMemory_ && (drafts == nullptr || std::atoi(drafts) != 0);
+    setGroundFirst(true);
     uViewProj_ = world_.uniform("uViewProj");
     uOffset_ = world_.uniform("uOffset");
     uFogColor_ = world_.uniform("uFogColor");
@@ -1218,17 +1218,38 @@ bool WorldRenderer::leafLodFor(const SectionKey& key) const {
     return dx * dx + dz * dz > leafDetail_ * leafDetail_;
 }
 
+bool WorldRenderer::plainFor(const SectionKey& key) const {
+    const int dx = key.x - playerChunkX_.load(), dz = key.z - playerChunkZ_.load();
+    return plainDetail_ > 0 && dx * dx + dz * dz > plainDetail_ * plainDetail_;
+}
+
+void WorldRenderer::setPlainDistance(bool on) {
+    static const char* from = std::getenv("FALCON_PLAIN");
+    const int chunks = !on ? 0 : from != nullptr ? std::atoi(from) : 3;  // (a pixel of the 3DS is 0.3 blocks there)
+    if (chunks == plainDetail_) return;
+    plainDetail_ = chunks;
+    remeshAll();
+}
+
+void WorldRenderer::setGroundFirst(bool on) {
+    static const char* set = std::getenv("FALCON_DRAFTS");
+    draftsOn_ = lowMemory_ && on && (set == nullptr || std::atoi(set) != 0);
+    while (!draftsOn_ && !drafts_.empty()) dropDraft(drafts_.begin()->first);
+}
+
 void WorldRenderer::refreshLeafDetail() {
-    if (!cutoutLeaves_) return;  // Fast leaves never have inner faces
+    if (!cutoutLeaves_ && plainDetail_ == 0) return;  // Fast leaves never have inner faces
     const int pcx = playerChunkX_.load(), pcz = playerChunkZ_.load();
     const int kNear = leafDetail_ * leafDetail_;
     const int kFar = (leafDetail_ + leafDetailMargin_) * (leafDetail_ + leafDetailMargin_);
     for (const auto& [key, section] : sections_) {
-        if (!section.lodMatters || meshPending_.contains(key)) continue;
+        if (meshPending_.contains(key)) continue;
         const int dx = key.x - pcx, dz = key.z - pcz;
         const int d2 = dx * dx + dz * dz;
         // Near sections need their inner leaf faces, far ones do not; in between they stay as they are.
-        if ((section.lodFar && d2 <= kNear) || (!section.lodFar && d2 > kFar)) requestSectionMesh(key, static_cast<float>(d2));
+        const bool leaves = cutoutLeaves_ && section.lodMatters && ((section.lodFar && d2 <= kNear) || (!section.lodFar && d2 > kFar));
+        const bool pictures = plainDetail_ > 0 && (section.plain ? d2 <= plainDetail_ * plainDetail_ : d2 > (plainDetail_ + 1) * (plainDetail_ + 1));
+        if (leaves || pictures) requestSectionMesh(key, static_cast<float>(d2));
     }
 }
 
@@ -1275,6 +1296,9 @@ void WorldRenderer::setTextureFiltering(int mode, int anisotropy) {
 }
 
 void WorldRenderer::setImprovedTransparency(bool on) {
+#ifdef __3DS__
+    on = false;  // ponytail: c3d_gl draws the world's quads in the buffer's order only; sorted ones were skipped, so water was not there
+#endif
     if (on == sortTranslucent_) return;
     sortTranslucent_ = on;
     if (on) return remeshAll();  // (the places of the quads are kept as the meshes come)
@@ -1362,13 +1386,13 @@ void WorldRenderer::requestSectionMeshJob(const SectionKey& key, std::uint32_t g
         const int ddz = key.z - playerChunkZ_.load();
         const int far = wantedRadius_.load() + 3;
         if (ddx * ddx + ddz * ddz <= far * far || inZoom({key.x, key.z}, true)) try {
-            const bool lod = leafLodFor(key);
+            const bool lod = leafLodFor(key), plain = plainFor(key);
             auto started = std::chrono::steady_clock::now();
-            SectionMesh mesh = meshSection(around, models_, key.x * 16, kMinY + key.y * 16, key.z * 16, smoothLighting_, cutoutLeaves_, lod);
+            SectionMesh mesh = meshSection(around, models_, key.x * 16, kMinY + key.y * 16, key.z * 16, smoothLighting_, cutoutLeaves_, lod, plain);
             addStageTime(kStageMesh, started);
             result.leafInterior = mesh.leafInterior;
             result.visibility = mesh.visibility;
-            result.lodFar = lod;
+            result.lodFar = lod, result.plain = plain;
             started = std::chrono::steady_clock::now();
             packMesh(result, std::move(mesh), facingHidden(key, 2));
             addStageTime(kStagePack, started);
@@ -1715,7 +1739,7 @@ void WorldRenderer::uploadMesh(MeshResult&& result) {
     s.opaqueVertices = result.opaqueVertices;
     s.cutoutVertices = result.cutoutVertices;
     s.translucentVertices = result.translucentVertices;
-    s.lodFar = result.lodFar;
+    s.lodFar = result.lodFar, s.plain = result.plain;
     s.lodMatters = result.leafInterior;
     s.leftOut = result.leftOut;
     s.opaqueGroups = result.opaqueGroups;
@@ -1799,6 +1823,7 @@ void WorldRenderer::setFarTerrain(bool on) {
 
 void WorldRenderer::update(double playerX, double playerZ, int renderDistance, double uploadBudgetMs) {
     const FramePart part(FramePart::kChunks);
+    SlowSteps steps;
     if (lod_ && lodSettings_.enabled) lod_->update(playerX, playerZ, renderDistance, uploadBudgetMs * 0.5);
     const int pcx = chunkOf(static_cast<int>(std::floor(playerX)));
     const int pcz = chunkOf(static_cast<int>(std::floor(playerZ)));
@@ -1842,6 +1867,7 @@ void WorldRenderer::update(double playerX, double playerZ, int renderDistance, d
     }
     if (!remote_) updateFocus(playerX, playerZ, moved);
 
+    steps.done("update: mesh buffer");
     // Chunks the workers finished.
     std::vector<ChunkResult> done;
     {
@@ -1881,7 +1907,9 @@ void WorldRenderer::update(double playerX, double playerZ, int renderDistance, d
         }
     }
 
+    steps.done("update: new chunks");
     refreshDrafts(pcx, pcz, renderDistance);
+    steps.done("update: drafts");
 
     meshRelit();
 
@@ -1902,11 +1930,12 @@ void WorldRenderer::update(double playerX, double playerZ, int renderDistance, d
         for (const ChunkPos pos : again) requestLight(pos, true);
     }
 
+    steps.done("update: light");
     if ((moved || chunksHeldBack_) && !remote_) {
         // A console asks for no more while 16 jobs are out: each light and mesh job holds a copy of the blocks round it (and the chunks it reads
         // alive), so walking faster than the Wii makes chunks filled the heap with queued jobs, and the meshes then failed (chunks there but not
-        // drawn). The rest are asked for in a later frame, nearest first as ever.
-        const int kMaxJobs = lowMemory_ ? 16 : std::numeric_limits<int>::max();
+        // drawn). The rest are asked for in a later frame, nearest first as ever. (16 for each worker, 32 at most.)
+        const int kMaxJobs = lowMemory_ ? static_cast<int>(std::min(16u * pool_.threadCount(), 32u)) : std::numeric_limits<int>::max();
         chunksHeldBack_ = false;
         // Ask for every missing chunk in range (a ring wider than the drawn one, so the drawn chunks have their
         // neighbours), nearest first; the pool keeps them in that order.
@@ -1958,6 +1987,7 @@ void WorldRenderer::update(double playerX, double playerZ, int renderDistance, d
         chunkCache_.trim({pcx, pcz});
         refreshLeafDetail();
     }
+    steps.done("update: asking and letting go");
     if (statTick_ % 90 == 0) arenaMaybeShrink();  // (every second or two: after a lower render distance the buffer gets smaller)
 
     // Finished meshes go to the GPU, a few per frame.
@@ -1979,8 +2009,10 @@ void WorldRenderer::update(double playerX, double playerZ, int renderDistance, d
         if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() >= uploadBudgetMs) break;
     }
 
+    steps.done("update: uploads");
     if (statTick_ % 2 == 0) arenaTidy();
     arenaGiveWay();
+    steps.done("update: tidying");
 
     stats_.chunksLoaded = static_cast<int>(level_.chunks().size());
     stats_.sectionsLoaded = static_cast<int>(sections_.size());
@@ -2069,10 +2101,15 @@ void WorldRenderer::arenaPresize(int renderDistance) {
     // (no smaller, with more of it in pages that can go back: tried, and by 5 minutes every page given back had been broken up by smaller blocks. RD6 drew
     // 144 K quads then, against 192 K with these 12 MB)
     std::size_t want = kLowMemArena + kLowMemArena / 4 * static_cast<std::size_t>(std::max(0, renderDistance - 2));
+#ifndef __3DS__  // (a New 3DS keeps the one buffer, and pages add to it: 15 MB never fitted there, and each trip left a smaller one: 12, 11, 9, 6 MB, then 269 sections undrawn)
     if (!skylight_) want += want / 4;  // (the Nether: rock all the way up, caves everywhere; RD3 wanted ~120K quads in view against the Overworld's ~80K)
+#endif
     // Never less than the largest render distance the game allows wants (RD6: 12 MB): a distance raised in play kept the buffer it had started with, and the
     // next world wanted a bigger one than there was in one piece. Always one size, it goes from world to world as it is.
-    want = std::max(want, kLowMemArena + kLowMemArena / 4 * static_cast<std::size_t>(std::max(0, GameOptions::maxRenderDistance() - 2)));
+#ifdef __3DS__
+    want = kLowMemArena * 2;  // (12 MB whatever the distance: pages add to it)
+#endif
+    want = std::max(want, kLowMemArena + kLowMemArena / 4 * static_cast<std::size_t>(std::clamp(GameOptions::maxRenderDistance() - 2, 0, 4)));
     // (one try for each size: a size that did not fit, tried again every frame while the new dimension loaded, freed and remade
     // ~9 MB 560 times)
     if (want != arenaCapacity_ && want != arenaWanted_) {
@@ -2353,7 +2390,10 @@ bool WorldRenderer::isBlockInRenderedChunk(int x, int z) const {
 
 bool WorldRenderer::isChunkVisible(int chunkX, int chunkZ) const {
     if (!isChunkRendered(chunkX, chunkZ)) return false;
-    if (visibleChunks_.count(ChunkPos{chunkX, chunkZ}) != 0) return true;
+    if (!visibleChunks_.empty()) {
+        const auto& [pos, frame] = visibleChunks_[gridIndex(chunkX, 0, chunkZ) / kSectionCount];
+        if (frame == visibleStamp_ && pos == ChunkPos{chunkX, chunkZ}) return true;
+    }
     const float ox = static_cast<float>(chunkX * 16 - lastCameraPos_[0]);
     const float oz = static_cast<float>(chunkZ * 16 - lastCameraPos_[2]);
     return lastFrustum_.mayContain({ox, static_cast<float>(kMinY - lastCameraPos_[1]), oz},

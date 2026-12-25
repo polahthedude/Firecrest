@@ -56,6 +56,7 @@ public:
     [[nodiscard]] static std::shared_ptr<const CreativeTabs> consoleCategories(std::shared_ptr<const CreativeTabs> game, const ItemRegistry& items);
 
     [[nodiscard]] const std::vector<CreativeTab>& tabs() const { return tabs_; }
+    [[nodiscard]] int rows() const { return rows_; }
     [[nodiscard]] int columns() const { return columns_; }  // how many items a row of the grid shows
     [[nodiscard]] const std::vector<CreativeEntry>& searchEntries() const;
     [[nodiscard]] const CreativeTab* find(const std::string& id) const;
@@ -71,7 +72,7 @@ public:
 
 private:
     std::vector<CreativeTab> tabs_;
-    int columns_ = 9;
+    int columns_ = 9, rows_ = 5;
     std::shared_ptr<const CreativeTabs> game_;  // consoleCategories: where they came from
 };
 

@@ -23,6 +23,8 @@ namespace falcon {
 // closed) gets its edits put back at once, from any thread.
 class WorldEdits {
 public:
+    WorldEdits() = default;
+    WorldEdits(const WorldEdits& other) : WorldEdits(other, std::lock_guard<std::mutex>(other.mutex_)) {}  // (for a save written on another thread)
     void set(int x, int y, int z, Block block);
     // Puts the edits of the chunk into it (the chunk is not shared with anyone yet, or its owner is the caller).
     void applyTo(ChunkPos pos, Chunk& chunk) const;
@@ -45,6 +47,8 @@ public:
     bool fromNbt(const NbtTag& tag, const BlockRegistry& registry);
 
 private:
+    WorldEdits(const WorldEdits& other, const std::lock_guard<std::mutex>&)
+        : chunks_(other.chunks_), biomes_(other.biomes_), biomeNames_(other.biomeNames_), changed_(other.changed_) {}
     mutable std::mutex mutex_;
     // chunk -> (local position: x | z << 4 | (y - kMinY) << 8) -> the block's state
     std::unordered_map<ChunkPos, std::unordered_map<std::uint32_t, std::uint16_t>, ChunkPosHash> chunks_;

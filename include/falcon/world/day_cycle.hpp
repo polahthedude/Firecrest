@@ -76,6 +76,7 @@ public:
     [[nodiscard]] static std::shared_ptr<const Timeline> fromJson(const std::string& dayJson, const std::string& dimensionJson, std::string& error);
 
     [[nodiscard]] Sky sky(double dayTime) const;
+    [[nodiscard]] float darkSteps(double dayTime) const;  // (sky(dayTime).darkSteps, without the rest of it: several ask it every tick)
     [[nodiscard]] std::size_t trackCount() const { return tracks_.size(); }
 
 private:

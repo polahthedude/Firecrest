@@ -39,6 +39,7 @@ public:
     bool keyPressed(int key, int mods) override;
     void keyReleased(int key, int mods) override;
     void onClose() override;
+    [[nodiscard]] bool staysOnFirst() const override { return true; }
     [[nodiscard]] const char* prompts() const override { return "A Faster|B Skip"; }
 
 protected:

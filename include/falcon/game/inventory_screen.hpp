@@ -15,6 +15,7 @@ public:
     InventoryScreen(ScreenNavigator& navigator, ScreenServices& services);
 
 protected:
+    [[nodiscard]] std::string titleAbove() const override { return text("container.inventory"); }
     ContainerMenu& menu() override;
     std::vector<SlotView> slotViews() override;
     void drawBackground(GuiGraphics& graphics, int mouseX, int mouseY) override;
@@ -41,6 +42,8 @@ public:
 
 protected:
     [[nodiscard]] std::string morePrompts() const override { return "|- Category"; }
+    [[nodiscard]] std::string titleAbove() const override { return tabName(logic_->tab()); }
+    void settle(std::vector<SlotView>& views) const override;
     void init() override;
     ContainerMenu& menu() override;
     std::vector<SlotView> slotViews() override;
@@ -51,6 +54,8 @@ protected:
     [[nodiscard]] std::vector<TooltipLine> tooltipLines(const SlotView& view) override;
 
 private:
+    [[nodiscard]] Rect tabCell(const CreativeTab& tab) const;  // (filling a second screen: two rows of tabs at its foot)
+    [[nodiscard]] Rect searchBox() const;
     [[nodiscard]] int tabHeight() const;  // (how far a tab stands out: less where the screen is low)
     [[nodiscard]] int tabX(const CreativeTab& tab) const;
     [[nodiscard]] int tabY(const CreativeTab& tab) const;

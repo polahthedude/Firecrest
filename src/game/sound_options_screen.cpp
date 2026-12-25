@@ -80,6 +80,9 @@ void SoundOptionsScreen::addOptions() {
     };
     for (const auto& pair : kPairs) addPair(volumeSlider(pair[0], kSmallWidth), volumeSlider(pair[1], kSmallWidth));
 
+    if (consoleStyle) {  // (one way out, so no device; an option a row, under the volumes)
+        addHeader("Sound and Music");
+    } else {
     // Device: System Default, then every output the OS reports. The list is gathered in the
     // background (kicked off here and at startup), so the button fills in a moment later.
     services_.sounds.engine().refreshDevices();
@@ -93,6 +96,7 @@ void SoundOptionsScreen::addOptions() {
     deviceButton_ = device.get();
     addBig(std::move(device));
     syncDeviceButton();
+    }
 
     addPair(makeToggle("options.showSubtitles", options.showSubtitles, kSmallWidth,
                        [this](bool on) { services_.options.showSubtitles = on; }),

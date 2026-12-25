@@ -1,4 +1,5 @@
 #include "falcon/util/frame_parts.hpp"
+#include "falcon/util/slow_part.hpp"
 #include "falcon/audio/sound_system.hpp"
 
 #include "falcon/platform/control_schemes.hpp"
@@ -17,7 +18,11 @@ constexpr float kButtonClickVolume = 0.25f;  // SimpleSoundInstance.forUI(event,
 constexpr float kPitchMin = 0.5f;            // SoundEngine.PITCH_MIN / PITCH_MAX
 constexpr float kPitchMax = 2.0f;
 constexpr std::size_t kCacheBudget = 64u * 1024u * 1024u;
+#ifdef __3DS__
+constexpr std::size_t kLowMemCacheBudget = 4u * 1024u * 1024u;  // (1 MB was full after three minutes and its sounds decoded again; the heap has 50 MB to spare)
+#else
 constexpr std::size_t kLowMemCacheBudget = 1u * 1024u * 1024u;  // FALCON_LOW_MEM (the Wii; 16-bit there: the sounds 2 MB of float held)
+#endif
 
 bool gamesOwn(const ResourceManager& resources, const ResourceLocation& loc) {  // no resource pack has a file of its own for it
     const auto packs = resources.packs();
@@ -38,7 +43,7 @@ SoundSystem::SoundSystem(const ResourceManager& resources, AudioEngine& engine,
       registry_(std::move(registry)),
       rng_(seed),
       cacheBudget_(std::getenv("FALCON_LOW_MEM") != nullptr ? kLowMemCacheBudget : kCacheBudget) {
-    if (std::getenv("FALCON_LOW_MEM") != nullptr) decoder_ = std::make_unique<PriorityPool>(1, true);  // (now: in play the heap may have no room for a stack)
+    if (std::getenv("FALCON_LOW_MEM") != nullptr) decoder_ = std::make_unique<PriorityPool>(1, true, true);  // (now: in play the heap may have no room for a stack)
 }
 
 void SoundSystem::reloadResources(std::optional<SoundRegistry> registry, const ResourceManager& next) {
@@ -188,6 +193,7 @@ void SoundSystem::trimCache() {
 
 std::uint64_t SoundSystem::play(const std::string& event, SoundSource source, float volume,
                                 float pitch, bool loop, int remoteMs) {
+    const SlowPart slow("sounds: play");
     keepDecoded();
     if (remoteMs > 0 && remoteRumble != nullptr) remoteRumble(remoteMs);  // (with the volume down too)
     auto picked = registry_.pick(event, rng_);
@@ -203,22 +209,45 @@ std::uint64_t SoundSystem::play(const std::string& event, SoundSource source, fl
     // FALCON_LOW_MEM: a long sound (the Nether's moods and additions, 200+ KB of file, several MB decoded) is streamed too: decoded whole
     // it did not fit in the Wii's memory in the Nether, and was skipped. ponytail: by file size (48 KB, ~1 MB decoded), looked up once a name;
     // and the conduit's by name: 4 s from a small file, 400 KB decoded, never kept in the cache and two or three going at once.
-    static std::unordered_map<std::string, bool> longSound;
-    bool streamIt = picked->stream;
+    // Beside the game a sound met for the first time is looked up there and played from its file, long or not: finding a file on a 3DS's card
+    // may stand the game still for a fifth of a second.
+    static std::unordered_map<std::string, bool> longSound;  // (under decodeMutex_)
+    const auto isLong = [this](const std::string& name) {
+        std::error_code ec;
+        const auto size = std::filesystem::file_size(resources_.resolve(ResourceLocation("minecraft", "sounds/" + name + ".ogg")), ec);
+        const bool result = !ec && (size > 48u * 1024u || name.starts_with("block/conduit/"));
+        const std::lock_guard<std::mutex> lock(decodeMutex_);
+        return longSound[name] = result;
+    };
+    bool streamIt = picked->stream, met = true;
     if (!streamIt && std::getenv("FALCON_LOW_MEM") != nullptr) {
-        const auto [it, added] = longSound.try_emplace(picked->name, false);
-        if (added) {
-            std::error_code ec;
-            const auto size = std::filesystem::file_size(resources_.resolve(ResourceLocation("minecraft", "sounds/" + picked->name + ".ogg")), ec);
-            it->second = !ec && (size > 48u * 1024u || picked->name.starts_with("block/conduit/"));
+        {
+            const std::lock_guard<std::mutex> lock(decodeMutex_);
+            const auto it = longSound.find(picked->name);
+            met = it != longSound.end();
+            streamIt = met && it->second;
         }
-        streamIt = it->second;
+        if (!met && (!decoder_ || remoteMs != 0)) streamIt = isLong(picked->name), met = true;
     }
-    if (streamIt) {  // "stream" (the ambience loops, music discs): decoded as it plays, from the file kept compressed (a few hundred KB)
+    if (!met) {
+        voice = engine_.playLater(gain, rate, loop);
+        if (voice != 0) {
+            decoder_->submit(0.0f, [this, voice, isLong, name = picked->name] {
+                (void)isLong(name);
+                engine_.giveStream(voice, openStream(name));
+            });
+            streams_.push_back(voice);
+        }
+    } else if (streamIt) {  // "stream" (the ambience loops, music discs): decoded as it plays, from the file kept compressed (a few hundred KB)
         // FALCON_LOW_MEM: 4 at once at most, a loop always (each has a decoder of ~100 KB: the Nether's mobs had 16 going, 1.7 MB).
         std::erase_if(streams_, [this](std::uint64_t v) { return !engine_.isSoundActive(v); });
         if (loop || streams_.size() < 4 || std::getenv("FALCON_LOW_MEM") == nullptr) {
-            if (auto stream = openStream(picked->name)) voice = engine_.playSound(std::move(stream), gain, rate, loop);
+            if (decoder_) {  // (opened beside the game: finding a file's length and making its tables stood the Nether still for 0.6 to 1 s on a New 3DS, every few seconds)
+                voice = engine_.playLater(gain, rate, loop);
+                if (voice != 0) decoder_->submit(0.0f, [this, voice, name = picked->name] { engine_.giveStream(voice, openStream(name)); });
+            } else if (auto stream = openStream(picked->name)) {
+                voice = engine_.playSound(std::move(stream), gain, rate, loop);
+            }
             if (voice != 0) streams_.push_back(voice);
         }
     } else if (decoder_ && remoteMs == 0 && !cache_.contains(picked->name) && roomAgain(picked->name)) {
@@ -272,13 +301,17 @@ SoundSystem::MusicStatus SoundSystem::startMusic(const std::string& event) {
     const auto picked = registry_.pick(event, rng_);
     if (!picked) return MusicStatus::NotStarted;
 
-    auto stream = openStream(picked->name);
-    if (!stream) return MusicStatus::NotStarted;
-
+    const float gain = calculateVolume(picked->volume, SoundSource::Music);
+    if (decoder_) {  // (opened beside the game, as the long sounds are: 0.1 s and more of a frame on a New 3DS)
+        const std::uint64_t ticket = engine_.playMusicLater(gain);
+        decoder_->submit(0.0f, [this, ticket, name = picked->name] { engine_.giveMusic(ticket, openStream(name)); });
+    } else {
+        auto stream = openStream(picked->name);
+        if (!stream) return MusicStatus::NotStarted;
+        engine_.playMusic(std::move(stream), gain);
+    }
     musicTrack_ = picked->name;
     musicEntryVolume_ = picked->volume;
-    const float gain = calculateVolume(musicEntryVolume_, SoundSource::Music);
-    engine_.playMusic(std::move(stream), gain);
     return gain > 0.0f ? MusicStatus::Started : MusicStatus::StartedSilently;
 }
 

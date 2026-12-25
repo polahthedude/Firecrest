@@ -1,5 +1,8 @@
 // D:/Projects/Falcon/tests/items tests (the others are in D:/Projects/Falcon/tests/test_items_*.cpp).
 #include "test_items_support.hpp"
+#include "falcon/game/container_screen.hpp"
+#include "falcon/game/crafting_screen.hpp"
+#include "falcon/platform/second_screen.hpp"
 
 #include "falcon/world/brewing.hpp"
 
@@ -164,6 +167,22 @@ void test_creative_logic() {
     CHECK(r.creative->picker().items().empty() && r.palette(0) == "-");
 }
 
+static void test_crafting_on_second_screen() {  // everything a finger can hit is on the 160 x 120 units, none of it over another
+    using S = CraftingScreen;
+    std::vector<Rect> all{S::kSecondBar, S::kSecondFilter, S::kSecondCraft, S::kSecondBack, S::kSecondNext};
+    for (int i = 0; i < S::kSecondCols * S::kSecondRows; ++i) all.push_back(S::secondCell(i));
+    for (int i = 0; i < S::kCategories; ++i) all.push_back(S::secondTab(i));
+    for (int i = 0; i < S::kTypes; ++i) all.push_back(S::secondType(i));
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        const Rect& a = all[i];
+        CHECK(a.x >= 0 && a.y >= 0 && a.x + a.width <= 160 && a.y + a.height <= 120);
+        for (std::size_t j = 0; j < i; ++j) {
+            const Rect& b = all[j];
+            CHECK(a.x >= b.x + b.width || b.x >= a.x + a.width || a.y >= b.y + b.height || b.y >= a.y + a.height);
+        }
+    }
+}
+
 void test_creative_scrolling() {
     // 100 items in 12 rows: 7 rows of overflow.
     CreativeRig r;
@@ -242,6 +261,23 @@ void test_creative_tabs_real(const std::filesystem::path& dataDir, const ItemReg
     CHECK(placed.size() == 2035);
     std::sort(placed.begin(), placed.end());
     CHECK(std::adjacent_find(placed.begin(), placed.end()) == placed.end());
+    {  // a second screen's item windows: every slot on it, whole, none over another, and four rows of eight items in the grid
+        secondScreen.drawOn = [](bool) {};
+        const auto small = CreativeTabs::consoleCategories(tabs, items);
+        secondScreen.drawOn = nullptr;
+        CHECK(small->columns() == 8 && small->rows() == 4);
+        Inventory held;
+        MenuPlayer who;
+        who.inventory = &held;
+        CreativePickerMenu grid(who, 8, 4);
+        CHECK(grid.paletteSlots() == 32 && grid.slotCount() == 41);
+        for (int i = 0; i < 36; ++i) {
+            const Rect a = ContainerScreen::secondSlot(i);
+            CHECK(a.x >= 1 && a.y >= 1 && a.x + a.width < 160 && a.y + a.height < 120);
+            CHECK(a.y + a.height <= 17 || a.y >= ContainerScreen::kSecondRows);  // (what is the window's own is between them)
+            for (int j = 0; j < i; ++j) CHECK(!ContainerScreen::secondSlot(j).contains(a.x, a.y));
+        }
+    }
     CHECK(console->columns() == 10 && console->tabs().size() == 11 && console->search("oak planks").size() == tabs->search("oak planks").size());
     for (const auto& [name, id] : {std::pair<const char*, const char*>{"stone", "building"}, {"oak_stairs", "building"}, {"iron_bars", "building"}, {"sea_lantern", "building"}, {"red_wool", "decorations"},
                                    {"poppy", "decorations"}, {"oak_door", "redstone"}, {"oak_boat", "redstone"}, {"minecart", "redstone"}, {"red_dye", "materials"}, {"iron_ingot", "materials"},
@@ -419,6 +455,12 @@ void test_item_icons_real(const std::filesystem::path& assetsRoot, const std::sh
     for (const std::string& n : blankNames) std::printf("  BLANK picture: %s\n", n.c_str());
     CHECK(missing == 0 && blank == 0);
     CHECK(flat + block + standIn + emptyModel == static_cast<int>(items.size()) - 1);
+    CHECK(standIn == 0);  // (every model the game draws with code is known: conduits, copper golem statues, shields ...)
+    // A bed is two models, the second one block further along (its definition's "transformation"), in one picture.
+    const ResolvedItemModel& bed = icons.resolved("white_bed");
+    CHECK(bed.parts.size() == 2 && bed.parts[0].at[11] == 0.0 && bed.parts[1].at[11] == 1.0 && bed.parts[1].at[0] == 1.0);
+    const ResolvedItemModel& statue = icons.resolved("copper_golem_statue");
+    CHECK(statue.parts.size() == 1 && statue.parts[0].special == "copper_golem_statue" && statue.parts[0].at[7] == 1.5 && statue.parts[0].at[5] == -1.0);
     CHECK(icons.kindOf(S("diamond_pickaxe")) == "flat" && icons.kindOf(S("stone")) == "block" && icons.kindOf(S("white_banner")) == "entity" && icons.kindOf(S("oak_stairs")) == "block");
     // Pictures made in the background are the same as the ones made at once.
     {
@@ -446,10 +488,12 @@ void test_item_icons_real(const std::filesystem::path& assetsRoot, const std::sh
     // On the Wii every picture comes from the background thread (ItemIcons::inBackground): out of the file of baked ones, or made; asked for each frame until there.
     {
         const std::filesystem::path file = std::filesystem::temp_directory_path() / "falcon_baked_icons_test.bin";
+        std::string pixels(32 * 32 * 4, 'x');
+        for (const int p : {0, 1, 32, 33}) pixels[static_cast<std::size_t>(p) * 4 + 3] = p == 0 ? '\xff' : '\0';  // (one pixel of the first four can be seen)
+        pixels[0] = '\x09';
         {
             std::ofstream out(file, std::ios::binary);
             const std::string key = "lce:test";
-            std::string pixels(32 * 32 * 4, 'x');
             int length = 0;
             unsigned char* const packed = stbi_zlib_compress(reinterpret_cast<unsigned char*>(pixels.data()), static_cast<int>(pixels.size()), &length, 8);
             const char tail[6] = {0, 0, 0, 0, static_cast<char>(length), static_cast<char>(length >> 8)};
@@ -475,9 +519,17 @@ void test_item_icons_real(const std::filesystem::path& assetsRoot, const std::sh
             later.waitForPrefetch();
             CHECK(later.readyCount() == 2);
             const auto file32 = later.takeReady("lce:test"), made = later.takeReady("stone");
-            CHECK(file32 && file32->width == 32 && file32->rgba == std::vector<unsigned char>(32 * 32 * 4, 'x'));
+            CHECK(file32 && file32->width == 32 && std::equal(file32->rgba.begin(), file32->rgba.end(), pixels.begin(), pixels.end(), [](unsigned char a, char b) { return a == static_cast<unsigned char>(b); }));
             CHECK(made && made->rgba == icons.render(S("stone"), 32).rgba);
             CHECK(!later.takeReady("stone") && later.readyCount() == 0);
+            later.setScale(1);  // (a 3DS's: the same file, its pictures halved)
+            CHECK(later.hasPicture("lce:test") && later.ask("lce:test", ItemStack()));
+            later.waitForPrefetch();
+            const auto file16 = later.takeReady("lce:test");
+            CHECK(file16 && file16->width == 16 && file16->rgba.size() == 16 * 16 * 4);
+            CHECK(file16 && file16->rgba[0] == 9 && file16->rgba[1] == 'x' && file16->rgba[3] == 64 && file16->rgba[4] == 'x' && file16->rgba[7] == 'x');
+            later.setScale(3);
+            CHECK(!later.hasPicture("lce:test"));
         }
 #ifdef _WIN32
         _putenv_s("FALCON_BAKED_ICONS", "");
@@ -546,6 +598,7 @@ test_menu_click_hook();
     test_hotbar_highlight();
     test_creative_logic();
     test_creative_scrolling();
+    test_crafting_on_second_screen();
     test_creative_tab_parsing();
     if (dataDir != nullptr) test_item_registry_and_recipes_real(*dataDir);
 }

@@ -1,6 +1,7 @@
 #include "falcon/game/control_scheme_screen.hpp"
 
 #include "falcon/ui/widgets.hpp"
+#include "falcon/util/console.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -87,8 +88,8 @@ private:
 }  // namespace
 
 Rect ControlSchemeScreen::frame() const {
-    const int w = std::min(340, width_ - 4), top = tabbed() ? 24 : 6;
-    const int h = std::min(page_ == Page::Schemes ? 154 : 190, height_ - top - 4);
+    const int w = std::min(340, width_ - 4), top = tabbed() && !handheld ? 24 : 6;
+    const int h = std::min(page_ == Page::Schemes ? 154 : handheld ? 228 : 190, height_ - top - 4);
     return {width_ / 2 - w / 2, tabbed() ? top : std::max(top, (height_ - h) / 2), w, h};
 }
 
@@ -97,6 +98,7 @@ void ControlSchemeScreen::init() {
     shown_ = c.scheme, shownGyro_ = c.gyro;
     if (page_ == Page::Schemes) return initSchemes();
     if (page_ == Page::Settings) return initSettings();
+    if (handheld) return initMapping();  // (one set of buttons: no tabs)
     std::vector<std::string> names;
     for (int i = 0; i < kControlSchemeCount; ++i) names.emplace_back(controlSchemeName(static_cast<ControlScheme>(i)));
     addConsoleTabs(frame(), names, static_cast<int>(viewed_), [this](int i) { viewed_ = static_cast<ControlScheme>(i), said_.clear(), relayout(); });
@@ -111,7 +113,7 @@ void ControlSchemeScreen::initMapping() {
     const Rect f = frame();
     const PadBindingList bindings = padBindings(viewed_, c);
     const int count = static_cast<int>(std::count_if(bindings.begin(), bindings.end(), [](const PadBinding& b) { return b.shown; })), rows = (count + 1) / 2, w = (f.width - 20) / 2;
-    const int step = std::min(20, (f.height - 24 - 24) / std::max(1, rows));
+    const int step = std::min(handheld ? 27 : 20, (f.height - 24 - (handheld ? 30 : 24)) / std::max(1, rows));  // (a 3DS's are for fingers)
     int i = 0;
     for (const PadBinding& b : bindings) {
         if (!b.shown) continue;
@@ -126,9 +128,10 @@ void ControlSchemeScreen::initMapping() {
         };
         ++i;
     }
-    addButton("Reset These Buttons", {f.x + f.width / 2 - 75, f.y + f.height - 23, 150, 18}, [this, &c] {
+    const int tall = handheld ? 24 : 18;
+    addButton("Reset These Buttons", {f.x + f.width / 2 - 75, f.y + f.height - tall - 5, 150, tall}, [this, &c] {
         c.buttons[static_cast<std::size_t>(viewed_)] = {};
-        said_ = "Back to the scheme's own buttons";
+        said_ = handheld ? "Every button is as it was" : "Back to the scheme's own buttons";
         relayout();
     });
 }
@@ -212,7 +215,7 @@ void ControlSchemeScreen::initSettings() {
 
 bool ControlSchemeScreen::keyPressed(int key, int mods) {
     if (capture_) return true;
-    if (key == 258 && tabbed()) {  // Tab (the console's tab button): the next scheme's buttons, with shift the ones before
+    if (key == 258 && tabbed() && !handheld) {  // Tab (the console's tab button): the next scheme's buttons, with shift the ones before
         viewed_ = static_cast<ControlScheme>((static_cast<int>(viewed_) + ((mods & 1) != 0 ? kControlSchemeCount - 1 : 1)) % kControlSchemeCount);
         said_.clear();
         relayout();
@@ -237,6 +240,7 @@ void ControlSchemeScreen::render(GuiGraphics& graphics, int mouseX, int mouseY, 
         centred(capture_ ? missing ? std::string("Plug in a Classic Controller")
                                    : std::string("Press a button for ") + padActionName(waiting_) + " (" + std::to_string(static_cast<int>(std::ceil(std::max(0.0, capture_->left())))) + ")"
                 : !said_.empty() ? said_
+                : handheld ? std::string("Choose an action, then press its button")
                                  : std::string(schemeNeeds(viewed_)) + (viewed_ == c.scheme ? " (in use)" : ""),
                 f.y + 9);
     } else if (page_ == Page::Settings) {

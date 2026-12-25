@@ -1,4 +1,5 @@
 #include "falcon/game/game_options.hpp"
+#include "falcon/util/console.hpp"
 
 #include <cstdlib>
 #include <sstream>
@@ -91,6 +92,9 @@ void GameOptions::save(OptionsFile& f) const {
     f.set("inactivityFpsLimit", static_cast<int>(inactivityFpsLimit));
     f.set("guiScale", guiScale);
     f.set("screenSize", screenSize);
+    f.set("groundFirst", groundFirst);
+    f.set("plainDistance", plainDistance);
+    f.set("distanceIn3d", distanceIn3d);
     f.set("smallText", smallText);
     f.set("controlHints", controlHints);
     f.set("fullscreen", fullscreen);
@@ -147,6 +151,10 @@ void GameOptions::save(OptionsFile& f) const {
     f.set("controlHop", controls.hop);
     f.set("controlSpeaker", controls.speaker);
     f.set("controlRumble", controls.rumble);
+    f.set("controlPadDeadZone", controls.padDeadZone);
+    f.set("controlStickDeadZone", controls.stickDeadZone);
+    f.set("controlSwapSticks", controls.swapSticks);
+    f.set("controlSneakByHolding", controls.sneakByHolding);
     for (int i = 0; i < kControlSchemeCount; ++i) f.set(std::string("controlMap") + controlSchemeName(static_cast<ControlScheme>(i)), padMapText(controls, static_cast<ControlScheme>(i)));
 
     f.set("friendsList", friendsListEnabled);
@@ -159,8 +167,11 @@ void GameOptions::save(OptionsFile& f) const {
 
 int GameOptions::maxRenderDistance(bool lowMemory, const char* wanted) {
     if (!lowMemory) return kMaxRenderDistance;
-    // (8: the occlusion grid is 32 chunks across, so the loaded area, 2 * (distance + 3) + 1, must stay below that)
-    return wanted != nullptr ? std::clamp(std::atoi(wanted), 2, 8) : kLowMemoryRenderDistance;
+#ifdef __3DS__
+    if (wanted == nullptr) return 10;  // (to be tried, Ty 2026-12-25: past 6 the memory may leave what is far off undrawn)
+#endif
+    // (12: the occlusion grid is 32 chunks across, so the loaded area, 2 * (distance + 3) + 1, must stay below that)
+    return wanted != nullptr ? std::clamp(std::atoi(wanted), 2, 12) : kLowMemoryRenderDistance;
 }
 
 int GameOptions::maxRenderDistance() {
@@ -230,7 +241,7 @@ void GameOptions::load(const OptionsFile& f) {
     darkMojangStudiosBackground = f.getBool("darkMojangStudiosBackground", darkMojangStudiosBackground);
     panoramaSpeed = readUnit(f, "panoramaScrollSpeed", panoramaSpeed);
     hideSplashTexts = f.getBool("hideSplashTexts", hideSplashTexts);
-#ifndef __wii__  // (its controllers are Controller Mapping's, and press the game's own keys: a key changed by the old screen would leave a button dead)
+#ifndef FALCON_CONSOLE  // (its controllers are Controller Mapping's, and press the game's own keys: a key changed by the old screen would leave a button dead)
     keyBindings.load(f);
 #endif
     skipMultiplayerWarning = f.getBool("skipMultiplayerWarning", skipMultiplayerWarning);
@@ -245,6 +256,9 @@ void GameOptions::load(const OptionsFile& f) {
     inactivityFpsLimit = readEnum(f, "inactivityFpsLimit", inactivityFpsLimit, 2);
     guiScale = std::clamp(f.getInt("guiScale", guiScale), 0, 64);
     screenSize = std::clamp(f.getInt("screenSize", screenSize), kMinScreenSize, 100);
+    groundFirst = f.getBool("groundFirst", groundFirst);
+    plainDistance = f.getBool("plainDistance", plainDistance);
+    distanceIn3d = std::clamp(f.getInt("distanceIn3d", distanceIn3d), 0, 10);
     smallText = f.getBool("smallText", smallText);
     controlHints = f.getBool("controlHints", controlHints);
     fullscreen = f.getBool("fullscreen", fullscreen);
@@ -298,7 +312,9 @@ void GameOptions::load(const OptionsFile& f) {
     invertXMouse = f.getBool("invertXMouse", invertXMouse);
     invertYMouse = f.getBool("invertYMouse", invertYMouse);
     allowCursorChanges = f.getBool("allowCursorChanges", allowCursorChanges);
+#ifndef __3DS__
     controls.scheme = readEnum(f, "controlScheme", controls.scheme, kControlSchemeCount);
+#endif
     controls.gyro = f.getBool("controlGyro", controls.gyro);
     controls.gyroSpeed = readUnit(f, "controlGyroSpeed", controls.gyroSpeed);
     controls.gyroMirror = f.getBool("controlGyroMirror", controls.gyroMirror);
@@ -306,6 +322,10 @@ void GameOptions::load(const OptionsFile& f) {
     controls.hop = f.getBool("controlHop", controls.hop);
     controls.speaker = readUnit(f, "controlSpeaker", controls.speaker);
     controls.rumble = f.getBool("controlRumble", controls.rumble);
+    controls.padDeadZone = readUnit(f, "controlPadDeadZone", controls.padDeadZone, 0.0, ControlSettings::kMostDeadZone);
+    controls.stickDeadZone = readUnit(f, "controlStickDeadZone", controls.stickDeadZone, 0.0, ControlSettings::kMostDeadZone);
+    controls.swapSticks = f.getBool("controlSwapSticks", controls.swapSticks);
+    controls.sneakByHolding = f.getBool("controlSneakByHolding", controls.sneakByHolding);
     for (int i = 0; i < kControlSchemeCount; ++i) readPadMap(controls, static_cast<ControlScheme>(i), f.getString(std::string("controlMap") + controlSchemeName(static_cast<ControlScheme>(i))));
 
     friendsListEnabled = f.getBool("friendsList", friendsListEnabled);

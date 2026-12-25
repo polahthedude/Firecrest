@@ -66,13 +66,14 @@ public:
     void render(GuiGraphics& graphics, int mouseX, int mouseY, const FrameTime& time) override;
     [[nodiscard]] bool shouldCloseOnEsc() const override { return false; }
     [[nodiscard]] const char* prompts() const override { return "A Select"; }
+    void renderAbove(GuiGraphics& graphics, int width, int height, const FrameTime& time) override;
 
 protected:
     void init() override;
 
 private:
     void renderLogo(GuiGraphics& graphics, float alpha);
-    void renderSplash(GuiGraphics& graphics, float alpha, double millis);
+    void renderSplash(GuiGraphics& graphics, int width, int height, float alpha, double millis);
 
     ScreenServices& services_;
     const Language& language_;

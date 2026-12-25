@@ -1,3 +1,4 @@
+#include "falcon/util/thread_local.hpp"
 #include "falcon/game/key_mappings.hpp"
 
 #include "falcon/platform/key_names.hpp"
@@ -7,6 +8,8 @@
 #include <GLFW/glfw3.h>
 
 #include <algorithm>
+#include <array>
+#include <cstdint>
 #include <map>
 #include <numeric>
 
@@ -185,8 +188,12 @@ bool KeyId::isBindableKey(int glfwKey) { return glfwKey >= 0 && !keyboardId(glfw
 const std::array<KeyMappingInfo, kKeyMappingCount>& keyMappings() { return kMappings; }
 
 std::size_t keyMappingIndex(std::string_view name) {
+    // (asked with the same few words dozens of times a frame: where each was found last, by where the word lies)
+    FALCON_THREAD_LOCAL(found, std::array<std::pair<const char*, std::uint8_t>, 64>);
+    auto& [at, last] = found[reinterpret_cast<std::uintptr_t>(name.data()) / 4 % found.size()];
+    if (at == name.data() && at != nullptr && name == kMappings[last].name) return last;
     for (std::size_t i = 0; i < kKeyMappingCount; ++i) {
-        if (name == kMappings[i].name) return i;
+        if (name == kMappings[i].name) return at = name.data(), last = static_cast<std::uint8_t>(i), i;
     }
     return kKeyMappingCount;
 }
