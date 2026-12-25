@@ -34,6 +34,7 @@
 #include "falcon/world/weather.hpp"
 #include "falcon/world/effects.hpp"
 #include "falcon/world/world_border.hpp"
+#include "falcon/world/portal_shape.hpp"
 #include "falcon/world/item_entity.hpp"
 #include "falcon/world/mob.hpp"
 #include "falcon/platform/window.hpp"
@@ -712,6 +713,7 @@ private:
     std::optional<std::array<int, 3>> bedSpawn_;  // the respawn point a bed set (its head), or a respawn anchor
     bool anchorSpawn_ = false;                    // it is an anchor's (in the Nether)
     bool anchorDue_ = false;                      // dead with it: the player is on the way there
+    bool anchorFree_ = false;  // (and it costs no charge)
     std::optional<std::array<int, 3>> lastDeath_;  // where the player last died (Player.lastDeathLocation: the recovery compass points there)
     int lastDeathDimension_ = 0;
     int remoteDimension_ = 0;  // on a server: the dimension the server put the player in (its number, see dimensionIndexOf; -1 another)
@@ -1110,11 +1112,6 @@ private:
         std::vector<ItemEntity> items;
         bool visited = false;
     };
-    struct PortalFrame {
-        int x = 0, y = 0, z = 0;  // the lowest cell of the opening at the left end (looking along the axis)
-        int axis = 0;             // 0: the opening is in the plane of x, 1: of z
-        int width = 0, height = 0;
-    };
     struct Arrival {
         bool pending = false;
         int dimension = 0;
@@ -1139,20 +1136,25 @@ private:
     mutable bool fogSmoothSet_ = false;
     mutable std::chrono::steady_clock::time_point fogSmoothAt_;
     [[nodiscard]] bool isBlockNamed(Block b, const char* name) const;
-    [[nodiscard]] bool portalEmpty(Block b) const;
-    [[nodiscard]] bool findPortalFrame(int x, int y, int z, int axis, PortalFrame& out) const;
-    [[nodiscard]] bool findClosestPortal(double x, double z, int radius, PortalFrame& out) const;
-    [[nodiscard]] bool playerInsideBlock(const char* name) const;
+    mutable std::optional<PortalShapes> portals_;
+    [[nodiscard]] const PortalShapes& portals() const;
+    [[nodiscard]] PortalShapes::BlockAt blockReader() const;
+    [[nodiscard]] std::optional<std::array<int, 3>> closestPortal(const WorldEdits& edits, double x, double y, double z, int dimension) const;
+    [[nodiscard]] std::array<double, 2> portalTarget(double x, double z, int dimension) const;
+    [[nodiscard]] bool fireLightsPortal(int x, int y, int z) const;
+    // The cell of such a block the player is in, if any (`from` to `to`: the part of the cell's height that counts).
+    [[nodiscard]] std::optional<std::array<int, 3>> playerInsideBlock(const char* name, double from = 0.0, double to = 1.0) const;
     bool tryLightPortal(int x, int y, int z);
     void checkPortalsAround(int x, int y, int z);
     void tryActivateEndPortal(int x, int y, int z);
-    void createPortalAt(double x, double yHint, double z, int dimension, PortalFrame& out);
-    void arriveByPortal(double x, double y, double z);
+    std::optional<PortalShapes::Frame> createPortalAt(double x, double y, double z, int axis);
+    void arriveByPortal();
     void placeEndPlatform();
     void liftOutOfBlocks();
     void spreadFromSpawn();
     bool spreadPending_ = true;  // a player new to the world: spread round the spawn once the spawn area is in (PlayerSpawnFinder)
     void returnFromEnd();
+    void goToRespawnPoint(bool useCharge);
     void startDragonFight();
     [[nodiscard]] bool dragonBarFog() const;  // the dragon's boss bar is up (its BossEvent creates world fog)
     void makeExitPortal(bool active);
@@ -1353,12 +1355,17 @@ private:
         int age = 0;
         NbtTag mobs;      // a mob and what rides it (Mobs::takeOut)
         bool mount = false;  // the player's mount: under them again as soon as they are there
+        int axis = 0;        // of the portal it went in by, where in that it was, and its size
+        PortalShapes::Place place;
+        double width = 0.6, height = 1.8;
+        std::array<double, 3> speed{};  // (an item's)
+        bool turned = false;            // the portal it comes out of stands the other way
     };
     std::vector<Traveller> travellers_;
     bool mountComes_ = false;  // travelTo is a trip through a portal: what the player rides goes along
     void tickTravellers();
     void sendMount(int dimension);
-    [[nodiscard]] std::optional<std::array<double, 3>> travellerPlace(const Traveller& t);
+    [[nodiscard]] std::optional<std::array<double, 3>> travellerPlace(Traveller& t);
     [[nodiscard]] NbtTag travellersToNbt() const;
     void travellersFromNbt(const NbtTag* list);
     [[nodiscard]] std::array<int, 3> tallestBlock(int x, int z, int reach, bool bedrockToo) const;
@@ -1504,7 +1511,13 @@ private:
     Arrival arrival_;
     int portalTicks_ = 0;
     float portalOverlay_ = 0.0f, portalOverlayO_ = 0.0f;
-    bool portalLocked_ = false;  // arrived through a portal: it does not work again until the player has stepped out
+    static constexpr int kPortalWait = 10;  // Player.getDimensionChangingDelay
+    int portalWait_ = 0;  // Entity.portalCooldown: ticks out of a portal before one works again
+    struct PortalFrom {   // the portal the player went in by, where in it, and how fast
+        int axis = 0;
+        PortalShapes::Place place;
+        std::array<double, 3> speed{};
+    } portalFrom_;
     bool portalEdit_ = false;    // the portal code is changing blocks itself (their changes are not looked at again)
     bool dragonDead_ = false;
     bool dragonStarted_ = false;

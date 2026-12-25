@@ -2394,7 +2394,7 @@ int GameSession::dispenseSpecial(int x, int y, int z, int facing, ItemStack& slo
                    registry_->get(ahead, "waterlogged") != "true") {
             setBlock(front[0], front[1], front[2], registry_->with(ahead, "lit", "true"));
             lit = true;
-        } else if (registry_->state(ahead).has(kStateAir) && physics_->canPlaceFireAt(front[0], front[1], front[2])) {
+        } else if (registry_->state(ahead).has(kStateAir) && (physics_->canPlaceFireAt(front[0], front[1], front[2]) || fireLightsPortal(front[0], front[1], front[2]))) {
             setBlock(front[0], front[1], front[2], physics_->fireStateAt(front[0], front[1], front[2]));
             lit = true;
         }

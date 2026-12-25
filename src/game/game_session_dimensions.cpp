@@ -162,7 +162,7 @@ void GameSession::travelTo(int dimension, double x, double y, double z, bool por
     }
     if (!prepared) {
         if (leaving) leaving->settle();
-        portalLocked_ = true;  // (not tried again every tick while the player stands in the portal: once they have stepped out)
+        portalWait_ = kPortalWait;  // (not tried again every tick while the player stands in the portal: once they have stepped out)
         addChatMessage(std::string(kSection) + "cThe game's data for that dimension cannot be read");
         return;
     }
@@ -208,6 +208,12 @@ void GameSession::travelTo(int dimension, double x, double y, double z, bool por
     renderer_.enterDimension(std::move(world));
     renderer_.setEdits(dim.edits);
     edits_ = dim.edits;  // (the world's edits as far as the rest of the session goes: the debug screen, the saving)
+    arrival_ = {true, dimension, portal, x, y, z};
+    // Through a nether portal: the world is loaded round the portal at the other end, which may be far from the point itself.
+    if (portal && dimension != 2) {
+        if (const auto exit = closestPortal(*edits_, x, y, z, dimension)) x = (*exit)[0] + 0.5, y = (*exit)[1], z = (*exit)[2] + 0.5;
+        y = std::clamp(y, dimension == 1 ? 1.0 : kMinY + 1.0, dimension == 1 ? 126.0 : kMaxY - 2.0);
+    }
     player_.setPosition(x, y, z);
     player_.vx = player_.vy = player_.vz = 0.0;
     player_.fallDistance = 0.0;
@@ -216,10 +222,8 @@ void GameSession::travelTo(int dimension, double x, double y, double z, bool por
     loadElapsed_ = 0.0;
     progress_ = smoothedProgress_ = 0.0f;
     renderer_.setActiveWorkers(loadWorkerCount());
-    arrival_ = {true, dimension, portal, x, y, z};
     portalTicks_ = 0;
-    portalOverlay_ = 0.0f;
-    portalLocked_ = true;
+    portalWait_ = kPortalWait;
     fogSmoothSet_ = false;  // (the first fog of a dimension is the right one at once)
     falcon::log::line("travelling to the %s at %.1f %.1f %.1f\n", dimension == 0 ? "Overworld" : dimension == 1 ? "Nether" : "End", x, y, z);
 }
@@ -244,7 +248,7 @@ void GameSession::completeArrival() {
     if (dimension == 2 && arrival_.portal) {
         if (!pinnedPose_) placeEndPlatform();  // (a test's --cam keeps its place)
     } else if (arrival_.portal) {
-        arriveByPortal(arrival_.x, arrival_.y, arrival_.z);
+        arriveByPortal();
     } else {  // arriving where the world says (the saved place, /execute in ...): out of the ground if it is inside it
         liftOutOfBlocks();
     }

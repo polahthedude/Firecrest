@@ -986,8 +986,13 @@ void GameSession::respawn() {
     invulnerableTime_ = hurtTime_ = regenTimer_ = 0;
     lastHurt_ = 0.0f;
     lastHealthShown_ = displayHealth_ = static_cast<int>(vitals_.maxHealth);
-    // ServerPlayer.findRespawnPositionAndUseSpawnBlock: beside the bed that set the respawn point, if it is still there (a bed whose chunk is
-    // not in, or one left in the Overworld while the player died elsewhere, is trusted); else the world spawn, with a word about the bed.
+    goToRespawnPoint(true);
+}
+
+// ServerPlayer.findRespawnPositionAndUseSpawnBlock: beside the bed that set the respawn point, if it is still there (a bed whose chunk is
+// not in, or one left in the Overworld while the player died elsewhere, is trusted); else the world spawn, with a word about the bed.
+// `useCharge`: an anchor gives a charge for it (after a death, not on the way home from the End).
+void GameSession::goToRespawnPoint(bool useCharge) {
     std::array<double, 3> at = worldSpawn();
     if (anchorSpawn_ && bedSpawn_) {  // over to the anchor; what it is by now is seen once its place has loaded (tickAnchorRespawn)
         const auto& b = *bedSpawn_;
@@ -998,6 +1003,7 @@ void GameSession::respawn() {
         player_.fallDistance = 0.0;
         player_.lastFallDamage = 0;
         anchorDue_ = true;
+        anchorFree_ = !useCharge;
         if (dimension_ != 1) travelTo(1, b[0] + 0.5, b[1] + 1.0, b[2] + 0.5, false);
         else holdForLoading();
         return;
@@ -1020,7 +1026,10 @@ void GameSession::respawn() {
     player_.fallDistance = 0.0;
     player_.lastFallDamage = 0;
     stepClock_ = StepClock();
-    if (dimension_ != 0) travelTo(0, at[0], at[1], at[2], false);  // (home: the Overworld)
+    if (dimension_ != 0) {  // (home: the Overworld)
+        spreadPending_ = !bedSpawn_;  // (round the spawn, once it is in)
+        travelTo(0, at[0], at[1], at[2], false);
+    }
 }
 
 // DetectorRailBlock: powered when a minecart comes onto it; it looks again every 20 ticks and lets go when none is (Redstone::runScheduled).

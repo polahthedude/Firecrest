@@ -56,6 +56,7 @@ int g_failures = 0;
 using namespace falcon;
 
 int testFrameComparator(const BlockRegistry& blocks);  // test_world_frames.cpp
+int testPortals(const BlockRegistry& blocks);  // test_world_portals.cpp
 int testClientPiston(const BlockRegistry& blocks);
 int testStructureLoot(const std::filesystem::path& dataDir, const std::filesystem::path& cacheDir, const BlockRegistry& blocks);  // test_world_structures.cpp
 
@@ -2035,6 +2036,7 @@ int main() {
     test_frosted_ice_melt_rule();
     test_run_merge(*blocks);
     g_failures += testFrameComparator(*blocks);
+    g_failures += testPortals(*blocks);
     g_failures += testClientPiston(*blocks);
     g_failures += testStructureLoot(dataDir, cache, *blocks);
     if (g_failures != 0) {

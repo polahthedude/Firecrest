@@ -34,7 +34,7 @@ add_test(NAME falcon_item_tests COMMAND falcon_item_tests)
 
 # Digging, loot, falling blocks, fire, TNT, redstone and the command tree, on the game's own data.
 add_executable(falcon_world_tests EXCLUDE_FROM_ALL test_world_rules.cpp)
-target_sources(falcon_world_tests PRIVATE test_world_frames.cpp test_world_structures.cpp redstone_script.cpp)
+target_sources(falcon_world_tests PRIVATE test_world_frames.cpp test_world_portals.cpp test_world_structures.cpp redstone_script.cpp)
 target_link_libraries(falcon_world_tests PRIVATE falcon::core falcon_warnings)
 add_test(NAME falcon_world_tests COMMAND falcon_world_tests)
 

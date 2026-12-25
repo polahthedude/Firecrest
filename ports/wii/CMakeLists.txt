@@ -39,6 +39,7 @@ add_library(falcon_wii_engine STATIC
     ${ROOT}/src/world/structure_temples.cpp
     ${ROOT}/src/world/nether_decoration.cpp
     ${ROOT}/src/world/block_support.cpp
+    ${ROOT}/src/world/portal_shape.cpp
     ${ROOT}/src/world/block_tags.cpp
     ${ROOT}/src/world/collision_shapes.cpp
     # The player's body and physics (the viewer walks with it)

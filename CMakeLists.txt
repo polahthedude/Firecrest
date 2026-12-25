@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(Falcon
-    VERSION 0.11.0
+    VERSION 0.12.0
     DESCRIPTION "Firecrest - a C++ block-world sandbox client"
     LANGUAGES CXX C
 )
@@ -356,6 +356,7 @@ add_library(falcon_core
     src/world/collision_shapes.cpp
     src/world/block_outlines.cpp
     src/world/block_support.cpp
+    src/world/portal_shape.cpp
     src/world/block_tags.cpp
     src/world/block_behaviours.cpp
     src/world/block_physics.cpp

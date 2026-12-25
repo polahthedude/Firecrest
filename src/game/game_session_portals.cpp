@@ -1,4 +1,4 @@
-// GameSession: the Nether portal (PortalShape, NetherPortalBlock, PortalForcer in a simpler form), the way into the End, and the arrival in a new dimension.
+// GameSession: the Nether portal (NetherPortalBlock; its shape and place are world/portal_shape.hpp), the way into the End, and the arrival in a new dimension.
 #include "falcon/game/game_session.hpp"
 
 #include "falcon/render/hand_renderer.hpp"
@@ -30,72 +30,37 @@ bool GameSession::isBlockNamed(Block b, const char* name) const {
     return registry_->type(static_cast<int>(info.block)).name == name;
 }
 
-// PortalShape.isEmpty: air, fire or portal.
-bool GameSession::portalEmpty(Block b) const { return b == Block::Air || registry_->isAir(b) || isBlockNamed(b, "fire") || isBlockNamed(b, "nether_portal"); }
-
-// A frame for a portal in the plane of `axis` (0: x, 1: z) round the empty cell (x, y, z): its lowest left cell, its width and height in cells of the opening; false if there is none.
-bool GameSession::findPortalFrame(int x, int y, int z, int axis, PortalFrame& out) const {
-    const Level& level = renderer_.level();
-    const int dx = axis == 0 ? 1 : 0, dz = axis == 0 ? 0 : 1;
-    const auto empty = [&](int px, int py, int pz) { return portalEmpty(level.block(px, py, pz)); };
-    const auto frameBlock = [&](int px, int py, int pz) { return isBlockNamed(level.block(px, py, pz), "obsidian"); };
-    if (!empty(x, y, z)) return false;
-    int y0 = y;
-    for (int i = 0; i < 21 && empty(x, y0 - 1, z); ++i) --y0;
-    if (!frameBlock(x, y0 - 1, z)) return false;
-    // The left end: cells that are empty with frame under them, then a frame block.
-    int left = 0;
-    while (left < 21 && empty(x - (left + 1) * dx, y0, z - (left + 1) * dz) && frameBlock(x - (left + 1) * dx, y0 - 1, z - (left + 1) * dz)) ++left;
-    if (!frameBlock(x - (left + 1) * dx, y0, z - (left + 1) * dz)) return false;
-    const int lx = x - left * dx, lz = z - left * dz;
-    int width = 1;
-    while (width < 22 && empty(lx + width * dx, y0, lz + width * dz) && frameBlock(lx + width * dx, y0 - 1, lz + width * dz)) ++width;
-    if (width < 2 || width > 21 || !frameBlock(lx + width * dx, y0, lz + width * dz)) return false;
-    // The height: each row is empty between two frame blocks, up to a row that is frame all the way across.
-    int height = 0;
-    for (; height < 22; ++height) {
-        const int ry = y0 + height;
-        if (!frameBlock(lx - dx, ry, lz - dz) || !frameBlock(lx + width * dx, ry, lz + width * dz)) return false;
-        bool allFrame = true, allEmpty = true;
-        for (int i = 0; i < width; ++i) {
-            const bool f = frameBlock(lx + i * dx, ry, lz + i * dz), e = empty(lx + i * dx, ry, lz + i * dz);
-            allFrame = allFrame && f;
-            allEmpty = allEmpty && e;
-        }
-        if (allFrame) break;
-        if (!allEmpty) return false;
-    }
-    if (height < 3 || height > 21) return false;
-    out = {lx, y0, lz, axis, width, height};
-    return true;
+const PortalShapes& GameSession::portals() const {
+    if (!portals_) portals_.emplace(*registry_);
+    return *portals_;
 }
 
-// FireBlock.onPlace -> PortalShape.findEmptyPortalShape(...).createPortalBlocks: fire inside an empty frame fills it with portal.
+PortalShapes::BlockAt GameSession::blockReader() const {
+    return [&level = renderer_.level()](int x, int y, int z) { return level.block(x, y, z); };
+}
+
+// BaseFireBlock.isPortal: fire may be put against the frame of an unlit portal, where nothing else would hold it.
+bool GameSession::fireLightsPortal(int x, int y, int z) const {
+    if (remote_ || dimension_ == 2 || !registry_->isAir(renderer_.level().block(x, y, z))) return false;
+    static constexpr int kDir[6][3] = {{0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}};
+    const bool beside = std::any_of(std::begin(kDir), std::end(kDir), [&](const auto& d) { return portals().isFrame(renderer_.level().block(x + d[0], y + d[1], z + d[2])); });
+    return beside && portals().unlitFrameAt(blockReader(), x, y, z).has_value();
+}
+
+// BaseFireBlock.onPlace: fire inside an empty frame fills it with portal.
 bool GameSession::tryLightPortal(int x, int y, int z) {
-    if (remote_ || dimension_ == 2 || !gameRuleOn("allow_entering_nether_using_portals")) return false;
+    if (remote_ || dimension_ == 2) return false;
     const auto portal = registry_->find("nether_portal");
-    if (!portal) return false;
-    for (int axis = 0; axis < 2; ++axis) {
-        PortalFrame f;
-        if (!findPortalFrame(x, y, z, axis, f)) continue;
-        // (a frame that already holds portal is lit)
-        bool anyPortal = false;
-        const int dx = axis == 0 ? 1 : 0, dz = axis == 0 ? 0 : 1;
-        for (int i = 0; i < f.width && !anyPortal; ++i) {
-            for (int j = 0; j < f.height && !anyPortal; ++j) anyPortal = isBlockNamed(renderer_.level().block(f.x + i * dx, f.y + j, f.z + i * dz), "nether_portal");
-        }
-        if (anyPortal) continue;
-        const Block lit = registry_->with(*portal, "axis", axis == 0 ? "x" : "z");
-        portalEdit_ = true;
-        for (int i = 0; i < f.width; ++i) {
-            for (int j = 0; j < f.height; ++j) setBlock(f.x + i * dx, f.y + j, f.z + i * dz, lit);
-        }
-        portalEdit_ = false;
-        const std::array<double, 3> at = {f.x + 0.5 * f.width * dx + 0.5, f.y + 0.5, f.z + 0.5 * f.width * dz + 0.5};
-        playWorldSound("block.portal.ambient", SoundSource::Blocks, 1.0f, 1.0f, &at);
-        return true;
+    const auto f = portal ? portals().unlitFrameAt(blockReader(), x, y, z) : std::nullopt;
+    if (!f) return false;
+    const int dx = f->axis == 0 ? 1 : 0, dz = 1 - dx;
+    const Block lit = registry_->with(*portal, "axis", f->axis == 0 ? "x" : "z");
+    portalEdit_ = true;
+    for (int i = 0; i < f->width; ++i) {
+        for (int j = 0; j < f->height; ++j) setBlock(f->x + i * dx, f->y + j, f->z + i * dz, lit);
     }
-    return false;
+    portalEdit_ = false;
+    return true;
 }
 
 // NetherPortalBlock.updateShape: a portal block whose frame was broken (a neighbour in its plane that is neither frame nor portal) turns to air, and its neighbours look again.
@@ -130,16 +95,17 @@ void GameSession::checkPortalsAround(int x, int y, int z) {
 // ---------------------------------------------------------------------------------------------------------------
 // Standing in a portal
 
-bool GameSession::playerInsideBlock(const char* name) const {
+std::optional<std::array<int, 3>> GameSession::playerInsideBlock(const char* name, double from, double to) const {
     const Aabb box = player_.boundingBox();
-    for (int bx = fl(box.minX); bx <= fl(box.maxX); ++bx) {
-        for (int by = fl(box.minY); by <= fl(box.maxY); ++by) {
-            for (int bz = fl(box.minZ); bz <= fl(box.maxZ); ++bz) {
-                if (isBlockNamed(renderer_.level().block(bx, by, bz), name)) return true;
+    constexpr double kIn = 1.0e-5;  // (touching a cell is not being in it)
+    for (int bx = fl(box.minX + kIn); bx <= fl(box.maxX - kIn); ++bx) {
+        for (int by = fl(box.minY + kIn); by <= fl(box.maxY - kIn); ++by) {
+            for (int bz = fl(box.minZ + kIn); bz <= fl(box.maxZ - kIn); ++bz) {
+                if (box.minY < by + to && box.maxY > by + from && isBlockNamed(renderer_.level().block(bx, by, bz), name)) return std::array<int, 3>{bx, by, bz};
             }
         }
     }
-    return false;
+    return std::nullopt;
 }
 
 // Entity.handlePortal: four seconds in a portal (at once in creative) and the player is taken through; the purple fades in meanwhile and out again once they step out.
@@ -181,49 +147,64 @@ void GameSession::tickPortal() {
         }
     }
     if (remote_ || !ready_ || dead_) return;
-    const bool inNether = playerInsideBlock("nether_portal");
-    const bool inEnd = playerInsideBlock("end_portal");
+    const auto inNether = playerInsideBlock("nether_portal");
+    const auto inEnd = inNether ? std::nullopt : playerInsideBlock("end_portal", 0.375, 0.75);  // (EndPortalBlock's shape: a thin sheet)
     const int delay = creative() ? std::atoi(gameRules_.count("players_nether_portal_creative_delay") ? gameRules_.at("players_nether_portal_creative_delay").c_str() : "0")
                                  : std::atoi(gameRules_.count("players_nether_portal_default_delay") ? gameRules_.at("players_nether_portal_default_delay").c_str() : "80");
-    if (inNether || inEnd) {
-        mountComes_ = true;
-        if (portalLocked_) {  // (just arrived through a portal: it does not work again until the player has stepped out)
-            portalTicks_ = 0;
-        } else {
-            if (portalTicks_ == 0) playWorldSound("block.portal.trigger", SoundSource::Players, 0.25f, randomFloat() * 0.4f + 0.8f);
-            ++portalTicks_;
-            if (inEnd || portalTicks_ >= std::max(1, delay) || mount_ != 0) {  // (a mount waits for nothing, and takes its rider along)
-                if (inEnd) {
-                    if (dimension_ == 2) {  // the way home: the fight is won, the exit portal
-                        if (!dragonDead_) return void(mountComes_ = false);
-                        returnFromEnd();
-                    } else {
-                        travelTo(2, 100.5, 49.0, 0.5, true);
-                    }
-                } else {
-                    const int target = dimension_ == 1 ? 0 : 1;
-                    const double scale = target == 1 ? 1.0 / 8.0 : 8.0;
-                    const double nx = std::clamp(player_.x * scale, -2.9999984e7, 2.9999984e7), nz = std::clamp(player_.z * scale, -2.9999984e7, 2.9999984e7);
-                    if (target == 1) netherFrom_ = std::array<double, 3>{player_.x, player_.y, player_.z};
-                    else if (netherFrom_) {  // (NetherTravelTrigger: from where they went in to where they come out)
-                        AdvancementContext c;
-                        c.number("distance.horizontal", std::hypot(nx - (*netherFrom_)[0], nz - (*netherFrom_)[2]));
-                        advancementEvent("nether_travel", std::move(c));
-                        netherFrom_.reset();
-                    }
-                    travelTo(target, nx, std::clamp(player_.y, target == 1 ? 33.0 : static_cast<double>(kMinY) + 5.0, target == 1 ? 118.0 : 300.0), nz, true);
-                    playWorldSound("block.portal.travel", SoundSource::Players, 0.25f, randomFloat() * 0.4f + 0.8f);
-                }
-            }
-        }
-        mountComes_ = false;
-    } else {
-        portalLocked_ = false;
+    // LocalPlayer.handlePortalTransitionEffect: the view turns purple and sways while in a nether portal, whatever the time it takes.
+    const auto effect = [&](bool on) {
+        portalOverlayO_ = portalOverlay_;
+        if (on && portalOverlay_ <= 0.0f) playWorldSound("block.portal.trigger", SoundSource::Players, 0.25f, randomFloat() * 0.4f + 0.8f);
+        portalOverlay_ = std::clamp(portalOverlay_ + (on ? 0.0125f : -0.05f), 0.0f, 1.0f);
+    };
+    if (!inNether && !inEnd) {
+        if (portalWait_ > 0) --portalWait_;
         portalTicks_ = std::max(0, portalTicks_ - 4);
+        effect(false);
+        return;
     }
-    portalOverlayO_ = portalOverlay_;
-    const float target = inNether && !portalLocked_ ? std::min(1.0f, static_cast<float>(portalTicks_) / 80.0f) : 0.0f;
-    portalOverlay_ = target > portalOverlay_ ? target : std::max(target, portalOverlay_ - 0.05f);
+    if (portalWait_ > 0) {  // (just arrived: it does not work again until the player has been out of it for half a second)
+        portalWait_ = kPortalWait;
+        portalTicks_ = std::max(0, portalTicks_ - 4);
+        effect(false);
+        return;
+    }
+    effect(inNether.has_value());
+    if (inNether && portalTicks_++ < std::max(0, delay) && mount_ == 0) return;  // (a mount waits for nothing, and takes its rider along)
+    portalWait_ = kPortalWait;
+    mountComes_ = true;
+    if (inEnd) {
+        if (dimension_ == 2) {  // the way home
+            returnFromEnd();
+        } else {
+            travelTo(2, 100.5, 49.0, 0.5, true);
+            playWorldSound("block.portal.travel", SoundSource::Players, 0.25f, randomFloat() * 0.4f + 0.8f);
+        }
+    } else if (const int target = dimension_ == 1 ? 0 : 1; target == 0 || gameRuleOn("allow_entering_nether_using_portals")) {
+        const auto [nx, nz] = portalTarget(player_.x, player_.z, target);
+        if (target == 1) netherFrom_ = std::array<double, 3>{player_.x, player_.y, player_.z};
+        else if (netherFrom_) {  // (NetherTravelTrigger: from where they went in to where they come out)
+            AdvancementContext c;
+            c.number("distance.horizontal", std::hypot(nx - (*netherFrom_)[0], nz - (*netherFrom_)[2]));
+            advancementEvent("nether_travel", std::move(c));
+            netherFrom_.reset();
+        }
+        const PortalShapes::Frame from = portals().sheetAt(blockReader(), (*inNether)[0], (*inNether)[1], (*inNether)[2]);
+        const Aabb box = player_.boundingBox();
+        portalFrom_ = {from.axis, PortalShapes::placeIn(from, player_.x, player_.y, player_.z, box.maxX - box.minX, box.maxY - box.minY)};
+        portalFrom_.place.front = 0.0;  // (LivingEntity: in the middle of the portal's depth)
+        const std::array<double, 3> speed = {player_.vx, player_.vy, player_.vz};
+        travelTo(target, nx, player_.y, nz, true);
+        portalFrom_.speed = speed;
+        playWorldSound("block.portal.travel", SoundSource::Players, 0.25f, randomFloat() * 0.4f + 0.8f);
+    }
+    mountComes_ = false;
+}
+
+// Where a portal leads (NetherPortalBlock.getPortalDestination): eight blocks out here are one in the Nether, and nothing past the border.
+std::array<double, 2> GameSession::portalTarget(double x, double z, int dimension) const {
+    const double scale = dimension == 1 ? 1.0 / 8.0 : 8.0;
+    return {std::clamp(x * scale, border_.minX(), border_.maxX() - 1.0e-5), std::clamp(z * scale, border_.minZ(), border_.maxZ() - 1.0e-5)};
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -474,50 +455,21 @@ void GameSession::spreadFromSpawn() {
     liftOutOfBlocks();
 }
 
-// PortalForcer.findClosestPortal: the portal block nearest to the point, within the radius (the Nether's destination: 16 blocks, the Overworld's 128).
-bool GameSession::findClosestPortal(double x, double z, int radius, PortalFrame& out) const {
-    const Level& level = renderer_.level();
-    const int cx0 = chunkOf(fl(x) - radius), cx1 = chunkOf(fl(x) + radius), cz0 = chunkOf(fl(z) - radius), cz1 = chunkOf(fl(z) + radius);
-    const auto portal = registry_->findBlock("nether_portal");
-    if (!portal) return false;
-    double best = 1.0e18;
-    std::array<int, 3> found{0, 0, 0};
-    bool any = false;
-    for (int cz = cz0; cz <= cz1; ++cz) {
-        for (int cx = cx0; cx <= cx1; ++cx) {
-            const Chunk* chunk = level.chunk({cx, cz});
-            if (chunk == nullptr) continue;
-            for (int sy = 0; sy < kSectionCount; ++sy) {
-                const SectionPtr& section = chunk->sections[static_cast<std::size_t>(sy)];
-                if (!section || section->isUniform()) continue;
-                bool maybe = section->packing == Packing::Wide;
-                for (const Block b : section->palette) maybe = maybe || registry_->state(b).block == *portal;
-                if (!maybe) continue;
-                for (int ly = 0; ly < 16; ++ly) {
-                    for (int lz = 0; lz < 16; ++lz) {
-                        for (int lx = 0; lx < 16; ++lx) {
-                            if (registry_->state(section->at(lx, ly, lz)).block != *portal) continue;
-                            const double dx = cx * 16 + lx + 0.5 - x, dz = cz * 16 + lz + 0.5 - z;
-                            const double d = dx * dx + dz * dz;
-                            const int y = kMinY + sy * 16 + ly;
-                            if (d < best || (d == best && y < found[1])) {
-                                best = d;
-                                found = {cx * 16 + lx, y, cz * 16 + lz};
-                                any = true;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if (!any || best > static_cast<double>(radius) * radius) return false;
-    // The frame it belongs to: from the lowest portal block of its column, along its axis.
-    const Block b = level.block(found[0], found[1], found[2]);
-    const int axis = registry_->get(b, "axis") == "x" ? 0 : 1;
-    int y = found[1];
-    while (isBlockNamed(level.block(found[0], y - 1, found[2]), "nether_portal")) --y;
-    return findPortalFrame(found[0], y, found[2], axis, out);
+// PortalForcer.findClosestPortalPosition: the portal block nearest to the point, up and down counted too, in the square round it (16 blocks in
+// the Nether, 128 in the Overworld); the lower of two as near. A portal is only ever one that was lit, so the world's edits know them all
+// without their chunks being in (the game's PoiManager).
+std::optional<std::array<int, 3>> GameSession::closestPortal(const WorldEdits& edits, double x, double y, double z, int dimension) const {
+    const std::array<int, 3> from = {fl(x), fl(y), fl(z)};
+    std::optional<std::array<int, 3>> found;
+    double best = 0.0;
+    edits.forEachNear(from[0], from[2], dimension == 1 ? 16 : 128, [&](int bx, int by, int bz, Block b) {
+        if (!portals().isPortal(b) || !border_.inside(bx, bz)) return;
+        const double dx = bx - from[0], dy = by - from[1], dz = bz - from[2], d = dx * dx + dy * dy + dz * dz;
+        if (found && (d > best || (d == best && std::array{by, bx, bz} >= std::array{(*found)[1], (*found)[0], (*found)[2]}))) return;
+        best = d;
+        found = {bx, by, bz};
+    });
+    return found;
 }
 
 // EnderEyeItem: twelve end portal frames in a ring round a 3 by 3 square, every one with its eye in, and the square fills with the portal into the End.
@@ -525,15 +477,15 @@ void GameSession::tryActivateEndPortal(int x, int y, int z) {
     const auto portal = registry_->find("end_portal");
     if (!portal) return;
     const Level& level = renderer_.level();
-    const auto filledFrame = [&](int px, int pz) {
+    const auto filledFrame = [&](int px, int pz, const char* facing) {  // (every frame looks at the middle)
         const Block b = level.block(px, y, pz);
-        return isBlockNamed(b, "end_portal_frame") && registry_->get(b, "eye") == "true";
+        return isBlockNamed(b, "end_portal_frame") && registry_->get(b, "eye") == "true" && registry_->get(b, "facing") == facing;
     };
     for (int cx = x - 3; cx <= x + 3; ++cx) {
         for (int cz = z - 3; cz <= z + 3; ++cz) {
             bool ring = true;
             for (int i = -1; i <= 1 && ring; ++i) {
-                ring = filledFrame(cx + 2, cz + i) && filledFrame(cx - 2, cz + i) && filledFrame(cx + i, cz + 2) && filledFrame(cx + i, cz - 2);
+                ring = filledFrame(cx + 2, cz + i, "west") && filledFrame(cx - 2, cz + i, "east") && filledFrame(cx + i, cz + 2, "north") && filledFrame(cx + i, cz - 2, "south");
             }
             if (!ring) continue;
             portalEdit_ = true;
@@ -548,96 +500,70 @@ void GameSession::tryActivateEndPortal(int x, int y, int z) {
     }
 }
 
-// PortalForcer.createPortal: a frame of obsidian four wide and five high with a platform of obsidian under and in front of it, at the best open place near the point.
-void GameSession::createPortalAt(double x, double yHint, double z, int dimension, PortalFrame& out) {
+// PortalForcer.createPortal: a new portal at the best place near the point, in the plane of the one it is the other end of.
+std::optional<PortalShapes::Frame> GameSession::createPortalAt(double x, double y, double z, int axis) {
     const Level& level = renderer_.level();
-    const int bx = fl(x), bz = fl(z);
-    const int top = dimension == 1 ? 118 : std::min(kMaxY - 6, 300), bottom = dimension == 1 ? 33 : kMinY + 6;
-    int bestX = bx, bestY = std::clamp(fl(yHint), bottom, top), bestZ = bz;
-    double best = 1.0e18;
-    bool found = false;
-    const auto openAt = [&](int px, int py, int pz) {  // room for the frame (4 wide along x, 5 high) with ground under it
-        for (int a = -1; a <= 2; ++a) {
-            for (int h = 0; h <= 3; ++h) {
-                const Block b = level.block(px + a, py + h, pz);
-                if (mobBlocks(b) || mobHazard(b)) return false;
-            }
-        }
-        for (int a = -1; a <= 2; ++a) {
-            if (!mobBlocks(level.block(px + a, py - 1, pz))) return false;
-        }
-        return true;
-    };
-    for (int dz = -16; dz <= 16; ++dz) {
-        for (int dx = -16; dx <= 16; ++dx) {
-            const int px = bx + dx, pz = bz + dz;
-            if (!level.isLoaded(px, pz)) continue;
-            for (int py = top; py >= bottom; --py) {
-                if (!openAt(px, py, pz)) continue;
-                const double score = static_cast<double>(dx * dx + dz * dz) * 4.0 + std::abs(py - yHint);
-                if (score < best) {
-                    best = score;
-                    bestX = px;
-                    bestY = py;
-                    bestZ = pz;
-                    found = true;
-                }
-                break;  // (the highest place in a column that has room: the lower ones are caves)
-            }
-        }
-    }
-    if (!found) bestY = std::clamp(fl(yHint), bottom + 1, top - 1);
-    const auto obsidian = registry_->find("obsidian");
-    const auto portal = registry_->find("nether_portal");
-    if (!obsidian || !portal) return;
+    PortalShapes::Room room;
+    room.minY = dimension_ == 1 ? 0 : kMinY;
+    room.top = dimension_ == 1 ? 127 : kMaxY - 1;  // (the Nether: not over its roof)
+    room.allowed = [&](int bx, int bz) { return level.isLoaded(bx, bz) && border_.inside(bx, bz); };
+    const auto site = portals().findSite(blockReader(), {fl(x), fl(y), fl(z)}, axis, room);
+    if (!site) return std::nullopt;
     portalEdit_ = true;
-    const Block lit = registry_->with(*portal, "axis", "x");
-    for (int a = -1; a <= 2; ++a) {
-        for (int h = -1; h <= 3; ++h) {
-            const bool frame = a == -1 || a == 2 || h == -1 || h == 3;
-            setBlock(bestX + a, bestY + h, bestZ, frame ? *obsidian : lit);
-        }
-    }
-    // The platform: obsidian in front of the portal and behind it, and the room above it cleared (so the player does not arrive in a wall).
-    for (int a = -1; a <= 2; ++a) {
-        for (const int side : {-1, 1}) {
-            setBlock(bestX + a, bestY - 1, bestZ + side, *obsidian);
-            for (int h = 0; h <= 3; ++h) setBlock(bestX + a, bestY + h, bestZ + side, Block::Air);
-        }
-    }
+    portals().build(*site, [this](int bx, int by, int bz, Block b) { setBlock(bx, by, bz, b); });
     portalEdit_ = false;
-    out = {bestX, bestY, bestZ, 0, 2, 3};
-    out.x = bestX;
+    falcon::log::line("a new portal at %d %d %d%s\n", site->frame.x, site->frame.y, site->frame.z, site->platform ? " on a platform of its own" : "");
+    return site->frame;
 }
 
-void GameSession::arriveByPortal(double x, double y, double z) {
-    PortalFrame frame;
-    const int radius = dimension_ == 1 ? 16 : 128;
-    if (!findClosestPortal(x, z, radius, frame)) createPortalAt(x, y, z, dimension_, frame);
-    const int dx = frame.axis == 0 ? 1 : 0, dz = frame.axis == 0 ? 0 : 1;
-    // In the middle of the opening, at its bottom (PortalShape.getRelativePosition), facing out of it.
-    player_.setPosition(frame.x + 0.5 + (frame.width - 1) * 0.5 * dx, static_cast<double>(frame.y), frame.z + 0.5 + (frame.width - 1) * 0.5 * dz);
-    if (frame.axis == 0) player_.yaw = player_.yawO = 0.0f;  // (along z)
-    else player_.yaw = player_.yawO = 90.0f;
-    player_.vx = player_.vy = player_.vz = 0.0;
-    liftOutOfBlocks();
-    portalLocked_ = true;
+// NetherPortalBlock.getExitPortal and createDimensionTransition: out of the portal there, or out of a new one, at the same place in its
+// opening as they went in, still walking and looking the way they were (turned with the portal when it stands the other way).
+void GameSession::arriveByPortal() {
+    const std::optional<std::array<int, 3>> known = closestPortal(*edits_, arrival_.x, arrival_.y, arrival_.z, dimension_);
+    std::optional<PortalShapes::Frame> exit;
+    if (known && portals().isPortal(renderer_.level().block((*known)[0], (*known)[1], (*known)[2]))) exit = portals().sheetAt(blockReader(), (*known)[0], (*known)[1], (*known)[2]);
+    else exit = createPortalAt(arrival_.x, arrival_.y, arrival_.z, portalFrom_.axis);
+    portalWait_ = kPortalWait;
+    if (!exit) return liftOutOfBlocks();
+    const Aabb box = player_.boundingBox();
+    const double width = box.maxX - box.minX, height = box.maxY - box.minY;
+    const std::array<double, 3> at = PortalShapes::positionOf(*exit, portalFrom_.place, width, height);
+    player_.setPosition(at[0], at[1], at[2]);
+    // PortalShape.findCollisionFreePosition: something in the way moves them by up to a block. ponytail: the middle of the opening, then up in
+    // steps; the game finds the nearest free point. With none they stay where they came out.
+    if (aabbCollides(renderer_.level(), player_.boundingBox())) {
+        const std::array<double, 3> middle = PortalShapes::positionOf(*exit, {}, width, height);
+        for (int i = 0; i <= 8 && aabbCollides(renderer_.level(), player_.boundingBox()); ++i) player_.setPosition(middle[0], middle[1] + i * 0.125, middle[2]);
+        if (aabbCollides(renderer_.level(), player_.boundingBox())) player_.setPosition(at[0], at[1], at[2]);
+    }
+    player_.vx = portalFrom_.speed[0], player_.vy = portalFrom_.speed[1], player_.vz = portalFrom_.speed[2];
+    if (exit->axis != portalFrom_.axis) {
+        player_.yaw += 90.0f, player_.yawO += 90.0f;
+        player_.vx = -portalFrom_.speed[2], player_.vz = portalFrom_.speed[0];
+    }
+    falcon::log::line("out of the portal at %d %d %d (%dx%d, along %s%s), standing at %.2f %.2f %.2f\n", exit->x, exit->y, exit->z, exit->width, exit->height, exit->axis == 0 ? "x" : "z",
+                      known ? "" : ", new", player_.x, player_.y, player_.z);
+    portalFrom_ = {};
 }
 
-// ServerLevel.makeObsidianPlatform: an obsidian floor of five by five with room above it, at the End's spawn point, and the player on it facing west.
+// EndPlatformFeature.createEndPlatform: an obsidian floor of five by five with three blocks of room above it, at the End's spawn point (what was
+// there breaks and drops), and the player on it facing west.
 void GameSession::placeEndPlatform() {
     const auto obsidian = registry_->find("obsidian");
     if (!obsidian) return;
     for (int dz = -2; dz <= 2; ++dz) {
         for (int dx = -2; dx <= 2; ++dx) {
-            for (int dy = -1; dy <= 2; ++dy) setBlock(100 + dx, 48 + dy, dz, dy < 0 ? *obsidian : Block::Air);
+            for (int dy = -1; dy <= 2; ++dy) {
+                const Block want = dy < 0 ? *obsidian : Block::Air, b = renderer_.level().block(100 + dx, 49 + dy, dz);
+                if (b == want) continue;
+                if (!registry_->isAir(b)) popOff(100 + dx, 49 + dy, dz, b);
+                setBlock(100 + dx, 49 + dy, dz, want);
+            }
         }
     }
     player_.setPosition(100.5, 49.0, 0.5);
     player_.yaw = player_.yawO = 90.0f;
-    player_.pitch = player_.pitchO = 0.0f;
     player_.vx = player_.vy = player_.vz = 0.0;
-    portalLocked_ = true;
 }
 
 void GameSession::creditsSeen() {
@@ -660,7 +586,7 @@ void GameSession::sendMount(int dimension) {
 
 // Where a traveller to this dimension comes out, once that place is loaded. A portal there is only ever one that was lit, so the world's edits
 // know the nearest without the chunks being in (PoiManager's part in PortalForcer.findClosestPortalPosition); without one a new one is made.
-std::optional<std::array<double, 3>> GameSession::travellerPlace(const Traveller& t) {
+std::optional<std::array<double, 3>> GameSession::travellerPlace(Traveller& t) {
     const Level& level = renderer_.level();
     const auto loadedRound = [&](int x, int z) {
         for (int dz = -16; dz <= 16; dz += 16)
@@ -673,7 +599,7 @@ std::optional<std::array<double, 3>> GameSession::travellerPlace(const Traveller
         const std::array<int, 3> top = tallestBlock(x, z, 1, true);
         return std::array<double, 3>{x + 0.5, top[1] + 1.0, z + 0.5};
     };
-    if (t.way == Traveller::Platform) return loadedRound(100, 0) ? std::optional<std::array<double, 3>>({100.5, 49.0, 0.5}) : std::nullopt;  // (the player came in over it: it is there)
+    if (t.way == Traveller::Platform) return loadedRound(100, 0) ? std::optional<std::array<double, 3>>({100.5, 50.0, 0.5}) : std::nullopt;  // (the player came in over it: it is there)
     if (t.way == Traveller::Spawn) return standOn(fl(worldSpawn()[0]), fl(worldSpawn()[2]));
     if (t.way == Traveller::Gateway) {  // (one nobody has been through leads nowhere yet: it waits until the player finds out where)
         const std::lock_guard<std::mutex> lock(gatewayExits_->mutex);
@@ -686,28 +612,19 @@ std::optional<std::array<double, 3>> GameSession::travellerPlace(const Traveller
         if (stand[1] <= 0) return std::array<double, 3>{exit[0] + 0.5, exit[1] + 1.0, exit[2] + 0.5};
         return std::array<double, 3>{stand[0] + 0.5, stand[1] + 1.0, stand[2] + 0.5};
     }
-    const int portal = registry_->findBlock("nether_portal").value_or(-1);
-    std::optional<std::array<int, 3>> nearest;
-    double best = 1.0e18;
-    edits_->forEachNear(fl(t.x), fl(t.z), dimension_ == 1 ? 16 : 128, [&](int x, int y, int z, Block b) {
-        if (registry_->state(b).block != portal) return;
-        const double dx = x + 0.5 - t.x, dz = z + 0.5 - t.z, d = dx * dx + dz * dz + (y - t.y) * (y - t.y) * 1.0e-6;
-        if (d < best) best = d, nearest = std::array<int, 3>{x, y, z};
-    });
-    PortalFrame frame;
-    if (nearest) {
-        const auto [x, y0, z] = *nearest;
+    PortalShapes::Frame frame;
+    if (const auto nearest = closestPortal(*edits_, t.x, t.y, t.z, dimension_)) {
+        const auto [x, y, z] = *nearest;
         if (!loadedRound(x, z)) return std::nullopt;
-        int y = y0;
-        while (isBlockNamed(level.block(x, y - 1, z), "nether_portal")) --y;
-        const Block b = level.block(x, y, z);
-        if (!findPortalFrame(x, y, z, registry_->get(b, "axis") == "x" ? 0 : 1, frame)) return std::array<double, 3>{x + 0.5, static_cast<double>(y), z + 0.5};
+        frame = portals().sheetAt(blockReader(), x, y, z);
     } else {
         if (!loadedRound(fl(t.x), fl(t.z))) return std::nullopt;
-        createPortalAt(t.x, t.y, t.z, dimension_, frame);
+        const auto made = createPortalAt(t.x, t.y, t.z, t.axis);
+        if (!made) return std::nullopt;
+        frame = *made;
     }
-    const double half = (frame.width - 1) * 0.5;
-    return std::array<double, 3>{frame.x + 0.5 + (frame.axis == 0 ? half : 0.0), static_cast<double>(frame.y), frame.z + 0.5 + (frame.axis == 0 ? 0.0 : half)};
+    t.turned = frame.axis != t.axis;
+    return PortalShapes::positionOf(frame, t.place, t.width, t.height);
 }
 
 // Entity.handlePortal for everything but the player: at once (no wait), then not again for 300 ticks, counted from when it is last in one.
@@ -715,7 +632,7 @@ void GameSession::tickTravellers() {
     const Level& level = renderer_.level();
     const int nether = registry_->findBlock("nether_portal").value_or(-1), end = registry_->findBlock("end_portal").value_or(-1), gateway = registry_->findBlock("end_gateway").value_or(-1);
     // ponytail: 128 may wait on the other sides at once; the rest stay on this one until there is room.
-    const auto way = [&](double x, double y, double z, int& wait) -> std::optional<Traveller> {
+    const auto way = [&](double x, double y, double z, double width, double height, int& wait) -> std::optional<Traveller> {
         if (wait > 0) --wait;
         const Block b = level.block(fl(x), fl(y + 0.1), fl(z));
         if (b == Block::Air) return std::nullopt;
@@ -727,10 +644,12 @@ void GameSession::tickTravellers() {
         if (kind == nether) {
             if (dimension_ == 2 || (dimension_ == 0 && !gameRuleOn("allow_entering_nether_using_portals"))) return std::nullopt;
             t.dimension = 1 - dimension_;
-            const double scale = t.dimension == 1 ? 1.0 / 8.0 : 8.0;
-            t.x = std::clamp(x * scale, -2.9999984e7, 2.9999984e7), t.y = y, t.z = std::clamp(z * scale, -2.9999984e7, 2.9999984e7);
+            const auto [tx, tz] = portalTarget(x, z, t.dimension);
+            t.x = tx, t.y = y, t.z = tz;
+            const PortalShapes::Frame from = portals().sheetAt(blockReader(), fl(x), fl(y + 0.1), fl(z));
+            t.axis = from.axis, t.width = width, t.height = height;
+            t.place = PortalShapes::placeIn(from, x, y, z, width, height);
         } else if (kind == end) {
-            if (dimension_ == 2 && !dragonDead_) return std::nullopt;
             t.way = dimension_ == 2 ? Traveller::Spawn : Traveller::Platform;
             t.dimension = dimension_ == 2 ? 0 : 2;
         } else {
@@ -743,7 +662,7 @@ void GameSession::tickTravellers() {
     };
     for (ItemEntity& e : itemEntities_.items()) {
         if (e.stack.isEmpty()) continue;
-        std::optional<Traveller> t = way(e.x, e.y, e.z, e.portalWait);
+        std::optional<Traveller> t = way(e.x, e.y, e.z, ItemEntity::kSize, ItemEntity::kSize, e.portalWait);
         if (!t) continue;
         for (Traveller& o : travellers_) {  // (joins the same item waiting at the same place, as it would lying there)
             if (o.stack.isEmpty() || o.dimension != t->dimension || o.way != t->way || std::abs(o.x - t->x) > 1.0 || std::abs(o.z - t->z) > 1.0 || !isSameItemSameComponents(o.stack, e.stack)) continue;
@@ -756,6 +675,7 @@ void GameSession::tickTravellers() {
         if (e.stack.count > 0) {
             t->stack = e.stack;
             t->age = e.age;
+            t->speed = {e.vx, e.vy, e.vz};
             travellers_.push_back(std::move(*t));
         }
         e.stack = ItemStack();
@@ -766,7 +686,10 @@ void GameSession::tickTravellers() {
         for (Mob& m : mobSim_->mobs()) {
             // (Entity.canUsePortal: not a passenger; the dragon and the Wither never)
             if (m.dead() || m.vehicle != 0 || m.id == mount_ || m.shoulder != 0 || (m.species->traits & (kMobDragon | kMobFangs)) != 0 || std::string_view(m.species->id) == "wither") continue;
-            if (auto t = way(m.x, m.y, m.z, m.portalWait)) leaving.emplace_back(m.id, std::move(*t));
+            if (auto t = way(m.x, m.y, m.z, m.width, m.height, m.portalWait)) {
+                t->place.front = 0.0;  // (LivingEntity: in the middle of the portal's depth)
+                leaving.emplace_back(m.id, std::move(*t));
+            }
         }
         for (auto& [id, t] : leaving) {
             t.mobs = mobSim_->takeOut(id);
@@ -785,11 +708,12 @@ void GameSession::tickTravellers() {
     });
     for (const Traveller& t : here) {
         if (!t.stack.isEmpty()) {
-            ItemEntity& e = itemEntities_.spawn(t.stack, t.x, t.y, t.z, 0.0, 0.0, 0.0, 10, randomFloat() * 6.2831855f);
+            ItemEntity& e = itemEntities_.spawn(t.stack, t.x, t.y, t.z, t.turned ? -t.speed[2] : t.speed[0], t.speed[1], t.turned ? t.speed[0] : t.speed[2], 10, randomFloat() * 6.2831855f);
             e.age = t.age;
             e.portalWait = 300;
         } else if (mobSim_) {
             const int id = mobSim_->bring(t.mobs, t.x, t.y, t.z);
+            if (Mob* m = t.turned ? mobSim_->find(id) : nullptr) m->yaw += 90.0f;
             if (t.mount && !dead_) mount_ = id;
         }
     }
@@ -802,6 +726,8 @@ NbtTag GameSession::travellersToNbt() const {
     for (const Traveller& t : travellers_) {
         NbtTag n = NbtTag::compound();
         n.put("way", num(t.way)).put("dimension", num(t.dimension)).put("x", num(fl(t.x))).put("y", num(fl(t.y))).put("z", num(fl(t.z))).put("age", num(t.age)).put("mount", NbtTag::ofBool(t.mount));
+        n.put("axis", num(t.axis)).put("along", num(std::lround(t.place.along * 1000.0))).put("up", num(std::lround(t.place.up * 1000.0)));
+        n.put("width", num(std::lround(t.width * 1000.0))).put("height", num(std::lround(t.height * 1000.0)));
         if (!t.stack.isEmpty()) n.put("stack", stackToNbt(t.stack));
         else n.put("mobs", t.mobs);
         list.push_back(std::move(n));
@@ -819,16 +745,21 @@ void GameSession::travellersFromNbt(const NbtTag* list) {
         t.x = static_cast<double>(n.getInt("x")), t.y = static_cast<double>(n.getInt("y")), t.z = static_cast<double>(n.getInt("z"));
         t.age = static_cast<int>(n.getInt("age"));
         t.mount = n.getBool("mount");
+        t.axis = n.getInt("axis") == 1 ? 1 : 0;
+        if (n.get("along") != nullptr) {  // (not in a save from before 0.12.0)
+            t.place = {static_cast<double>(n.getInt("along")) / 1000.0, static_cast<double>(n.getInt("up")) / 1000.0, 0.0};
+            t.width = static_cast<double>(n.getInt("width")) / 1000.0, t.height = static_cast<double>(n.getInt("height")) / 1000.0;
+        }
         if (const NbtTag* stack = n.get("stack")) t.stack = stackFromNbt(*stack);
         if (const NbtTag* mobs = n.get("mobs")) t.mobs = *mobs;
         if (!t.stack.isEmpty() || !t.mobs.items.empty()) travellers_.push_back(std::move(t));
     }
 }
 
-// Out of the End by its exit portal: the Overworld, at the spawn (or where the player's bed is).
+// Out of the End by its exit portal (EndPortalBlock.getPortalDestination): to where the player would respawn, their bed or anchor or the spawn.
 void GameSession::returnFromEnd() {
     if (!seenCredits_) seenCredits_ = creditsRequested_ = true;  // (the poem plays over the way home)
-    travelTo(0, worldSpawn()[0], worldSpawn()[1], worldSpawn()[2], false);
+    goToRespawnPoint(false);
 }
 
 // The purple that fills the screen in a nether portal (Gui.renderPortalOverlay): the portal's own picture, stretched over the screen, stronger the longer the player stands there.

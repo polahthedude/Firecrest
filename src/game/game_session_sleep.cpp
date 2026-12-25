@@ -140,9 +140,9 @@ void GameSession::tickAnchorRespawn() {
         else spreadFromSpawn(), holdForLoading();
         return;
     }
-    setBlock(x, y, z, registry_->with(b, "charges", std::to_string(charges - 1)));
+    if (!anchorFree_) setBlock(x, y, z, registry_->with(b, "charges", std::to_string(charges - 1)));
     const std::array<double, 3> where = {x + 0.5, y + 0.5, z + 0.5};
-    playWorldSound("block.respawn_anchor.deplete", SoundSource::Blocks, 1.0f, 1.0f, &where);
+    if (!anchorFree_) playWorldSound("block.respawn_anchor.deplete", SoundSource::Blocks, 1.0f, 1.0f, &where);
     // RespawnAnchorBlock.findStandUpPosition, simplified: the first place round it with two free blocks over a floor; else on top.
     std::array<double, 3> at = {x + 0.5, y + 1.0, z + 0.5};
     const auto free = [&](int bx, int by, int bz) {

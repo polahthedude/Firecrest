@@ -560,7 +560,7 @@ bool GameSession::useFireStarter(const std::string& item, const BlockHit& hit) {
         return true;
     }
     const std::array<int, 3> at = hit.placePosition();
-    if (!physics_->canPlaceFireAt(at[0], at[1], at[2])) return false;
+    if (!physics_->canPlaceFireAt(at[0], at[1], at[2]) && !fireLightsPortal(at[0], at[1], at[2])) return false;
     const std::array<double, 3> fireAt = {at[0] + 0.5, at[1] + 0.5, at[2] + 0.5};
     playWorldSound(flint ? "item.flintandsteel.use" : "item.firecharge.use", SoundSource::Blocks, 1.0f, flint ? randomFloat() * 0.4f + 0.8f : (randomFloat() - randomFloat()) * 0.2f + 1.0f, &fireAt);
     setBlock(at[0], at[1], at[2], physics_->fireStateAt(at[0], at[1], at[2]));

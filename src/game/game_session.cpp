@@ -1595,7 +1595,7 @@ bool GameSession::setBlock(int x, int y, int z, Block block) {
     if (registry_->state(block).has(kStateLiquid)) fluidReact(x, y, z);  // (water in the Nether boils, lava next to water sets)
     if (physics_) physics_->blockPlaced(x, y, z);  // sand may fall, fire starts to burn
     if (!portalEdit_) {  // fire in a frame of obsidian lights a portal; a frame or a portal that is broken puts the portal out
-        if (isBlockNamed(block, "fire")) tryLightPortal(x, y, z);
+        if (isBlockNamed(block, "fire") || isBlockNamed(block, "soul_fire")) tryLightPortal(x, y, z);
         else if (isBlockNamed(old, "obsidian") || isBlockNamed(old, "nether_portal")) checkPortalsAround(x, y, z);
     }
     ++editDepth_;
