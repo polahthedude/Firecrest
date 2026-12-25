@@ -13,7 +13,7 @@ An open-source client for **Minecraft: Java Edition 26.4.1**, written in C++. It
 
 ## What works
 
-- **Singleplayer:** endless worlds in all three dimensions, survival and creative, with crafting, mobs, redstone and structures.
+- **Singleplayer:** Almost complete parity with 26.4.1, with optimizations made per-platform.
 - **Multiplayer:** servers with `online-mode=false`. Servers that check accounts need a sign-in, which is not available yet.
 - **Resource packs:** find them on Modrinth in Firecrest Builder and put them on your console's card.
 - **On the Wii:** console-style menus, with a Wii Remote and Nunchuk, a Classic Controller, a GameCube controller, or a Remote and the Balance Board.
