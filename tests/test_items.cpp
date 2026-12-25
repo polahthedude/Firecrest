@@ -390,6 +390,26 @@ void test_item_icons_real(const std::filesystem::path& assetsRoot, const std::sh
         }
         for (const int f : shadeFaces("oak_stairs")) CHECK(f == -1);
     }
+    // Heads' skins: when there are as many as may be, the one unused for longest that no block wears gives its layers to the next.
+    {
+        const auto skin = [](unsigned char red) {
+            Image s;
+            s.width = 64, s.height = 16;
+            s.rgba.assign(64 * 16 * 4, 255);
+            for (std::size_t i = 0; i < s.rgba.size(); i += 4) s.rgba[i] = red;
+            return s;
+        };
+        std::string gone;
+        const auto wears = [](const std::string& name) { return name != "skin/b" && name != "skin/c"; };
+        CHECK(models.addPicture("skin/a", skin(1), wears, gone) && models.addPicture("skin/b", skin(2), wears, gone) && models.addPicture("skin/c", skin(3), wears, gone));
+        const std::uint16_t a = models.layerFor("skin/a@0,0,16,16"), b = models.layerFor("skin/b@0,0,16,16");
+        for (int i = 0; gone.empty() && i < 1000; ++i) CHECK(models.addPicture("skin/n" + std::to_string(i), skin(9), wears, gone));
+        CHECK(gone == "skin/b" && !models.hasPicture("skin/b") && models.hasPicture("skin/a") && models.hasPicture("skin/c"));
+        CHECK(models.layerImage(a).rgba[0] == 1 && models.layerImage(b).rgba[0] == 9);
+        gone.clear();
+        CHECK(models.addPicture("skin/x", skin(4), wears, gone) && gone == "skin/c");
+        CHECK(!models.addPicture("skin/y", skin(5), wears, gone));  // (all in use)
+    }
     // A trimmed piece of armour's icon is not the plain one's, and each material's is its own.
     {
         ItemStack plain(*itemRegistry().find("iron_chestplate"), 1), gold = plain, iron = plain;

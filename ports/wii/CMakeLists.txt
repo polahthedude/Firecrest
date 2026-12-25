@@ -27,6 +27,7 @@ add_library(falcon_wii_engine STATIC
     # The game's decoration and structures (world/world_pipeline.hpp)
     ${ROOT}/src/world/world_pipeline.cpp
     ${ROOT}/src/world/features.cpp
+    ${ROOT}/src/world/java_hash_set.cpp
     ${ROOT}/src/world/structures.cpp
     ${ROOT}/src/world/structure_end_city.cpp
     ${ROOT}/src/world/structure_fortress.cpp

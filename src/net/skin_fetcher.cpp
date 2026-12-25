@@ -217,6 +217,11 @@ void SkinFetcher::forget() {
     state_->finished.clear();
 }
 
+void SkinFetcher::forget(const std::string& hash) {
+    std::lock_guard<std::mutex> lock(state_->mutex);
+    state_->requested.erase(hash);
+}
+
 void SkinFetcher::fetchCape(const std::shared_ptr<State>& state, const std::string& hash) {
     const HttpAnswer answer = httpsRequest("GET", "textures.minecraft.net", "/texture/" + hash);
     if (answer.status != 200) return;

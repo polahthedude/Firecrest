@@ -1,6 +1,8 @@
 // D:/Projects/Falcon/tests/worldgen tests (the others are in D:/Projects/Falcon/tests/test_worldgen_*.cpp).
 #include "test_worldgen_support.hpp"
 
+#include "falcon/world/java_hash_set.hpp"
+
 // =================================================================================================================
 // The density engine itself on small hand-made graphs (no game data): node semantics, the game's compile-time
 // rewrites, volume interpolation. The expected values are computed with the same float operations written out here.
@@ -310,10 +312,33 @@ void testFillHelpers() {
 }
 
 
+// 400 sets of a patch's positions as java.util.HashSet gives them back (the sum is Java's own, of the same sets): buckets become trees in many of them.
+static void testJavaHashSet() {
+    std::uint64_t sum = 0;
+    for (int seed = 0; seed < 400; ++seed) {
+        falcon::worldgen::LegacyRandomSource r(seed);
+        const int n = 20 + r.nextInt(400);
+        const int s = 3 + r.nextInt(9);
+        const int bx = r.nextInt(4000) - 2000;
+        const int by = r.nextInt(300) - 60;
+        const int bz = r.nextInt(4000) - 2000;
+        falcon::JavaHashSet set;
+        for (int i = 0; i < n; ++i) {
+            const int x = r.nextInt(2 * s + 1) - s;
+            const int y = r.nextInt(5) - 2;
+            const int z = r.nextInt(2 * s + 1) - s;
+            set.add({bx + x, by + y, bz + z});
+        }
+        for (const auto& p : set.order()) sum = sum * 1000003u + static_cast<std::uint64_t>(p[0] * 31ll + p[1] * 7ll + p[2]);
+    }
+    CHECK(static_cast<std::int64_t>(sum) == -3741327971097675338ll);
+}
+
 int main() {    std::printf("worldgen tests\n");
     testRandomSources();
     testMthSin();
     testLegacyRandom();
+    testJavaHashSet();
     testPerlin();
     testBlendedNoise();
     testJsonAndParameters();

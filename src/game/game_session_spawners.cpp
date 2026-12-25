@@ -365,23 +365,31 @@ std::array<double, 2> GameSession::campfirePlace(Block campfire, int i) const {
 
 // SpawnerRenderer (the mob turning in its cage) and CampfireRenderer (the food lying on the fire).
 void GameSession::renderSpawners(const std::array<double, 3>& camPos) {
-    for (const auto& pos : nearSpawners_) {
-        const BlockStorage* s = storages_.find(pos);
-        if (s == nullptr || !mobs_) continue;
-        const std::string id = spawnerMob(s->data);
+    const auto caged = [&](const std::array<int, 3>& pos, const std::string& id, bool baby, float turned) {
         float w = 0.6f, h = 1.8f;
-        if (!MobRenderer::supports(id) || !MobRenderer::sizeOf(id, w, h)) continue;
+        if (!mobs_ || !MobRenderer::supports(id) || !MobRenderer::sizeOf(id, w, h)) return;
         int sky = 15, block = 0;
         renderer_.lightAtWithCarried(pos[0], pos[1], pos[2], sky, block);
         MobPose pose;
+        pose.baby = baby;
         pose.sizeScale = 0.53125f / std::max(1.0f, std::max(w, h));
         pose.position = {pos[0] + 0.5, pos[1] + 0.2, pos[2] + 0.5};
-        pose.bodyYaw = (s->spinO + (s->spin - s->spinO) * static_cast<float>(partialTick_)) * -10.0f;
+        pose.bodyYaw = turned * -10.0f;
         pose.lean = 30.0f;  // (SpawnerRenderer: tipped 30 degrees)
         pose.ageTicks = playerAgeTicks_ + partialTick_;
         pose.onGround = false;  // (it hangs there: a bee beats its wings)
         pose.light = entityLightColor(sky, block, static_cast<float>(services_.options.gamma));
         mobs_->render(renderer_.viewProjection(), camPos, id, pose);
+    };
+    for (const auto& pos : nearSpawners_) {
+        if (const BlockStorage* s = storages_.find(pos)) caged(pos, spawnerMob(s->data), false, s->spinO + (s->spin - s->spinO) * static_cast<float>(partialTick_));
+    }
+    for (const auto& [pos, t] : trialSpawners_) {  // TrialSpawnerRenderer: the same cage, while it waits or fights
+        const double dx = pos[0] - camPos[0], dy = pos[1] - camPos[1], dz = pos[2] - camPos[2];
+        if (t.cagedMob.empty() || dx * dx + dy * dy + dz * dz > 64.0 * 64.0 || !renderer_.level().isLoaded(pos[0], pos[2])) continue;
+        const Block b = renderer_.level().block(pos[0], pos[1], pos[2]);
+        if (registry_->type(b).name != "trial_spawner" || trialSpinSpeed(registry_->get(b, "trial_spawner_state")) <= 0.0) continue;
+        caged(pos, t.cagedMob, t.cagedBaby, static_cast<float>(t.spinO + (t.spin - t.spinO) * partialTick_));
     }
     for (const auto& pos : nearCampfires_) {
         BlockStorage* s = storages_.find(pos);

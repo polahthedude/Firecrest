@@ -150,8 +150,9 @@ public:
         bool conduitHunts = false;       // whether its eye is open,
         double eyeYaw = 0.0, eyePitch = 0.0;  // and the way the player looks (radians): the eye turns to them
     };
-    // A picture that is not one of the game's files (a downloaded skin), for models to use by that name. False when there are too many already.
-    bool addPicture(const std::string& name, const Image& image);
+    // A picture that is not one of the game's files (a downloaded skin's first 16 rows), for models to use by that name. When there are as many as may be,
+    // the one unused for longest that `inUse` does not claim gives up its place (and is named in `gone`); false when they are all in use.
+    bool addPicture(const std::string& name, Image image, const std::function<bool(const std::string&)>& inUse, std::string& gone);
     [[nodiscard]] bool hasPicture(const std::string& name) const;
     // The picture a player head in someone's hand, on their head or in a slot is drawn with: empty (the plain head) for any other stack, and until its
     // skin is there. A head seen for the first time is noted by its components: whoever finds skins takes the notes and says which picture is whose.
@@ -218,11 +219,15 @@ private:
     // Pictures.
     mutable std::mutex textureMutex_;
     mutable std::unordered_map<std::string, std::uint16_t> layerOf_;
-    std::unordered_map<std::string, Image> pictures_;  // (addPicture)
+    struct Picture {
+        Image image;
+        std::uint64_t used = 0;
+    };
+    mutable std::unordered_map<std::string, Picture> pictures_;  // (addPicture)
+    mutable std::uint64_t pictureUses_ = 0;
     mutable std::unordered_map<std::string, std::string> heads_;  // (headPicture: by the stack's components)
     mutable std::vector<std::string> headsWanted_;
-    mutable std::vector<Image> layers_;
-    mutable std::vector<std::vector<Image>> layerMips_;  // per layer: its mip chain made the way the game makes it (level 0 is layers_[i])
+    mutable std::vector<std::vector<Image>> layerMips_;  // per layer: its picture, and its mip chain made the way the game makes it
     mutable std::vector<RenderType> layerTypes_;
     mutable std::size_t uploaded_ = 0;
     std::vector<std::uint16_t> replaced_;  // layers below uploaded_ whose picture is another now

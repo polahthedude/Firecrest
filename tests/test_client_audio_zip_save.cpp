@@ -326,6 +326,16 @@ void test_zip_archive() {
             const auto onDisk = falcon::ZipArchive::open(file);
             CHECK(onDisk && onDisk->entryCount() == 2 && onDisk->readText("a/b.txt") == "stored" && onDisk->readText("c.txt") == "deflated deflated deflated");
         }
+        {  // a table of contents larger than the piece that is read at once
+            std::vector<ZipFile> many;
+            for (int i = 0; i < 3000; ++i) many.push_back({"assets/pack/textures/item/picture_" + std::to_string(i) + ".png", std::to_string(i * 7), false});
+            const auto big = makeZip(many);
+            std::ofstream(file, std::ios::binary).write(reinterpret_cast<const char*>(big.data()), static_cast<std::streamsize>(big.size()));
+            const auto onDisk = falcon::ZipArchive::open(file);
+            bool all = onDisk && onDisk->entryCount() == 3000 && onDisk->entryNames().size() == 3000 && !onDisk->contains("assets/pack/textures/item/picture_3000.png");
+            for (int i = 0; all && i < 3000; i += 37) all = onDisk->readText("assets/pack/textures/item/picture_" + std::to_string(i) + ".png") == std::to_string(i * 7);
+            CHECK(all);
+        }
 #ifdef _WIN32
         _putenv_s("FALCON_LOW_MEM", "");
 #else

@@ -617,6 +617,81 @@ void test_keep_alive_answered() {
     ::closesocket(listener);
 }
 
+// A player sent on from another server says so in the greeting (intention 3), brings the cookies kept for this one, keeps new ones, answers for one that is
+// not there, and is sent on again.
+void test_transfer() {
+    SOCKET listener = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    CHECK(::bind(listener, reinterpret_cast<sockaddr*>(&address), sizeof address) == 0);
+    CHECK(::listen(listener, 1) == 0);
+    int length = sizeof address;
+    ::getsockname(listener, reinterpret_cast<sockaddr*>(&address), &length);
+    Bytes heard;
+    std::thread server([&] {
+        SOCKET c = ::accept(listener, nullptr, nullptr);
+        const DWORD timeout = 1500;
+        ::setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof timeout);
+        const auto say = [&](int id, const Writer& body) {
+            Writer frame;
+            frame.varint(static_cast<std::int32_t>(body.data.size()) + 1);
+            frame.varint(id);
+            frame.raw(body.data);
+            ::send(c, reinterpret_cast<const char*>(frame.data.data()), static_cast<int>(frame.data.size()), 0);
+        };
+        Writer ask, done, store, askNew, askNone, away;
+        ask.string("lobby:ticket");
+        say(login_in::CookieRequest, ask);
+        done.uuid({});
+        done.string("Bob");
+        done.varint(0);
+        say(login_in::LoginFinished, done);
+        store.string("lobby:rank");
+        store.varint(3);
+        store.raw({7, 8, 9});
+        say(config_in::StoreCookie, store);
+        askNew.string("lobby:rank");
+        say(config_in::CookieRequest, askNew);
+        askNone.string("lobby:none");
+        say(config_in::CookieRequest, askNone);
+        away.string("games.example");
+        away.varint(25570);
+        away.varint(0);
+        say(config_in::Transfer, away);
+        std::uint8_t part[512];
+        for (int r; (r = ::recv(c, reinterpret_cast<char*>(part), sizeof part, 0)) > 0;) heard.insert(heard.end(), part, part + r);
+        ::closesocket(c);
+    });
+    const auto registry = BlockRegistry::makeMinimal();
+    MultiplayerClient client(*registry);
+    client.carryCookies({{"lobby:ticket", {1, 2}}});
+    client.start("127.0.0.1", ntohs(address.sin_port), "Bob");
+    std::string to;
+    int port = 0;
+    RemoteHandler h;
+    h.transfer = [&](const std::string& host, int p) { to = host, port = p; };
+    for (int i = 0; i < 200 && to.empty(); ++i) {
+        client.pump(h);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    server.join();
+    CHECK(to == "games.example" && port == 25570);
+    CHECK(client.cookies().size() == 2 && client.cookies().at("lobby:rank") == (Bytes{7, 8, 9}));
+    const auto said = [&](int id, const char* name, const Bytes& rest) {
+        Writer body;
+        body.varint(id);
+        body.string(name);
+        body.raw(rest);
+        return std::search(heard.begin(), heard.end(), body.data.begin(), body.data.end()) != heard.end();
+    };
+    CHECK(!heard.empty() && heard.size() > heard[0] && heard[heard[0]] == 3);  // the greeting's last byte
+    CHECK(said(login_out::CookieResponse, "lobby:ticket", {1, 2, 1, 2}));
+    CHECK(said(config_out::CookieResponse, "lobby:rank", {1, 3, 7, 8, 9}));
+    CHECK(said(config_out::CookieResponse, "lobby:none", {0}));
+    ::closesocket(listener);
+}
+
 // Joining connects in the background: an address with no one there closes the connection with the reason, one that never answers (a machine that
 // is off) holds neither the caller nor close(), and one that is there gets the greeting first.
 void test_connect_later() {
@@ -1033,6 +1108,7 @@ int main() {
 #ifdef _WIN32
     test_encrypted_connection();
     test_keep_alive_answered();
+    test_transfer();
     test_numbers_in_components();
     test_chat_types();
     test_short_dimension_chunk();

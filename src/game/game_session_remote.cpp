@@ -1,9 +1,12 @@
 // GameSession: playing on a server. The packets are taken in once a frame and become blocks, chunks, a player that is moved, a chat line; what the player does each tick
 // is said back (the position, the keys, the sprint). The other players are drawn with their name over them, and Tab shows the player list.
 #include "game_session_internal.hpp"
+#include "falcon/game/dialog_screen.hpp"
 
 #include "falcon/game/item_names.hpp"
 #include "falcon/world/enchantments.hpp"
+#include "falcon/net/remote_looks.hpp"
+#include "falcon/render/keyframe_animation.hpp"
 #include "falcon/render/mob_pose.hpp"
 #include "falcon/render/mob_renderer.hpp"
 #include "falcon/render/player_body.hpp"
@@ -106,6 +109,8 @@ std::map<int, std::string> mobTypeNumbers(const std::filesystem::path& dataRoot)
     names.push_back("painting");
     names.push_back("item_frame");
     names.push_back("glow_item_frame");
+    names.push_back("interaction");  // (nothing to see: a box a server puts there to be clicked)
+    names.push_back("ominous_item_spawner");  // (drawn by renderShownItems)
     for (const char* thrown : kThrownTypes) names.emplace_back(thrown);
     for (const std::string& name : names) {
         const auto e = entries->find("minecraft:" + name);
@@ -214,8 +219,9 @@ void GameSession::syncCreativeSlots() {
     }
 }
 
-bool GameSession::connectRemote(const std::string& host, int port, const std::string& username, std::string& error) {
+bool GameSession::connectRemote(const std::string& host, int port, const std::string& username, std::string& error, std::optional<std::map<std::string, net::Bytes>> cookies) {
     remote_ = std::make_unique<net::MultiplayerClient>(*registry_);
+    if (cookies) remote_->carryCookies(std::move(*cookies));
     remote_->language = services_.options.language;
     remote_->viewDistance = renderDistance();
     {  // the account (a server in online mode asks for it); without a token only a server that does not check accounts can be joined
@@ -378,6 +384,7 @@ bool GameSession::connectRemote(const std::string& host, int port, const std::st
         predictions_.clear();
         followingSounds_.clear();
         vaults_.clear();
+        trialSpawners_.clear();
         storages_.clear();
         blockAnims_.clear();
         crackedBlocks_.clear();
@@ -517,6 +524,19 @@ bool GameSession::connectRemote(const std::string& host, int port, const std::st
         addChatMessage("\xC2\xA7" "cDisconnected: " + why);
         remoteLost_ = why;
     };
+    h.transfer = [this](const std::string& to, int at) { transferTo_ = to + ":" + std::to_string(at); };
+    h.dialog = [this](const NbtTag& dialog) { dialog_ = std::make_shared<const nlohmann::json>(dialogJson(dialog)); };
+    h.dialogGone = [this] {
+        dialog_.reset();
+        dialogClosed_ = true;
+    };
+    h.chunkBiomes = [this](ChunkPos pos, std::shared_ptr<const BiomeGrid> biomes) { renderer_.setChunkBiomes(pos, std::move(biomes)); };
+    h.transientBlock = [this](int x, int y, int z, Block b) {
+        if (!renderer_.level().isLoaded(x, z)) return;
+        std::erase_if(landedBlocks_, [&](const LandedBlock& l) { return l.pos == std::array<int, 3>{x, y, z}; });
+        const std::uint32_t asked = renderer_.meshAsked(x, y, z);  // (gone with the first mesh made from now on)
+        landedBlocks_.push_back({{x, y, z}, renderer_.meshShows(x, y, z, asked) ? asked + 1 : asked, gameTime_ + 20, b});  // (TransientBlock.DEFAULT_TIME_TO_LIVE: a second)
+    };
     setServerHandlers();
     remote_->start(host, port, username);
     falcon::log::line("connecting to %s:%d as %s\n", host.c_str(), port, username.c_str());
@@ -554,11 +574,17 @@ int GameSession::entityUnderCrosshair(const std::array<double, 3>& eye, const st
                 else if (onY) { half[0] = across / 2.0; half[1] = thin; half[2] = up / 2.0; }
                 else { half[0] = across / 2.0; half[1] = up / 2.0; half[2] = thin; }
                 hanging = true;
+            } else if (type != nullptr && *type == "interaction") {
+                halfWidth = p.boxWidth / 2.0;
+                height = p.boxHeight;
             } else if (type == nullptr || !MobRenderer::attackable(*type) || !MobRenderer::sizeOf(*type, w, h)) {
                 continue;
             } else {
-                halfWidth = static_cast<double>(w) / 2.0;
-                height = static_cast<double>(h);
+                if (*type == "armor_stand" && (p.standFlags & 16) != 0) continue;  // (a marker has no box)
+                const int size = net::remoteSize(*type, p);
+                const double scale = size > 0 ? 0.52 * size / static_cast<double>(w) : static_cast<double>(net::remoteScale(*type, p));  // (a slime's box is 0.52 of its size)
+                halfWidth = static_cast<double>(w) / 2.0 * scale;
+                height = static_cast<double>(h) * scale;
             }
         }
         const double px = p.xo + (p.x - p.xo) * partialTick_, py = p.yo + (p.y - p.yo) * partialTick_, pz = p.zo + (p.z - p.zo) * partialTick_;
@@ -775,7 +801,7 @@ void GameSession::pumpRemote() {
             const auto item = thrownItems_.find(thing.type);
             if (item == thrownItems_.end()) continue;
             ItemEntity e;
-            e.stack = ItemStack(item->second, 1);
+            e.stack = thing.stack.isEmpty() ? ItemStack(item->second, 1) : thing.stack;
             e.x = thing.x;
             e.y = thing.y;
             e.z = thing.z;
@@ -785,7 +811,8 @@ void GameSession::pumpRemote() {
             e.age = 0;
             e.id = id;
             e.pickupDelay = 0;
-            e.thrownScale = 1.0f;  // ponytail: a server's big fireball drawn at 1, not 3 (the entity type would have to be told apart)
+            const std::string* kind = remote_->mobName(thing.type);
+            e.thrownScale = kind == nullptr ? 1.0f : *kind == "fireball" ? 3.0f : *kind == "small_fireball" ? 0.75f : 1.0f;  // (ThrownItemRenderer: a ghast's ball is three times as big)
             items.push_back(e);
         }
     }
@@ -1004,6 +1031,176 @@ void GameSession::tickRiding(const PlayerInput& input) {
     if (isBoat && !steering) clampRiderYaw(seatBody.yaw);
 }
 
+// What a mob of a server looks like beyond its kind, from its entity data (net::RemotePlayer.looks): what renderLocalMobs does for a world of one's own.
+// ponytail: a creeper's swelling, a panda's games and a sniffer's digging are not shown
+void GameSession::dressRemoteMob(MobPose& mob, const std::string& kind, const net::RemotePlayer& p) {
+    const float partial = static_cast<float>(partialTick_);
+    const auto bit = [&](int entry, int flag, int otherwise = 0) { return (p.look(entry, otherwise) & flag) != 0; };
+    const auto pick = [](const auto& names, int i) { return std::string(names[i >= 0 && static_cast<std::size_t>(i) < std::size(names) ? i : 0]); };
+    const auto shiver = [&] { mob.bodyYaw += static_cast<float>(std::cos(mob.ageTicks * 3.25) * 3.14159265358979 * 0.4); };  // (LivingEntityRenderer.isShaking)
+    mob.sizeScale = net::remoteScale(kind, p);
+    mob.baby = kind != "armor_stand" && net::remoteBaby(kind, p);
+    if (kind == "armor_stand") mob.sizeScale = 1.0f;  // (a small one has a model of its own)
+    mob.glowing = (p.entityFlags & 64) != 0;
+    mob.saddle = !p.equipment[7].isEmpty();
+    if (const ItemStack& body = p.equipment[6]; !body.isEmpty() && (!mob.baby || kind == "happy_ghast" || kind.ends_with("llama"))) {
+        mob.body = body.type().name, mob.bodyTint = body.tintColor;
+        if (kind == "wolf") mob.bodyCrack = wolfArmorCrack(body);
+    }
+    if (kind == "horse") {  // (Variant in the low byte, Markings in the next)
+        static const char* const kCoats[] = {"white", "creamy", "chestnut", "brown", "black", "gray", "darkbrown"};
+        static const char* const kMarks[] = {"", "white", "whitefield", "whitedots", "blackdots"};
+        mob.texture = "horse/horse_" + pick(kCoats, p.look(19) & 0xFF);
+        if (const std::string marks = pick(kMarks, p.look(19) >> 8 & 0xFF); !marks.empty()) mob.overlay = "horse/horse_markings_" + marks;
+    } else if (kind.ends_with("llama")) {
+        static const char* const kLlamas[] = {"creamy", "white", "brown", "gray"};
+        mob.texture = "llama/llama_" + pick(kLlamas, p.look(21));
+        mob.chested = bit(19, 1);
+        if (mob.body.empty() && kind == "trader_llama") mob.body = "trader_llama_carpet";
+    } else if (kind == "donkey" || kind == "mule") {
+        mob.chested = bit(19, 1);
+    } else if (kind == "sheep") {
+        mob.woolColor = p.look(18) & 15;
+        mob.sheared = bit(18, 16);
+    } else if (kind == "bogged") {
+        mob.sheared = bit(16, 1);
+    } else if (kind == "snow_golem") {
+        mob.sheared = !bit(16, 16, 16);  // (the pumpkin is on unless it is said not to be)
+    } else if (kind == "creeper") {
+        if (bit(17, 1)) mob.swirl = "creeper/creeper_armor";
+    } else if (kind == "wither") {
+        if (p.look(19) > 0) mob.texture = "wither/wither_invulnerable";
+        if (p.health >= 0.0f && p.health <= 150.0f) mob.swirl = "wither/wither_armor";  // ponytail: half of the usual 300, whatever its max_health
+    } else if (kind == "iron_golem") {
+        const float left = p.health < 0.0f ? 1.0f : p.health / 100.0f;
+        if (left < 0.75f) mob.overlay = std::string("iron_golem/iron_golem_crackiness_") + (left < 0.25f ? "high" : left < 0.5f ? "medium" : "low");
+    } else if (kind == "shulker") {
+        mob.attachFace = p.look(16);
+        mob.peek = static_cast<float>(p.look(17)) * 0.01f;
+    } else if (kind == "fox") {
+        mob.foxSleeping = bit(19, 32);
+        mob.sitting = bit(19, 1);
+        mob.crouch = bit(19, 4) ? 3.0f : 0.0f;
+        mob.pouncing = bit(19, 16);
+        mob.texture = std::string(p.look(18) == 1 ? "fox/fox_snow" : "fox/fox") + (mob.foxSleeping ? "_sleep" : "");
+    } else if (kind == "rabbit") {
+        static const char* const kRabbits[] = {"brown", "white", "black", "white_splotched", "gold", "salt"};
+        mob.texture = "rabbit/rabbit_" + (p.look(18) == 99 ? std::string("caerbannog") : pick(kRabbits, p.look(18)));
+    } else if (kind == "parrot") {
+        static const char* const kParrots[] = {"red_blue", "blue", "green", "yellow_blue", "grey"};
+        mob.texture = "parrot/parrot_" + pick(kParrots, p.look(20));
+        mob.sitting = bit(18, 1);
+        mob.parrotPose = mob.sitting ? 2 : p.onGround ? 1 : 0;
+    } else if (kind == "axolotl") {
+        static const char* const kAxolotls[] = {"lucy", "wild", "gold", "cyan", "blue"};
+        mob.texture = "axolotl/axolotl_" + pick(kAxolotls, p.look(18));
+    } else if (kind == "mooshroom") {
+        if (p.look(18) == 1) mob.texture = "cow/mooshroom_brown";
+    } else if (kind == "frog") {
+        if (const std::string v = remote_->registryName("frog_variant", p.look(18)); !v.empty()) mob.texture = "frog/frog_" + v;
+    } else if (kind == "goat") {
+        mob.horns = (p.look(19, 1) != 0 ? 1 : 0) | (p.look(20, 1) != 0 ? 2 : 0);
+    } else if (kind == "bee") {
+        mob.stung = bit(18, 4);
+    } else if (kind == "strider") {
+        if (p.look(19) != 0) mob.texture = "strider/strider_cold", shiver();
+    } else if (kind == "panda") {
+        static const char* const kGenes[] = {"normal", "lazy", "worried", "playful", "brown", "weak", "aggressive"};
+        const std::string gene = pick(kGenes, p.look(21));
+        const bool shown = (gene != "brown" && gene != "weak") || p.look(21) == p.look(22);  // (Gene.getVariantFromGenes: the recessive ones need both)
+        if (shown && gene != "normal") mob.texture = "panda/panda_" + gene;
+    } else if (kind == "vex") {
+        if (bit(16, 1)) mob.charging = true, mob.texture = "illager/vex_charging";
+    } else if (kind == "creaking") {
+        mob.frozen = p.look(16, 1) == 0;
+        mob.angry = p.look(17) != 0;
+    } else if (kind == "enderman") {
+        mob.holding = p.look(16) > 0;
+        mob.angry = p.look(17) != 0;
+    } else if (kind == "armadillo") {
+        mob.inShell = p.look(18) == 2;
+    } else if (kind == "turtle") {
+        mob.hasEgg = p.look(18) != 0;
+        mob.laying = p.look(19) != 0;
+    } else if (kind == "copper_golem") {
+        static const char* const kStages[] = {"", "_exposed", "_weathered", "_oxidized"};
+        mob.texture = "copper_golem/copper_golem" + pick(kStages, p.look(16));
+    } else if (kind == "warden") {
+        // (its pose says what it does: roaring 11, sniffing 12, emerging 13, digging 14; a blow and a boom are events)
+        const auto play = [&](const KeyframeAnimation& a, float ticks) { mob.animation = &a, mob.animationSeconds = (ticks + partial) / 20.0f; };
+        const float in = static_cast<float>(p.poseTicks);
+        if (p.pose == 11) play(kWardenRoar, in);
+        else if (p.pose == 12) play(kWardenSniff, in);
+        else if (p.pose == 13) play(kWardenEmerge, in);
+        else if (p.pose == 14) play(kWardenDig, in);
+        else if (p.motion.clip == MobClip::Attack) play(kWardenAttack, static_cast<float>(p.motion.age - p.motion.clipAge));
+    } else if (kind == "villager" || kind == "zombie_villager") {  // VillagerProfessionLayer
+        static const char* const kTypes[] = {"desert", "jungle", "plains", "savanna", "snow", "swamp", "taiga"};
+        static const char* const kJobs[] = {"none", "armorer", "butcher", "cartographer", "cleric", "farmer", "fisherman", "fletcher", "leatherworker", "librarian", "mason", "nitwit", "shepherd", "toolsmith", "weaponsmith"};
+        static const char* const kBadges[] = {"stone", "iron", "gold", "emerald", "diamond"};
+        const std::string job = pick(kJobs, p.villager[1]);
+        mob.layers.push_back(kind + "/type/" + pick(kTypes, p.villager[0] == net::RemotePlayer::kUntold ? 2 : p.villager[0]));
+        if (!mob.baby && job != "none") {
+            mob.layers.push_back(kind + "/profession/" + job);
+            if (job != "nitwit") mob.layers.push_back(kind + "/profession_level/" + kBadges[std::clamp(p.villager[2], 1, 5) - 1]);
+        }
+        if (kind == "zombie_villager" && p.look(20) != 0) shiver();
+    }
+    if (kind == "pig" || kind == "cow" || kind == "chicken" || kind == "wolf" || kind == "cat") {  // (the variant's pictures)
+        const bool tame = (kind == "wolf" || kind == "cat") && bit(18, 4);
+        const std::string name = remote_->registryName(kind + "_variant", p.look(kind == "pig" ? 19 : kind == "wolf" ? 23 : kind == "cat" ? 20 : 18, net::RemotePlayer::kUntold));
+        for (const MobVariant& v : mobVariants(kind)) {
+            if (v.name == name) mob.texture = kind == "wolf" && tame && !v.tame.empty() ? v.tame : v.wild;
+        }
+        if (kind == "wolf" || kind == "cat") {
+            mob.sitting = bit(18, 1);
+            mob.collarColor = p.look(kind == "wolf" ? 21 : 23, 14);
+            if (tame) mob.collar = kind == "wolf" ? "wolf/wolf_collar" : "cat/cat_collar";
+            if (tame && kind == "wolf") {
+                if (mob.texture.empty()) mob.texture = "wolf/wolf_tame";
+                mob.tailAngle = (0.55f - (1.0f - (p.health < 0.0f ? 1.0f : std::clamp(p.health / 40.0f, 0.0f, 1.0f))) * 0.4f) * 3.14159265f;  // (Wolf.getTailAngle)
+            }
+        }
+    }
+    mob.swirlTime = static_cast<float>(mob.ageTicks);
+}
+
+// A server's mob, with what is a part of it but not of its model: a cart's block, an enderman's, a sulfur cube's, a fish's own model.
+void GameSession::drawRemoteMob(MobPose& mob, const std::string& kind, const net::RemotePlayer& p, const std::array<double, 3>& camPos, int sky, int block, BodyHands* hands) {
+    const Matrix4f viewProj = renderer_.viewProjection();
+    const auto known = [this](int state) { return state > 0 && static_cast<std::size_t>(state) < registry_->stateCount(); };
+    if (kind.ends_with("minecart")) {
+        if (mob.bodyHidden) return;
+        mobs_->render(viewProj, camPos, kind, mob);
+        std::optional<Block> shown;
+        if (known(p.cartBlock)) shown = static_cast<Block>(p.cartBlock);
+        else if (kind == "furnace_minecart") {
+            if (const auto furnace = registry_->find("furnace")) shown = registry_->with(registry_->with(*furnace, "facing", "north"), "lit", "false");  // ponytail: never lit
+        } else if (kind == "chest_minecart" || kind == "hopper_minecart" || kind == "tnt_minecart") shown = registry_->find(kind.substr(0, kind.size() - 9));
+        if (shown) hand_.renderCartBlock(renderer_, viewProj, camPos, *shown, mob.position, mob.bodyYaw, mob.headPitch, kind[0] == 'c' ? 8 : kind[0] == 'h' ? 1 : 6, -1.0, sky, block);
+        return;
+    }
+    if (kind == "tropical_fish") {
+        const int v = p.look(17);
+        const bool large = (v & 0xFF) == 1;
+        mob.tint = v >> 16 & 0xFF;
+        mob.patternTint = v >> 24 & 0xFF;
+        mob.pattern = std::string(large ? "fish/tropical_b_pattern_" : "fish/tropical_a_pattern_") + std::to_string(std::clamp(v >> 8 & 0xFF, 0, 5) + 1);
+        return mobs_->render(viewProj, camPos, large ? "tropical_fish_large" : kind, mob);
+    }
+    if (kind == "pufferfish" && p.look(17) < 2) return mobs_->render(viewProj, camPos, p.look(17) == 0 ? "pufferfish_small" : "pufferfish_medium", mob);
+    if (kind == "sulfur_cube") {
+        if (const ItemStack& inside = p.equipment[6]; !inside.isEmpty() && inside.type().blockIndex >= 0) {
+            if (!mob.bodyHidden) hand_.renderCubeBlock(renderer_, viewProj, camPos, registry_->defaultState(inside.type().blockIndex), mob.position, mob.bodyYaw, static_cast<double>(mob.sizeScale) * 0.5, -1.0, sky, block);
+            mob.bodyHidden = true;
+            mob.motion = nullptr;
+        }
+        return mobs_->render(viewProj, camPos, net::remoteSize(kind, p) == 1 ? "sulfur_cube_small" : kind, mob);
+    }
+    mobs_->render(viewProj, camPos, kind, mob, hands);
+    if (kind == "enderman" && known(p.look(16)) && !mob.bodyHidden && !p.dying) hand_.renderCarriedBlock(renderer_, viewProj, camPos, static_cast<Block>(p.look(16)), mob.position, mob.bodyYaw, sky, block);
+}
+
 void GameSession::renderRemotePlayers(const std::array<double, 3>& camPos) {
     if (!remote_ || !body_) return;
     const float partial = static_cast<float>(partialTick_);
@@ -1039,7 +1236,7 @@ void GameSession::renderRemotePlayers(const std::array<double, 3>& camPos) {
         if (!remote_->isPlayerEntity(p)) {  // a mob: its model and picture by its type
             const std::string* type = remote_->mobName(p.type);
             if (type == nullptr || !mobs_) continue;
-            if (thrownItems_.count(p.type) != 0) continue;  // (drawn as an item: see pumpRemote)
+            if (thrownItems_.count(p.type) != 0 || *type == "ominous_item_spawner") continue;  // (drawn as an item: see pumpRemote, renderShownItems)
             if (*type == "item_frame" || *type == "glow_item_frame") {  // a frame with what is in it
                 const std::array<double, 3> middle = {p.xo + (p.x - p.xo) * partialTick_, p.yo + (p.y - p.yo) * partialTick_, p.zo + (p.z - p.zo) * partialTick_};
                 const float facing = p.data == 2 ? 180.0f : p.data == 3 ? 0.0f : p.data == 4 ? 90.0f : p.data == 5 ? 270.0f : p.data <= 1 ? 0.0f : p.yaw;
@@ -1068,6 +1265,8 @@ void GameSession::renderRemotePlayers(const std::array<double, 3>& camPos) {
                                       entityLightColor(paintingSky, paintingBlock, static_cast<float>(services_.options.gamma)));
                 continue;
             }
+            // An invisible one that wears and holds nothing leaves nothing to see (a lobby is full of such stands: they hold up the writing).
+            if (*type == "armor_stand" && (p.entityFlags & (32 | 64)) == 32 && std::all_of(p.equipment.begin(), p.equipment.end(), [](const ItemStack& s) { return s.isEmpty(); })) continue;
             MobPose mob;
             mob.position = {p.xo + (p.x - p.xo) * partialTick_, p.yo + (p.y - p.yo) * partialTick_, p.zo + (p.z - p.zo) * partialTick_};
             const float mobYaw = p.yawO + wrap(p.yaw - p.yawO) * partial;
@@ -1086,6 +1285,7 @@ void GameSession::renderRemotePlayers(const std::array<double, 3>& camPos) {
             mob.ageTicks = static_cast<double>(p.motion.age) + partialTick_;
             if (p.motion.clip == MobClip::Attack) mob.attack = std::max(0.0f, static_cast<float>(p.motion.clipEnd - p.motion.age) - partial);
             mob.standFlags = p.standFlags;
+            mob.riding = p.vehicle >= 0;
             mob.standPose = p.standPose;
             int mobSky = 15, mobBlock = 0;
             renderer_.lightAtWithCarried(static_cast<int>(std::floor(mob.position[0])), static_cast<int>(std::floor(mob.position[1] + 1.0)), static_cast<int>(std::floor(mob.position[2])), mobSky, mobBlock);
@@ -1098,9 +1298,11 @@ void GameSession::renderRemotePlayers(const std::array<double, 3>& camPos) {
             for (std::size_t i = 0; i < 4; ++i) {  // what it wears and holds
                 const ItemStack& worn = p.equipment[5 - i];
                 if (!worn.isEmpty() && worn.type().armorSlot != EquipSlot::None) mob.armor[i] = worn.type().name, mob.armorFoil[i] = hasFoil(worn), mob.armorTrim[i] = armorTrim(worn), mob.armorTint[i] = worn.tintColor;
+                else if (i == 1 && !worn.isEmpty() && worn.type().name == "elytra") mob.armor[i] = "elytra";
             }
+            dressRemoteMob(mob, *type, p);
             BodyHands hands;
-            mobs_->render(renderer_.viewProjection(), camPos, *type, mob, &hands);
+            drawRemoteMob(mob, *type, p, camPos, mobSky, mobBlock, &hands);
             if (hands.valid) {
                 hand_.renderItemInHand(renderer_, renderer_.viewProjection(), p.equipment[0], hands.right, false, mobSky, mobBlock);
                 hand_.renderItemInHand(renderer_, renderer_.viewProjection(), p.equipment[1], hands.left, true, mobSky, mobBlock);

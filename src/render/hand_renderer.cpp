@@ -853,7 +853,7 @@ void HandRenderer::renderGroundItems(WorldRenderer& world, const Matrix4f& viewP
         const double age = static_cast<double>(e.age) + partialTick;
         const double bob = std::sin(age / 10.0 + static_cast<double>(e.bobOffset)) * 0.1 + 0.1;
         const double spinDegrees = (age / 20.0 + static_cast<double>(e.bobOffset)) / kDeg;
-        const M4 base = translate(px, py + bob + 0.25 * static_cast<double>(ground.scale[1]), pz) * rotY(spinDegrees);
+        const M4 base = translate(px, py + bob + 0.25 * static_cast<double>(ground.scale[1]), pz) * rotY(spinDegrees) * scaleBy(static_cast<double>(e.grown), static_cast<double>(e.grown), static_cast<double>(e.grown));
         int sky = 15, block = 0;
         world.lightAtWithCarried(static_cast<int>(std::floor(e.x)), static_cast<int>(std::floor(e.y + 0.1)), static_cast<int>(std::floor(e.z)), sky, block);
         const int copies = ItemEntities::renderedAmount(e.stack.count);

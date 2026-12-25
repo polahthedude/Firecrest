@@ -2,6 +2,7 @@
 #include "falcon/util/thread_local.hpp"
 
 #include "falcon/world/block_support.hpp"
+#include "falcon/world/java_hash_set.hpp"
 #include "falcon/world/block_tags.hpp"
 #include "falcon/world/collision_shapes.hpp"
 #include "falcon/world/nether_decoration.hpp"  // endSpikes
@@ -81,6 +82,7 @@ void DecorationRegion::load(int chunkX, int chunkZ, const std::array<const Block
                             const std::array<const std::int16_t*, 9>& oceanFloor) {
     chunkX_ = chunkX;
     chunkZ_ = chunkZ;
+    regionRandom_.reset();  // (each chunk has its own)
     minX_ = (chunkX - 1) * 16;
     minZ_ = (chunkZ - 1) * 16;
     if (blocks_ == nullptr) {
@@ -91,6 +93,7 @@ void DecorationRegion::load(int chunkX, int chunkZ, const std::array<const Block
     writes_.clear();
     loot_.clear();
     gateways_.clear();
+    borderJoins_.clear();
     for (auto& map : live_) map.fill(kUnknown);
     for (int dz = 0; dz < 3; ++dz) {
         for (int dx = 0; dx < 3; ++dx) {
@@ -672,23 +675,11 @@ struct Placed {
     bool runnable = false;  // every modifier understood
 };
 
-// The order a java.util.HashSet<BlockPos> gives its positions back in (what the game's tree decorators see): the insertion order (a
-// position added twice keeps its first place), stably sorted by bucket: BlockPos.hashCode spread by HashMap.hash, masked by the table
-// size (16, doubled whenever more than three quarters full). Small sets never turn a bucket into a tree, so that is the whole story.
+// The order a java.util.HashSet<BlockPos> gives its positions back in, added in this one.
 std::vector<std::array<int, 3>> javaSetOrder(const std::vector<std::array<int, 3>>& added) {
-    std::vector<std::array<int, 3>> unique;
-    for (const auto& p : added) {
-        if (std::find(unique.begin(), unique.end(), p) == unique.end()) unique.push_back(p);
-    }
-    std::uint32_t capacity = 16;
-    while (static_cast<double>(unique.size()) > capacity * 0.75) capacity *= 2;
-    const auto bucket = [capacity](const std::array<int, 3>& p) {
-        const std::int32_t h = static_cast<std::int32_t>((static_cast<std::uint32_t>(p[1]) + static_cast<std::uint32_t>(p[2]) * 31u) * 31u + static_cast<std::uint32_t>(p[0]));
-        const std::uint32_t spread = static_cast<std::uint32_t>(h) ^ (static_cast<std::uint32_t>(h) >> 16);
-        return spread & (capacity - 1);
-    };
-    std::stable_sort(unique.begin(), unique.end(), [&](const auto& a, const auto& b) { return bucket(a) < bucket(b); });
-    return unique;
+    JavaHashSet set;
+    for (const auto& p : added) set.add(p);
+    return set.order();
 }
 
 // Direction.Plane.HORIZONTAL: north, east, south, west (x, z).
@@ -954,12 +945,12 @@ struct FeatureSet::Impl {
     bool placeOre(const Feature& f, DecorationRegion& region, WorldgenRandom& r, int ox, int oy, int oz) const;
     bool placeTree(const TreeConfig& t, DecorationRegion& region, WorldgenRandom& r, int ox, int oy, int oz) const;
     bool placeFallenTree(const Feature& f, DecorationRegion& region, WorldgenRandom& r, int ox, int oy, int oz) const;
-    void updateLeafDistance(const std::vector<std::array<int, 3>>& logList, std::size_t firstWrite, DecorationRegion& region) const;
-    void updateEdges(std::size_t firstWrite, DecorationRegion& region) const;
-    std::vector<std::uint8_t> edgeUpdates;  // by block: what updateEdges asks (plants and vines that go at once)
+    // `patch`: the writes of the moss patch at a pale oak's foot, a feature of its own: they are not the tree's (first, one past the last).
+    void updateLeafDistance(const std::vector<std::array<int, 3>>& logList, std::size_t firstWrite, std::pair<std::size_t, std::size_t> patch, DecorationRegion& region) const;
+    void updateEdges(std::size_t firstWrite, std::pair<std::size_t, std::size_t> patch, DecorationRegion& region) const;
     bool placeMangroveRoots(const TreeConfig& t, DecorationRegion& region, WorldgenRandom& r, int ox, int oy, int oz, int trunkY) const;
     // TreeDecorator.place for each decorator: `logs` and `leaves` in the order the game's sets give them, stably sorted by height.
-    void decorate(const std::vector<TreeConfig::Decorator>& decorators, std::size_t first, std::size_t end, const std::vector<std::array<int, 3>>& logs,
+    std::pair<std::size_t, std::size_t> decorate(const std::vector<TreeConfig::Decorator>& decorators, std::size_t first, std::size_t end, const std::vector<std::array<int, 3>>& logs,
                   const std::vector<std::array<int, 3>>& leaves, DecorationRegion& region, WorldgenRandom& r) const;
     Block vineDefault = Block::Air, cocoa = Block::Air, shelfMushroom = Block::Air;
     int shelfMushroomBlock = -1;
@@ -1453,7 +1444,8 @@ struct FeatureSet::Impl {
             }
             case Modifier::Type::HeightRange: return next(x, mod.height.sample(r), z);
             case Modifier::Type::Biome: {
-                const worldgen::BiomeId b = biomeAt(x, y, z);
+                // (BiomeFilter; ChunkAccess.getBiome: above the world the biome is that of its top block. Emeralds are tried up to y 480.)
+                const worldgen::BiomeId b = biomeAt(x, std::clamp(y, dim.levelMinY, dim.levelMinY + dim.levelHeight - 1), z);
                 return b < biomeHas.size() && top < biomeHas[b].size() && biomeHas[b][top] && next(x, y, z);
             }
             case Modifier::Type::HeightmapAt: {
@@ -2085,20 +2077,21 @@ bool FeatureSet::Impl::placeTree(const TreeConfig& t, DecorationRegion& region, 
     std::vector<std::array<int, 3>> logOrder = javaSetOrder(logList), leafOrder = javaSetOrder(leafList);
     std::stable_sort(logOrder.begin(), logOrder.end(), [](const auto& a, const auto& b) { return a[1] < b[1]; });
     std::stable_sort(leafOrder.begin(), leafOrder.end(), [](const auto& a, const auto& b) { return a[1] < b[1]; });
-    decorate(t.decorators, 0, t.decorators.size(), logOrder, leafOrder, region, r);
-    updateLeafDistance(logList, firstWrite, region);
-    updateEdges(firstWrite, region);
+    const auto patch = decorate(t.decorators, 0, t.decorators.size(), logOrder, leafOrder, region, r);
+    updateLeafDistance(logList, firstWrite, patch, region);
+    updateEdges(firstWrite, patch, region);
     return true;
 }
 
 // TreeFeature.updateLeaves: the leaves' distance from this tree's logs, six steps out from them through anything with a distance,
 // only ever lowered (other trees' leaves in the box round this tree's own blocks included). No draws.
-void FeatureSet::Impl::updateLeafDistance(const std::vector<std::array<int, 3>>& logList, std::size_t firstWrite, DecorationRegion& region) const {
+void FeatureSet::Impl::updateLeafDistance(const std::vector<std::array<int, 3>>& logList, std::size_t firstWrite, std::pair<std::size_t, std::size_t> patch, DecorationRegion& region) const {
     static constexpr int kSides[6][3] = {{0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}};
     const std::set<std::array<int, 3>> logSet(logList.begin(), logList.end());
     std::set<std::array<int, 3>> layer, next;
     std::array<int, 3> least{}, most{};  // the box round everything this tree placed (since `firstWrite`)
     for (std::size_t i = firstWrite; i < region.writes().size(); ++i) {
+        if (i >= patch.first && i < patch.second) continue;
         const auto& w = region.writes()[i];
         const std::array<int, 3> p{w.x, w.y, w.z};
         for (std::size_t a = 0; a < 3; ++a) {
@@ -2137,69 +2130,21 @@ void FeatureSet::Impl::updateLeafDistance(const std::vector<std::array<int, 3>>&
     }
 }
 
-// StructureTemplate.updateShapeAtEdge, as a tree ends with it: wherever something this tree wrote (since `firstWrite`) meets something it did not,
-// both look whether they still hold. Vines whose leaf was replaced go, and the other half of a plant. The order is the game's (a vine
-// taken away decides what the one under it finds): along z, then y, then x.
-void FeatureSet::Impl::updateEdges(std::size_t firstWrite, DecorationRegion& region) const {
-    if (support == nullptr || firstWrite >= region.writes().size()) return;
-    std::array<int, 3> least{std::numeric_limits<int>::max(), std::numeric_limits<int>::max(), std::numeric_limits<int>::max()};
-    std::array<int, 3> most{std::numeric_limits<int>::min(), std::numeric_limits<int>::min(), std::numeric_limits<int>::min()};
-    const std::size_t end = region.writes().size();
-    for (std::size_t i = firstWrite; i < end; ++i) {
-        const auto& w = region.writes()[i];
-        const std::array<int, 3> p{w.x, w.y, w.z};
-        for (std::size_t a = 0; a < 3; ++a) {
-            least[a] = std::min(least[a], p[a]);
-            most[a] = std::max(most[a], p[a]);
-        }
+// StructureTemplate.updateShapeAtEdge, as a tree ends with it: round everything it wrote (since `firstWrite`).
+void FeatureSet::Impl::updateEdges(std::size_t firstWrite, std::pair<std::size_t, std::size_t> patch, DecorationRegion& region) const {
+    if (support == nullptr) return;
+    std::vector<std::array<int, 3>> placed;
+    placed.reserve(region.writes().size() - firstWrite);
+    for (std::size_t i = firstWrite; i < region.writes().size(); ++i) {
+        if (i >= patch.first && i < patch.second) continue;
+        placed.push_back({region.writes()[i].x, region.writes()[i].y, region.writes()[i].z});
     }
-    const std::array<int, 3> size{most[0] - least[0] + 1, most[1] - least[1] + 1, most[2] - least[2] + 1};
-    const auto at = [&](const std::array<int, 3>& p) { return static_cast<std::size_t>((p[0] * size[1] + p[1]) * size[2] + p[2]); };
-    std::vector<bool> full(static_cast<std::size_t>(size[0]) * static_cast<std::size_t>(size[1]) * static_cast<std::size_t>(size[2]), false);
-    for (std::size_t i = firstWrite; i < end; ++i) {
-        const auto& w = region.writes()[i];
-        full[at({w.x - least[0], w.y - least[1], w.z - least[2]})] = true;
-    }
-    const BlockSupport::Reader read = [&region](int x, int y, int z) { return region.get(x, y, z); };
-    const auto look = [&](int x, int y, int z, int from) {  // (`from`: the way to the neighbour, an index into kDirs)
-        const Block b = region.get(x, y, z);
-        const int block = static_cast<int>(blockOf(b));
-        if (edgeUpdates[static_cast<std::size_t>(block)] == 0 || (block == vine && from == 0)) return;
-        static const char* const kNames[6] = {"down", "up", "north", "south", "west", "east"};
-        if (blockOf(b) == blockOf(cocoa) && registry->get(b, "facing") != kNames[from]) return;  // (a pod may hang on the dirt under the trunk)
-        if (const Block now = support->afterNeighborChange(b, x, y, z, read); now != b) region.set(x, y, z, now);
-    };
-    const auto edge = [&](const std::array<int, 3>& p, int d) {
-        const int x = p[0] + least[0], y = p[1] + least[1], z = p[2] + least[2];
-        look(x, y, z, d);
-        look(x + kDirs[d][0], y + kDirs[d][1], z + kDirs[d][2], d ^ 1);
-    };
-    static constexpr struct {
-        std::size_t outer, inner, along;
-        int back;  // (the way back along it, in kDirs)
-    } kPasses[3] = {{0, 1, 2, 2}, {2, 0, 1, 0}, {1, 2, 0, 4}};
-    for (const auto& pass : kPasses) {
-        std::array<int, 3> p{};
-        for (p[pass.outer] = 0; p[pass.outer] < size[pass.outer]; ++p[pass.outer]) {
-            for (p[pass.inner] = 0; p[pass.inner] < size[pass.inner]; ++p[pass.inner]) {
-                bool was = false;
-                for (int n = 0; n <= size[pass.along]; ++n) {
-                    p[pass.along] = n;
-                    const bool is = n < size[pass.along] && full[at(p)];
-                    if (is && !was) edge(p, pass.back);
-                    if (was && !is) {
-                        --p[pass.along];
-                        edge(p, pass.back + 1);
-                    }
-                    was = is;
-                }
-            }
-        }
-    }
+    support->updateShapeAtEdge(placed, [&region](int x, int y, int z) { return region.get(x, y, z); }, [&region](int x, int y, int z, Block b) { region.set(x, y, z, b); });
 }
 
-void FeatureSet::Impl::decorate(const std::vector<TreeConfig::Decorator>& decorators, std::size_t first, std::size_t end, const std::vector<std::array<int, 3>>& logList,
+std::pair<std::size_t, std::size_t> FeatureSet::Impl::decorate(const std::vector<TreeConfig::Decorator>& decorators, std::size_t first, std::size_t end, const std::vector<std::array<int, 3>>& logList,
                                 const std::vector<std::array<int, 3>>& leafList, DecorationRegion& region, WorldgenRandom& r) const {
+    std::pair<std::size_t, std::size_t> patch{0, 0};
     for (std::size_t di = first; di < end; ++di) {
         const TreeConfig::Decorator& d = decorators[di];
         if (d.kind == TreeConfig::Decorator::Kind::TrunkVine) {
@@ -2377,7 +2322,9 @@ void FeatureSet::Impl::decorate(const std::vector<TreeConfig::Decorator>& decora
             }
             if (r.nextFloat() < d.groundChance && d.patch != nullptr) {
                 static const std::function<worldgen::BiomeId(int, int, int)> kNoBiome = [](int, int, int) { return worldgen::BiomeId{}; };
+                patch.first = region.writes().size();
                 (void)run(*d.patch, 0, foot[0], foot[1] + 1, foot[2], region, r, 0, kNoBiome);
+                patch.second = region.writes().size();
             }
             const auto hang = [&](int x, int y, int z) {
                 while (registry->isAir(region.get(x, y - 1, z)) && r.nextFloat() >= 0.5f) region.set(x, y--, z, paleMossMiddle);
@@ -2449,6 +2396,7 @@ void FeatureSet::Impl::decorate(const std::vector<TreeConfig::Decorator>& decora
         }
         // (other decorators: not done yet; the tree stands without them)
     }
+    return patch;
 }
 
 // MangroveRootPlacer: the column from the origin up to the trunk must be free; then from below the trunk and from each side of
@@ -2550,22 +2498,11 @@ bool FeatureSet::Impl::placeFallenTree(const Feature& f, DecorationRegion& regio
 // MossyCarpetBlock.placeAt: a pale moss carpet with an arm up every wall beside it, and on half of those a second one above.
 void FeatureSet::Impl::placeMossyCarpet(DecorationRegion& region, int x, int y, int z) const {
     static constexpr const char* kSides[4] = {"north", "east", "south", "west"};  // (Direction.Plane.HORIZONTAL)
-    static constexpr int kOpposite[4] = {4, 1, 5, 0};                             // (the wall's face toward the carpet, in BlockSupport's order)
     const auto isCarpet = [&](Block b) { return static_cast<int>(blockOf(b)) == mossyCarpet; };
     const auto has = [&](Block b, int d) { return registry->get(b, kSides[d]) != "none"; };
     const auto isBase = [&](Block b) { return registry->get(b, "bottom") == "true"; };
-    const auto shaped = [&](Block s, int cy) {  // (getUpdatedState, every side asked anew)
-        const Block above = region.get(x, cy + 1, z), below = region.get(x, cy - 1, z);
-        for (int d = 0; d < 4; ++d) {
-            const char* side = "none";
-            if (support->attaches(region.get(x + kHorizontal[d][0], cy, z + kHorizontal[d][1]), kOpposite[d])) {
-                side = isCarpet(above) && has(above, d) && !isBase(above) ? "tall" : "low";
-                if (!isBase(s) && isCarpet(below) && !has(below, d)) side = "none";
-            }
-            s = registry->with(s, kSides[d], side);
-        }
-        return s;
-    };
+    const BlockSupport::Reader read = [&region](int rx, int ry, int rz) { return region.get(rx, ry, rz); };
+    const auto shaped = [&](Block s, int cy) { return support->mossyCarpetArms(s, x, cy, z, read, true); };
     const Block plain = registry->defaultState(mossyCarpet);
     region.set(x, y, z, shaped(plain, y));
     const Block above = region.get(x, y + 1, z);
@@ -5110,16 +5047,6 @@ std::unique_ptr<FeatureSet> FeatureSet::load(const std::filesystem::path& dataDi
     // phase 4
     impl.biomes = &biomes;
     impl.faceFull = buildFaceFullTable(registry, shapes);
-    // What goes at once when its neighbour does (those that wait for a tick, such as sugar cane and cave vines, are left out).
-    impl.edgeUpdates.assign(registry.blocks().size(), 0);
-    static const std::set<std::string, std::less<>> kWaits = {"sugar_cane", "cactus", "bamboo", "kelp", "kelp_plant", "cave_vines", "cave_vines_plant", "twisting_vines",
-        "twisting_vines_plant", "weeping_vines", "weeping_vines_plant", "pointed_dripstone", "sulfur_spike", "icicle", "farmland", "dirt_path", "chorus_plant",
-        "chorus_flower", "scaffolding", "hanging_moss", "pale_hanging_moss"};
-    for (std::size_t i = 0; i < impl.edgeUpdates.size(); ++i) {
-        const StateInfo& state = registry.state(registry.defaultState(static_cast<int>(i)));
-        const bool plain = state.has(kStateAir) || state.has(kStateOpaqueCube) || state.has(kStateLiquid) || (*impl.leaves)[i];
-        impl.edgeUpdates[i] = plain || kWaits.count(registry.blocks()[i].name) != 0 ? 0 : 1;
-    }
     impl.waterBlock = registry.findBlock("water").value_or(-1);
     impl.packedIceBlock = registry.findBlock("packed_ice").value_or(-1);
     impl.iceBlock = registry.findBlock("ice").value_or(-1);

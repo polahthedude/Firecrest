@@ -26,7 +26,7 @@ std::string knownHash(std::string hash) {  // DownloadedPackSource.tryParseSha1H
 }
 
 // The newest packs are kept for the next visit (DownloadQueue keeps twenty); never the ones in use.
-void dropOldPacks(const fs::path& folder, const fs::path& keep, std::size_t most) {
+void dropOldPacks(const fs::path& folder, const fs::path& keep, std::size_t most, std::uint64_t mostBytes) {
     std::error_code ec;
     std::vector<std::pair<fs::file_time_type, fs::path>> files;
     for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
@@ -34,7 +34,11 @@ void dropOldPacks(const fs::path& folder, const fs::path& keep, std::size_t most
         if (it->path().extension() == ".zip" && it->path() != keep) files.emplace_back(fs::last_write_time(it->path(), ignored), it->path());
     }
     std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
-    for (std::size_t i = most; i < files.size(); ++i) fs::remove(files[i].second, ec);
+    std::uint64_t kept = 0;
+    for (std::size_t i = 0; i < files.size(); ++i) {
+        kept += fs::file_size(files[i].second, ec);
+        if (i >= most || kept > mostBytes) fs::remove(files[i].second, ec);
+    }
 }
 
 }  // namespace
@@ -60,7 +64,7 @@ struct ServerPacks::Shared {
 
     Result fetch(const Job& job, const fs::path& folder) {
         const bool lowMemory = std::getenv("FALCON_LOW_MEM") != nullptr;
-        const std::uint64_t most = lowMemory ? 64ull << 20 : 250ull << 20;  // (the game's limit; on the Wii the card has the room, the wait has not)
+        constexpr std::uint64_t most = 250ull << 20;  // (the game's limit)
         Result out;
         out.number = job.number;
         std::error_code ec;
@@ -92,7 +96,7 @@ struct ServerPacks::Shared {
             fs::last_write_time(file, fs::file_time_type::clock::now(), ec);
         }
         log::line("server pack: %s, %.1f MB\n", file.filename().string().c_str(), static_cast<double>(fs::file_size(file, ec)) / 1048576.0);
-        dropOldPacks(folder, file, lowMemory ? 4 : 20);
+        dropOldPacks(folder, file, lowMemory ? 4 : 20, lowMemory ? 256ull << 20 : ~0ull);  // (the card is small)
         out.answer = PackAnswer::Downloaded;
         if (auto zip = ZipArchive::open(file); zip && zip->contains("pack.mcmeta")) out.source = makeZipPack(std::move(*zip));
         return out;

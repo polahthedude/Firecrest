@@ -598,6 +598,7 @@ int Client::run() {
     std::unique_ptr<GameSession> session;
     std::optional<std::string> worldToStart = options_.play;
     std::optional<std::string> serverToJoin = options_.connect;
+    std::optional<std::map<std::string, net::Bytes>> cookies;  // what the last server asked to be kept for the one it sends the player to
     bool quitWorldRequested = false;
     const int reopenSeconds = std::getenv("FALCON_TEST_REOPEN") ? std::atoi(std::getenv("FALCON_TEST_REOPEN")) : 0;
     std::optional<std::chrono::steady_clock::time_point> readySince;
@@ -895,7 +896,7 @@ int Client::run() {
         // Leaving a world: close every screen above the title, then let the world go (its GL objects with it).
         if (quitWorldRequested) {
             quitWorldRequested = false;
-            leftWorld = true;
+            leftWorld = !cookies;  // (sent on to another server, a --capture run goes on)
             (void)navigator.apply(screens);  // (a question whose answer was to leave closes now, not the screen that comes next)
             while (screens.size() > 1) screens.pop_back();
             services.session = nullptr;
@@ -943,7 +944,7 @@ int Client::run() {
                 std::string error;
                 const ServerAddress to = resolveServerAddress(address, port);  // (hypixel.net: its SRV record says mc.hypixel.net)
                 if (to.host != address) falcon::log::line("%s is served at %s:%d\n", address.c_str(), to.host.c_str(), to.port);
-                if (!session->connectRemote(to.host, to.port, services.playerName, error)) {
+                if (!session->connectRemote(to.host, to.port, services.playerName, error, std::exchange(cookies, std::nullopt))) {
                     falcon::log::line("cannot join %s:%d: %s\n", address.c_str(), port, error.c_str());
                     session.reset();
                     leftWorld = true;  // (a --capture run does not wait for a world that is not coming)
@@ -1247,7 +1248,11 @@ int Client::run() {
                 if (!readySince) readySince = std::chrono::steady_clock::now();
                 else if (std::chrono::steady_clock::now() - *readySince > std::chrono::seconds(std::abs(reopenSeconds))) quitWorldRequested = true, readySince.reset();
             }
-            if (session->isRemote() && !session->remoteLost().empty() && !quitWorldRequested) {  // the server is gone (or never let the player in)
+            if (session->isRemote() && !session->transferTo().empty() && !quitWorldRequested) {  // sent on to another server: that one is joined as soon as this one is left
+                cookies = session->takeCookies();
+                serverToJoin = session->transferTo();
+                quitWorldRequested = true;
+            } else if (session->isRemote() && !session->remoteLost().empty() && !quitWorldRequested) {  // the server is gone (or never let the player in)
                 disconnected = std::make_pair(std::string(session->ready() ? "disconnect.lost" : "connect.failed"), session->remoteLost());
                 quitWorldRequested = true;
             }

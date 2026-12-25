@@ -114,4 +114,5 @@ inline int carriedLightLevel(const ItemStack& stack) {
 
 }  // namespace session
 using namespace session;
+double trialSpinSpeed(std::string_view state);  // (game_session_trial.cpp)
 }  // namespace falcon

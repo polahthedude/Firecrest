@@ -31,6 +31,7 @@ struct ItemEntity {
     bool onGround = false;
     float bobOffset = 0.0f;  // radians: where in its bobbing and spinning this item starts
     float yaw = 0.0f;  // degrees: the way it faces, random when it appears (ItemEntity's constructor)
+    float grown = 1.0f;        // drawn this big (an ominous item spawner's grows into being)
     float thrownScale = 0.0f;  // above 0: not an item lying about but a thrown one (ThrownItemRenderer: this size, facing the camera, still)
 
     [[nodiscard]] Aabb box() const { return {x - kSize / 2.0, y, z - kSize / 2.0, x + kSize / 2.0, y + kSize, z + kSize / 2.0}; }

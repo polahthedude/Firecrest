@@ -527,6 +527,7 @@ void GameSession::showServerBlock(int x, int y, int z, Block b) {
     const std::string& name = registry_->type(b).name;
     if (name == "beacon") remoteBeacons_.insert({x, y, z});
     if (name != "vault") vaults_.erase({x, y, z});
+    if (name != "trial_spawner") trialSpawners_.erase({x, y, z});
 }
 
 // VaultBlockEntity.Client: smoke in the cage of a vault, with flames and a hum when it shows what it gives, and now and then sparks from its keyhole
@@ -573,6 +574,7 @@ void GameSession::forgetServerBlocks(int cx, int cz) {
     clear(storages_.all());
     clear(blockAnims_);
     clear(vaults_);
+    clear(trialSpawners_);
     nearBlocksAt_ = 0;
 }
 
@@ -649,7 +651,13 @@ void GameSession::pumpHeadSkins() {
         d.image.height = 16;  // (a head's part of the picture: the rest is not kept)
         d.image.rgba.resize(static_cast<std::size_t>(d.image.width) * 16 * 4);
         d.image.rgba.shrink_to_fit();
-        if (!models_.addPicture("skin/" + d.hash, d.image)) continue;
+        const auto inUse = [this](const std::string& name) {  // a head in a loaded chunk wears it
+            return std::any_of(storages_.all().begin(), storages_.all().end(), [&](const auto& e) { return e.second->kind == StorageKind::Skull && "skin/" + e.second->data.getString("skin") == name; });
+        };
+        std::string gone;
+        const bool added = models_.addPicture("skin/" + d.hash, std::move(d.image), inUse, gone);
+        if (!added || !gone.empty()) headSkins_->forget(added ? gone.substr(5) : d.hash);  // (it may be asked for again)
+        if (!added) continue;
         for (auto& [pos, storage] : storages_.all()) {
             if (storage->kind != StorageKind::Skull) continue;
             if (const std::string of = storage->data.getString("skin_of"); !of.empty() && !storage->data.contains("skin")) {
@@ -677,6 +685,15 @@ void GameSession::setServerBlockHandlers() {
                     for (std::size_t i = 0; i < 16; ++i) to[i] = static_cast<std::uint8_t>(id.numbers[i / 4] >> (24 - 8 * (i % 4)));
                 }
             }
+            return;
+        }
+        if (bare(kind) == "trial_spawner") {  // (TrialSpawnerStateData.getUpdateTag)
+            TrialSpawnerState& t = trialSpawners_[{x, y, z}];
+            t.nextAt = data.getInt("next_mob_spawns_at");
+            const NbtTag* spawn = data.get("spawn_data");
+            const NbtTag* entity = spawn != nullptr ? spawn->get("entity") : nullptr;
+            t.cagedMob = entity != nullptr ? bare(entity->getString("id")) : std::string();
+            t.cagedBaby = entity != nullptr && entity->getInt("IsBaby") != 0;
             return;
         }
         const StorageKind storage = storageOf(bare(kind));
@@ -722,7 +739,12 @@ void GameSession::setServerBlockHandlers() {
                 spec.name = "note";
                 serverParticle(spec, x + 0.5, y + 1.2, z + 0.5, note / 24.0, 0.0, 0.0);
             }
-            if (instrument == "custom_head") return;  // ponytail: a player head's own note_block_sound is not kept
+            if (instrument == "custom_head") {  // NoteBlock.getCustomSoundId: a player's head has a sound of its own, or none
+                const BlockStorage* skull = storages_.find({x, y + 1, z});
+                const std::string sound = skull != nullptr && skull->kind == StorageKind::Skull ? skull->data.getString("note_block_sound") : std::string();
+                if (!sound.empty()) playWorldSound(bare(sound), SoundSource::Records, 3.0f, 1.0f, &at);
+                return;
+            }
             playWorldSound(head ? "block.note_block.imitate." + instrument : "block.note_block." + (instrument.empty() ? std::string("harp") : instrument), SoundSource::Records, 3.0f,
                            head ? 1.0f : static_cast<float>(std::pow(2.0, (note - 12) / 12.0)), &at);
         } else if ((name == "piston" || name == "sticky_piston") && redstone_) {

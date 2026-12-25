@@ -184,8 +184,8 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
     models_.setBiomes(overworld_ ? &overworld_->biomes() : nullptr);  // grass, leaves and water follow the biomes
     gItemCooldown = [this](const ItemStack& stack) {  // (ItemCooldowns: the pearl's 20 ticks, a shield an axe knocked down for 100)
         const std::string& n = stack.type().name;
-        if (remote_) {  // ponytail: by the item's name, not by a cooldown_group of its own
-            const auto it = itemCooldowns_.find(n);
+        if (remote_) {
+            const auto it = itemCooldowns_.find(cooldownGroup(stack));
             if (it == itemCooldowns_.end() || gameTime_ >= it->second.second) return 0.0f;
             return static_cast<float>(it->second.second - gameTime_) / static_cast<float>(std::max(1LL, it->second.second - it->second.first));
         }

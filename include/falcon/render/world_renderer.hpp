@@ -308,6 +308,7 @@ public:
     // mesher gets (called on this thread); remeshBlock builds the section of a block whose quads changed again at once.
     void setBlockExtras(std::function<void(int, int, int, std::vector<BlockExtra>&)> extras) { blockExtras_ = std::move(extras); }
     void remeshBlock(int x, int y, int z);
+    void setChunkBiomes(ChunkPos pos, std::shared_ptr<const BiomeGrid> biomes);  // (a server's chunks_biomes: the tints are worked out again)
     // Between these two, setBlock only records what it touched and the meshes and the light are redone once, at the end (an explosion changes hundreds of blocks).
     void beginBatch() { ++batchDepth_; }
     void endBatch();

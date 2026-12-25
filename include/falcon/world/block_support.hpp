@@ -2,6 +2,7 @@
 
 #include "falcon/world/block_registry.hpp"
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -50,6 +51,13 @@ public:
     // CrossCollisionBlock.updateShape: a pane, iron bars or a fence with its north/east/south/west set to what is beside it (IronBarsBlock.attachsTo,
     // FenceBlock.connectsTo), and stairs with their corner `shape` (StairBlock.getStairsShape); any other block as it is; walls (WallBlock.getUpdatedState: none/low/tall sides and the post). ponytail: "sturdy" is a full collision box.
     [[nodiscard]] Block withConnections(Block block, int x, int y, int z, const Reader& at) const;
+    [[nodiscard]] bool joins(Block b) const { return (join_[static_cast<std::size_t>(registry_->state(b).block)] & (kBars | kFence | kGate | kStairs | kWall)) != 0; }
+    // StructureTemplate.updateShapeAtEdge: wherever one of the `placed` blocks (a tree, a template) meets one that is not, both look whether they
+    // still hold and join. The order is the game's (a vine taken away decides what the one under it finds): along z, then y, then x.
+    void updateShapeAtEdge(const std::vector<std::array<int, 3>>& placed, const Reader& at, const std::function<void(int x, int y, int z, Block)>& set) const;
+    // MossyCarpetBlock.getUpdatedState: a pale moss carpet's arms, up every wall beside it (`anew`, and always for the one on the ground) or only
+    // those it has that still hold; tall where the piece above goes on.
+    [[nodiscard]] Block mossyCarpetArms(Block carpet, int x, int y, int z, const Reader& at, bool anew) const;
 
     // The game's own answers for each state (block-behaviours.json). Faces: 0 east, 1 west, 2 up, 3 down, 4 south, 5 north.
     enum Hold : std::uint8_t { kFull = 0, kCenter = 1, kRigid = 2 };  // (SupportType)
@@ -94,6 +102,7 @@ private:
     std::vector<std::uint8_t> vegetationTag_, cropsTag_, dryTag_, wallPostOverride_;  // per block index: 1 if the tag holds it
     enum : std::uint8_t { kBars = 1, kFence = 2, kGate = 4, kWall = 8, kNoJoin = 16, kWoodenFence = 32, kStairs = 64 };  // (isExceptionForConnection: kNoJoin)
     std::vector<std::uint8_t> join_;  // per block index: how it takes part in panes, fences and stairs joining up
+    std::vector<std::uint8_t> atEdge_;  // per block index: 1 if updateShapeAtEdge asks it (plants, vines and what joins; not what waits for a tick)
     std::map<std::size_t, std::vector<std::uint8_t>> ownTags_;     // Soil::Own blocks: their supports_<name> tag
 };
 

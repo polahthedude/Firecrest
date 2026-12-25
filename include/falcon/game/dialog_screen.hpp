@@ -1,5 +1,6 @@
 #pragma once
 
+#include "falcon/assets/nbt.hpp"
 #include "falcon/game/screen_services.hpp"
 #include "falcon/ui/screen.hpp"
 #include "falcon/world/inventory.hpp"
@@ -12,6 +13,9 @@
 #include <vector>
 
 namespace falcon {
+
+// A server's dialog as the screen reads them. What a custom action carries stays as SNBT text, or its numbers' kinds would be lost on the way back.
+[[nodiscard]] nlohmann::json dialogJson(const NbtTag& dialog);
 
 // A dialog (/dialog show): a title, text and items, inputs, and buttons that run a command, open another dialog or copy text. The five kinds the game has: notice,
 // confirmation, multi_action, dialog_list and server_links. ponytail: what does not fit goes on a further page ("<" and ">") where the game scrolls.
@@ -49,6 +53,7 @@ private:
     std::shared_ptr<const nlohmann::json> dialog_;
     bool escape_ = true, pause_ = true;
     int page_ = 0;
+    std::shared_ptr<const nlohmann::json> links_;  // the buttons of the server's links
     std::map<std::string, std::string> values_;  // the inputs, by key, as a command gets them
     std::vector<Line> lines_;
     std::vector<Picture> pictures_;

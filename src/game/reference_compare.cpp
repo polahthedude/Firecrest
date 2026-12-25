@@ -666,6 +666,23 @@ int compareWorld(const fs::path& gameDataDir, const fs::path& cacheDir, const fs
                 }
                 ++chunks;
                 if (tally.compared - tally.same == before) ++exact;
+                // FALCON_CMP_BIOMES=1: the biome of every block, which the features ask for.
+                static const bool blockBiomes = std::getenv("FALCON_CMP_BIOMES") != nullptr;
+                for (const NbtTag& s : nbt->get("sections")->items) {
+                    const NbtTag* stored = blockBiomes ? s.get("biomes") : nullptr;
+                    const NbtTag* palette = stored == nullptr ? nullptr : stored->get("palette");
+                    if (palette == nullptr || palette->items.empty()) continue;
+                    const NbtTag* data = stored->get("data");
+                    int bits = 0;
+                    while ((std::size_t{1} << bits) < palette->items.size()) ++bits;
+                    for (int i = 0; i < 4096; ++i) {
+                        std::size_t id = 0;
+                        if (bits > 0 && data != nullptr) id = static_cast<std::size_t>(static_cast<std::uint64_t>(data->numbers[static_cast<std::size_t>(i / (64 / bits))]) >> (i % (64 / bits) * bits)) & ((std::size_t{1} << bits) - 1);
+                        const int x = cx * 16 + (i & 15), z = cz * 16 + ((i >> 4) & 15), y = static_cast<int>(s.getInt("Y")) * 16 + (i >> 8);
+                        const std::string mine(generator->biomeNameAt(x, y, z));
+                        if (static int shown = 0; palette->items[id].text != mine && ++shown <= 200) std::printf("[block biome] %d %d %d  %s -> %s\n", x, y, z, palette->items[id].text.c_str(), mine.c_str());
+                    }
+                }
                 // The biomes the terrain is made with, a cell of 4 x 4 x 4 each.
                 for (const NbtTag& s : nbt->get("sections")->items) {
                     const NbtTag* stored = s.get("noise_biomes");

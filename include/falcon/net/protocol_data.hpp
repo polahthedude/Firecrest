@@ -52,6 +52,8 @@ struct ChatDecoration {
 // The rest of a chat packet (ChatType.Bound: the kind, the sender's name, perhaps the target's) and the line it makes of `content`.
 [[nodiscard]] StyledText readBoundChat(Reader& r, const std::vector<ChatDecoration>& types, const StyledText& content);
 [[nodiscard]] std::shared_ptr<const ChunkLight> decodeChunkLight(Reader& r, int firstSection, int sections, bool skylight);
+// The biomes alone, of a chunks_biomes packet: a container for each section.
+[[nodiscard]] std::shared_ptr<const BiomeGrid> decodeBiomes(Reader& r, int firstSection, int sections, const std::vector<std::uint8_t>& biomes);
 [[nodiscard]] std::shared_ptr<Chunk> decodeChunk(Reader& r, int stateCount, std::string& error, int firstSection = 0, int sections = kSectionCount, const std::vector<std::uint8_t>* biomes = nullptr);
 
 // The numbers (in the game's data component type registry) of the components of an item that Falcon can read; -1 for one the game's data does not have.

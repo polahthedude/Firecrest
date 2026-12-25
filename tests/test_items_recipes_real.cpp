@@ -4,6 +4,8 @@
 #include "falcon/world/enchantments.hpp"
 #include "falcon/world/recipe_book.hpp"
 
+#include <map>
+#include <array>
 #include <set>
 
 std::string craft(const RecipeManager& recipes, int w, int h, const std::vector<ItemStack>& grid) {
@@ -213,6 +215,17 @@ void test_block_support_real(const std::filesystem::path& dataDir, const BlockRe
     world[{0, 0, -1}] = b("cobblestone_wall");
     world[{0, 0, 1}] = b("cobblestone_wall");
     CHECK(support->withConnections(b("cobblestone_wall"), 0, 0, 0, at) == b("cobblestone_wall[north=low,south=low,up=false]"));
+    // StructureTemplate.updateShapeAtEdge: a fence placed beside one that stood there joins it, and is joined; a carpet takes an arm up a new trunk,
+    // podzol under snow turns snowy.
+    {
+        std::map<std::array<int, 3>, Block> put = {{{0, 0, 0}, b("oak_fence")}, {{1, 0, 0}, b("oak_fence")}, {{0, 0, 5}, b("pale_moss_carpet")}, {{1, 0, 5}, b("pale_oak_log")},
+                                                   {{0, -1, 5}, b("dirt")}, {{0, 0, 9}, b("podzol")}, {{0, 1, 9}, b("snow")}};
+        const auto there = [&](int x, int y, int z) { const auto i = put.find({x, y, z}); return i == put.end() ? b("air") : i->second; };
+        support->updateShapeAtEdge({{1, 0, 0}, {1, 0, 5}, {0, 0, 9}}, there, [&](int x, int y, int z, Block now) { put[{x, y, z}] = now; });
+        CHECK((put[{0, 0, 0}] == b("oak_fence[east=true]") && put[{1, 0, 0}] == b("oak_fence[west=true]")));
+        CHECK((put[{0, 0, 5}] == b("pale_moss_carpet[east=low]")));
+        CHECK((put[{0, 0, 9}] == b("podzol[snowy=true]")));
+    }
     world[{0, 1, 0}] = b("torch");
     CHECK(support->withConnections(b("cobblestone_wall"), 0, 0, 0, at) == b("cobblestone_wall[north=low,south=low]"));
     world[{0, 1, 0}] = b("stone");

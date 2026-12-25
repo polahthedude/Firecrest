@@ -3,7 +3,7 @@
 //
 // usage: WorldTruth <folder> <seed> <area>...     area: <overworld|the_nether|the_end>,<chunk x>,<chunk z>,<radius>,<terrain|features|full>
 //        features: every third chunk only, so that no chunk has blocks from another one's features (those depend on which came first)
-//        an area can name a biome in place of x,z: overworld,@ice_caves,2,terrain (the nearest one to 0,0)
+//        an area can name a biome in place of x,z: overworld,@ice_caves,2,terrain (the nearest one to 0,0), or a structure: overworld,@+igloo,1,full
 import java.nio.file.Path;
 import java.util.*;
 import com.mojang.serialization.Lifecycle;
@@ -56,7 +56,14 @@ public class WorldTruth {
             final ServerLevel level = server.getLevel(ResourceKey.create(Registries.DIMENSION, Identifier.withDefaultNamespace(a[0])));
             final int from = a[1].startsWith("@") ? 2 : 3;
             int cx, cz;
-            if (from == 2) {
+            if (from == 2 && a[1].startsWith("@+")) {
+                final var structure = level.registryAccess().lookupOrThrow(Registries.STRUCTURE).getOrThrow(ResourceKey.create(Registries.STRUCTURE, Identifier.withDefaultNamespace(a[1].substring(2))));
+                final BlockPos at = level.findNearestMapStructure(HolderSet.direct(structure), BlockPos.ZERO, 200, false);
+                if (at == null) throw new IllegalStateException("no " + a[1]);
+                System.out.println(a[1] + " at " + at.toShortString());
+                cx = at.getX() >> 4;
+                cz = at.getZ() >> 4;
+            } else if (from == 2) {
                 final var at = level.findClosestBiome3d(b -> b.is(Identifier.withDefaultNamespace(a[1].substring(1))), BlockPos.ZERO, 6400, 32, 32);
                 if (at == null) throw new IllegalStateException("no " + a[1]);
                 System.out.println(a[1] + " at " + at.getFirst().toShortString());

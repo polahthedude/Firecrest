@@ -260,12 +260,27 @@ bool readContainer(Reader& r, int directBits, bool lengthPrefixed, std::vector<s
     return r.ok;
 }
 
+int biomeBitsFor(const std::vector<std::uint8_t>& biomes) {
+    int bits = 0;
+    while ((std::size_t{1} << bits) < biomes.size()) ++bits;
+    return bits;
+}
+
+// The 64 cells of section `s`, into the chunk's grid.
+void putBiomes(BiomeGrid& grid, int s, const std::vector<std::uint16_t>& cells, const std::vector<std::uint8_t>& biomes) {
+    for (int i = 0; i < 64; ++i) {
+        const int qy = s * 4 + (i >> 4);
+        const std::size_t id = cells[static_cast<std::size_t>(i)];
+        if (qy < 0 || qy >= BiomeGrid::kQuartsY || id >= biomes.size()) continue;
+        grid.ids[static_cast<std::size_t>(((i >> 2 & 3) * 4 + (i & 3)) * BiomeGrid::kQuartsY + qy)] = biomes[id];
+    }
+}
+
 bool readSections(Reader& data, int stateCount, bool lengthPrefixed, Chunk& chunk, int firstSection, int sections, const std::vector<std::uint8_t>* biomes) {
     int directBits = 1;
     while ((1 << directBits) < stateCount) ++directBits;
     const bool withBiomes = biomes != nullptr && !biomes->empty();
-    int biomeBits = withBiomes ? 0 : 7;
-    while (withBiomes && (std::size_t{1} << biomeBits) < biomes->size()) ++biomeBits;
+    const int biomeBits = withBiomes ? biomeBitsFor(*biomes) : 7;
     const auto grid = withBiomes ? std::make_shared<BiomeGrid>() : nullptr;
     std::vector<std::uint16_t> cells;
     for (int read = 0; read < sections; ++read) {
@@ -277,14 +292,7 @@ bool readSections(Reader& data, int stateCount, bool lengthPrefixed, Chunk& chun
         if (!readContainer(data, biomeBits, lengthPrefixed, withBiomes ? &cells : nullptr, true)) return false;
         // ponytail: 26.4.1 sends the biome of every block, with the ragged edges the client used to make; kept here as cells of 4 x 4 x 4 blocks, as the worlds made here have them
         // (the blend of the colours hides most of it). A byte a block would be 96 KB a chunk.
-        if (withBiomes) {
-            for (int i = 0; i < 64; ++i) {
-                const int qy = s * 4 + (i >> 4);
-                const std::size_t id = cells[static_cast<std::size_t>(i)];
-                if (qy < 0 || qy >= BiomeGrid::kQuartsY || id >= biomes->size()) continue;
-                grid->ids[static_cast<std::size_t>(((i >> 2 & 3) * 4 + (i & 3)) * BiomeGrid::kQuartsY + qy)] = (*biomes)[id];
-            }
-        }
+        if (withBiomes) putBiomes(*grid, s, cells, *biomes);
         SectionBuilder builder;
         bool any = false;
         for (int i = 0; i < 4096; ++i) {
@@ -662,7 +670,8 @@ bool readComponentKind(Reader& r, ComponentKind kind, const ComponentIds& ids, I
         case ComponentKind::UseCooldown:
             r.f32();
             return optionally(r, [&] {
-                (void)r.string();
+                const std::string group = r.string();
+                if (stack != nullptr && r.ok) stack->components = editComponents(stack->components, {"use_cooldown"}, "use_cooldown", "{cooldown_group:\"" + group + "\"}");
                 return r.ok;
             });
         case ComponentKind::Tool:
@@ -706,7 +715,12 @@ bool readComponentKind(Reader& r, ComponentKind kind, const ComponentIds& ids, I
             return r.ok;
         }
         case ComponentKind::PotionContents: {
-            if (!optionally(r, [&] { r.varint(); return r.ok; })) return false;  // the potion
+            if (!optionally(r, [&] {
+                    if (r.varint() == 0 && stack != nullptr && r.ok) stack->components = editComponents(stack->components, {"potion_contents"}, "potion_contents", "{potion:\"minecraft:water\"}");  // (the first of them)
+                    return r.ok;
+                })) {
+                return false;
+            }
             const bool hasColor = r.boolean();
             const std::int32_t color = hasColor ? r.i32() : 0;
             if (hasColor && stack != nullptr && r.ok) stack->tintColor = color & 0xFFFFFF;
@@ -1069,6 +1083,27 @@ std::shared_ptr<const ChunkLight> decodeChunkLight(Reader& r, int firstSection, 
         else if (s >= firstSection) return nullptr;
     }
     return light;
+}
+
+std::shared_ptr<const BiomeGrid> decodeBiomes(Reader& r, int firstSection, int sections, const std::vector<std::uint8_t>& biomes) {
+    if (biomes.empty()) return nullptr;
+    const std::size_t from = r.pos();
+    Reader again = r;
+    for (const bool lengthPrefixed : {false, true}) {  // (as decodeChunk tries both)
+        Reader data = again;
+        auto grid = std::make_shared<BiomeGrid>();
+        std::vector<std::uint16_t> cells;
+        bool good = true;
+        for (int i = 0; i < sections && good; ++i) {
+            good = readContainer(data, biomeBitsFor(biomes), lengthPrefixed, &cells, true);
+            if (good) putBiomes(*grid, firstSection + i, cells, biomes);
+        }
+        if (good && data.ok && data.left() == 0 && data.pos() > from) {
+            r = data;
+            return grid;
+        }
+    }
+    return nullptr;
 }
 
 std::shared_ptr<Chunk> decodeChunk(Reader& r, int stateCount, std::string& error, int firstSection, int sections, const std::vector<std::uint8_t>* biomes) {

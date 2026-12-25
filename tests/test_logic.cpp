@@ -60,6 +60,7 @@ int main() {
     testLeashDrop();
     testBlockPredictions();
     testServerPacks();
+    testServerUse();
     if (g_logicFailures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", g_logicFailures);
         return 1;

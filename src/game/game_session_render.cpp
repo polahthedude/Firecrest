@@ -4,6 +4,7 @@
 #include "falcon/game/control_hints.hpp"
 #include "falcon/game/title_screen.hpp"
 #include "falcon/ui/widgets.hpp"
+#include "falcon/net/remote_looks.hpp"
 #include "falcon/render/keyframe_animation.hpp"
 #include "falcon/render/mob_pose.hpp"
 #include "falcon/text/styled_text.hpp"
@@ -70,7 +71,7 @@ float shadowRadius(std::string_view id) {
     if (id.ends_with("boat") || id.ends_with("raft")) return 0.8f;
     if (id.ends_with("minecart")) return 0.7f;
     if (id.ends_with("arrow") || id.ends_with("trident") || id.ends_with("item_frame") || id == "painting" || id == "fishing_bobber" || id.ends_with("display") || id == "interaction" ||
-        id == "marker" || id == "area_effect_cloud" || id == "lightning_bolt")
+        id == "marker" || id == "ominous_item_spawner" || id == "area_effect_cloud" || id == "lightning_bolt")
         return 0.0f;
     return 0.5f;
 }
@@ -92,12 +93,17 @@ void GameSession::renderShadows(const Camera& cam) {
             add(m.xo, m.x, m.yo, m.y, m.zo, m.z, radius, 1.0f);
         }
     }
-    if (remote_) {  // ponytail: a server's babies and slimes have the grown one's
+    if (remote_) {
         for (const auto& [id, p] : remote_->players()) {
             if ((p.entityFlags & 32) != 0) continue;
             const std::string* type = remote_->isPlayerEntity(p) ? nullptr : remote_->mobName(p.type);
             if (type == nullptr && !remote_->isPlayerEntity(p)) continue;
-            add(p.xo, p.x, p.yo, p.y, p.zo, p.z, type != nullptr ? thrownItems_.count(p.type) != 0 ? 0.0f : shadowRadius(*type) : 0.5f, 1.0f);
+            float radius = 0.5f;
+            if (type != nullptr) {
+                const int size = net::remoteSize(*type, p);
+                radius = thrownItems_.count(p.type) != 0 ? 0.0f : size > 0 ? 0.25f * static_cast<float>(size) : shadowRadius(*type) * (net::remoteBaby(*type, p) ? 0.5f : 1.0f);
+            }
+            add(p.xo, p.x, p.yo, p.y, p.zo, p.z, radius, 1.0f);
         }
     }
     for (const ItemEntity& e : itemEntities_.items()) add(e.xo, e.x, e.yo, e.y, e.zo, e.z, 0.15f, 0.75f);
@@ -646,16 +652,16 @@ void GameSession::renderWorld(int framebufferWidth, int framebufferHeight) {
         if (!remote_) renderPaintings(camPos);
         renderTestMobs(camPos);
         if (physics_) hand_.renderBlockEntities(renderer_, renderer_.viewProjection(), physics_->fallingBlocks(), physics_->primedTnt(), camPos, partialTick_);
-        if (redstone_) {
-            // A block a piston has put down is drawn here until the chunk's new mesh, a few frames later, has it: it blinked out in between.
+        if (redstone_ || !landedBlocks_.empty()) {
+            // A block a piston has put down is drawn here until the chunk's new mesh, a few frames later, has it: it blinked out in between. (A server's transient blocks too.)
             const Level& level = renderer_.level();
-            for (const auto& p : redstone_->takeLanded()) landedBlocks_.push_back({p, renderer_.meshAsked(p[0], p[1], p[2]), gameTime_ + 20});
+            if (redstone_) for (const auto& p : redstone_->takeLanded()) landedBlocks_.push_back({p, renderer_.meshAsked(p[0], p[1], p[2]), gameTime_ + 20});
             std::erase_if(landedBlocks_, [&](const LandedBlock& l) {
                 const Block b = level.block(l.pos[0], l.pos[1], l.pos[2]);
-                return gameTime_ > l.until || registry_->isAir(b) || registry_->type(b).name == "moving_piston" || renderer_.meshShows(l.pos[0], l.pos[1], l.pos[2], l.asked);
+                return gameTime_ > l.until || (!l.as && registry_->isAir(b)) || registry_->type(b).name == "moving_piston" || renderer_.meshShows(l.pos[0], l.pos[1], l.pos[2], l.asked);
             });
-            auto draws = redstone_->movingDraws(static_cast<float>(partialTick_));
-            for (const LandedBlock& l : landedBlocks_) draws.push_back({level.block(l.pos[0], l.pos[1], l.pos[2]), {double(l.pos[0]), double(l.pos[1]), double(l.pos[2])}});
+            auto draws = redstone_ ? redstone_->movingDraws(static_cast<float>(partialTick_)) : decltype(redstone_->movingDraws(0.0f)){};
+            for (const LandedBlock& l : landedBlocks_) draws.push_back({l.as ? *l.as : level.block(l.pos[0], l.pos[1], l.pos[2]), {double(l.pos[0]), double(l.pos[1]), double(l.pos[2])}});
             hand_.renderMovingBlocks(renderer_, renderer_.viewProjection(), draws, camPos);
         }
         renderBlockAnims(camPos);

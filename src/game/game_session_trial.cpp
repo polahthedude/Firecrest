@@ -72,6 +72,9 @@ const TrialConfig& readTrialConfig(const std::filesystem::path& dataRoot, const 
 }
 }  // namespace
 
+// TrialSpawnerState.spinningMobSpeed: how fast the mob in the cage turns; 0: there is none to see.
+double trialSpinSpeed(std::string_view state) { return state == "waiting_for_players" ? 200.0 : state == "active" ? 1000.0 : 0.0; }
+
 // A trial spawner's block was made by a structure (its config from the template's normal_config).
 void GameSession::addTrialSpawner(int x, int y, int z, const std::string& config) {
     TrialSpawnerState& t = trialSpawners_[{x, y, z}];
@@ -90,6 +93,17 @@ void GameSession::tickTrialSpawners() {
         for (const auto& [pos, t] : trialSpawners_) {
             const double dx = player_.x - pos[0], dy = player_.y - pos[1], dz = player_.z - pos[2];
             if (dx * dx + dy * dy + dz * dz < 48.0 * 48.0) particles_.animateTick(renderer_, pos[0], pos[1], pos[2]);
+        }
+        for (auto& [pos, t] : trialSpawners_) {  // (and the mob in its cage turns, faster the sooner the next one comes)
+            t.spinO = t.spin;
+            const double speed = trialSpinSpeed(registry_->get(renderer_.level().block(pos[0], pos[1], pos[2]), "trial_spawner_state"));
+            if (speed <= 0.0) continue;
+            if (!remote_ && t.cagedMob.empty() && !t.config.empty()) {
+                if (const TrialConfig& c = readTrialConfig(dataRoot_, t.config); !c.potentials.empty()) t.cagedMob = c.potentials.front().id, t.cagedBaby = c.potentials.front().baby;
+            }
+            const long long wait = remote_ ? std::max(0LL, t.nextAt - static_cast<long long>(gameTime_)) : t.phase == 1 ? std::max(0, t.nextSpawn) : 0;
+            t.spin += speed / (static_cast<double>(wait) + 200.0);
+            if (t.spin >= 360.0) t.spin -= 360.0, t.spinO -= 360.0;
         }
     }
     if (remote_ || !mobSim_ || trialSpawners_.empty()) return;
@@ -306,20 +320,31 @@ void GameSession::trialSpawnersFromNbt(const NbtTag& list) {
 void GameSession::renderShownItems(const std::array<double, 3>& camPos) {
     std::vector<ItemEntity> shown;
     const double turned = (static_cast<double>(gameTime_ % 36) + partialTick_) * 10.0 * 3.14159265358979 / 180.0;
-    const auto show = [&](const ItemStack& stack, double x, double y, double z) {
+    const auto show = [&](const ItemStack& stack, double x, double y, double z, double turn) {
         ItemEntity e;
         e.stack = stack;
         e.id = 1 + static_cast<int>(shown.size());
-        e.bobOffset = static_cast<float>(turned - partialTick_ / 20.0);  // (the drawing turns an item by age / 20 and bobs it: only the turn is wanted)
+        e.bobOffset = static_cast<float>(turn - partialTick_ / 20.0);  // (the drawing turns an item by age / 20 and bobs it: only the turn is wanted)
         e.x = e.xo = x;
         e.z = e.zo = z;
         e.y = e.yo = y - (std::sin(partialTick_ / 10.0 + static_cast<double>(e.bobOffset)) * 0.1 + 0.1);
         shown.push_back(std::move(e));
     };
     for (const auto& [pos, v] : vaults_) {
-        if (!v.shown.isEmpty()) show(v.shown, pos[0] + 0.5, pos[1] + 0.3, pos[2] + 0.5);
+        if (!v.shown.isEmpty()) show(v.shown, pos[0] + 0.5, pos[1] + 0.3, pos[2] + 0.5, turned);
     }
-    for (const OminousItem& o : ominousItems_) show(o.stack, o.at[0], o.at[1] - 0.1, o.at[2]);
+    // (OminousItemSpawnerRenderer: forty degrees a tick, and it grows over its first fifty)
+    const auto ominous = [&](const ItemStack& stack, double x, double y, double z, int age) {
+        const double at = static_cast<double>(age) + partialTick_;
+        show(stack, x, y - 0.1, z, std::fmod(at * 40.0, 360.0) * 3.14159265358979 / 180.0);
+        shown.back().grown = static_cast<float>(std::min(1.0, at / 50.0));
+    };
+    for (const OminousItem& o : ominousItems_) ominous(o.stack, o.at[0], o.at[1], o.at[2], o.age);
+    if (remote_) {
+        for (const auto& [id, p] : remote_->players()) {
+            if (const std::string* kind = remote_->mobName(p.type); kind != nullptr && *kind == "ominous_item_spawner" && !p.stack.isEmpty()) ominous(p.stack, p.x, p.y, p.z, p.motion.age);
+        }
+    }
     if (!shown.empty()) hand_.renderGroundItems(renderer_, renderer_.viewProjection(), camPos, shown, partialTick_);
 }
 

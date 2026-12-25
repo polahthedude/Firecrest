@@ -1,6 +1,8 @@
 // The play packets past movement, blocks and menus: what each says is read here and handed to the RemoteHandler. The layouts are the 26.4.1 codecs'.
 #include "falcon/net/multiplayer_client.hpp"
 #include "falcon/net/packet_ids.hpp"
+#include "falcon/assets/nbt.hpp"
+#include "falcon/util/log.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -600,10 +602,121 @@ void MultiplayerClient::handlePlayExtra(const Packet& p, RemoteHandler& h) {
             break;
         }
         case play_in::UpdateTags: readTags(r); break;
+        case play_in::CookieRequest: answerCookie(r, play_out::CookieResponse); break;
+        case play_in::StoreCookie: storeCookie(r); break;
+        case play_in::Transfer: readTransfer(r, h); break;
+        case play_in::ServerLinks: readLinks(r); break;
+        case play_in::ShowDialog: {  // a holder: one of the registry's by its number plus one, or 0 and the dialog itself
+            const int holder = r.varint();
+            const NbtTag own = holder == 0 ? readNetworkNbt(r) : NbtTag();
+            const NbtTag* dialog = holder == 0 ? &own : holder > 0 && static_cast<std::size_t>(holder) <= dialogs_.size() ? &dialogs_[static_cast<std::size_t>(holder) - 1].second : nullptr;
+            if (r.ok && dialog != nullptr && h.dialog) h.dialog(*dialog);
+            break;
+        }
+        case play_in::ClearDialog:
+            if (h.dialogGone) h.dialogGone();
+            break;
+        case play_in::AddTransientBlock: {
+            const std::int64_t at = r.i64();
+            const int x = static_cast<int>(at >> 38), y = static_cast<int>(at << 52 >> 52), z = static_cast<int>(at << 26 >> 38);
+            const int state = r.varint();
+            if (r.ok && h.transientBlock && state >= 0 && static_cast<std::size_t>(state) < registry_.stateCount()) h.transientBlock(x, y, z, static_cast<Block>(state));
+            break;
+        }
+        case play_in::ChunksBiomes: {  // the biomes of some chunks anew: each its place and its sections' biomes, one after the other
+            const int n = r.varint();
+            if (!sane(r, n)) break;
+            for (int i = 0; i < n && r.ok; ++i) {
+                const std::int64_t at = r.i64();
+                const int size = r.varint();
+                if (!r.ok || size < 0 || static_cast<std::size_t>(size) > r.left()) break;
+                Reader cells(r.here(), static_cast<std::size_t>(size));
+                r.skip(static_cast<std::size_t>(size));
+                auto grid = biomes_ ? decodeBiomes(cells, firstSection_, sectionCount_, *biomes_) : nullptr;
+                if (grid && h.chunkBiomes) h.chunkBiomes({static_cast<int>(static_cast<std::uint32_t>(at)), static_cast<int>(at >> 32)}, std::move(grid));
+            }
+            break;
+        }
         case play_in::ResourcePackPop: removeResourcePack(r, h); break;
         case play_in::ResourcePackPush: offerResourcePack(r, h); break;
         default: break;
     }
+}
+
+void MultiplayerClient::answerCookie(Reader& r, int packet) {
+    const std::string name = r.string();
+    if (!r.ok) return;
+    Writer w;
+    w.string(name);
+    const auto kept = cookies_.find(name);
+    w.boolean(kept != cookies_.end());
+    if (kept != cookies_.end()) {
+        w.varint(static_cast<std::int32_t>(kept->second.size()));
+        w.raw(kept->second);
+    }
+    connection_.send(packet, w.data);
+}
+
+void MultiplayerClient::storeCookie(Reader& r) {
+    const std::string name = r.string();
+    const int n = r.varint();
+    if (!r.ok || n < 0 || n > 5120 || static_cast<std::size_t>(n) > r.left()) return;  // (ClientboundStoreCookiePacket: 5 KB at most)
+    if (cookies_.size() >= 256 && cookies_.count(name) == 0) return;  // ponytail: the game keeps any number of them; this is a server's 1.3 MB on the Wii already
+    cookies_[name].assign(r.here(), r.here() + n);
+}
+
+void MultiplayerClient::readTransfer(Reader& r, RemoteHandler& h) {
+    const std::string host = r.string();
+    const int port = r.varint();
+    if (!r.ok || host.empty() || port <= 0 || port > 65535) return;
+    falcon::log::line("the server sends the player on to %s:%d\n", host.c_str(), port);
+    if (h.transfer) h.transfer(host, port);
+}
+
+void MultiplayerClient::readLinks(Reader& r) {
+    static const char* const kKnown[] = {"report_bug", "community_guidelines", "support", "status", "feedback", "community", "website", "forums", "news", "announcements"};  // (ServerLinks.KnownLinkType)
+    const int n = r.varint();
+    if (!sane(r, n)) return;
+    std::vector<ServerLink> links;
+    for (int i = 0; i < n && r.ok; ++i) {
+        ServerLink link;
+        if (r.boolean()) {
+            const int kind = r.varint();
+            link.key = std::string("known_server_link.") + kKnown[kind >= 0 && kind < 10 ? kind : 0];
+        } else {
+            link.label = readNetworkNbt(r);
+        }
+        link.url = r.string();
+        if (link.url.starts_with("https://") || link.url.starts_with("http://")) links.push_back(std::move(link));
+    }
+    if (r.ok) links_ = std::move(links);
+}
+
+const NbtTag* MultiplayerClient::dialog(const std::string& id) const {
+    for (const auto& [name, data] : dialogs_) {
+        if (name == id) return &data;
+    }
+    return nullptr;
+}
+
+std::vector<std::string> MultiplayerClient::dialogTag(const std::string& tag) const {
+    const auto it = dialogTags_.find(tag);
+    return it == dialogTags_.end() ? std::vector<std::string>() : it->second;
+}
+
+void MultiplayerClient::sendCustomClick(const std::string& id, const NbtTag* payload) {
+    if (phase_ != Phase::Configuration && phase_ != Phase::Play) return;
+    Bytes tag{0};  // (none: an end tag)
+    if (payload != nullptr) {
+        tag = serializeNbt(*payload);
+        tag.erase(tag.begin() + 1, tag.begin() + 3);  // (on the network the root has no name)
+    }
+    if (tag.size() > 65536) return;
+    Writer w;
+    w.string(id);
+    w.varint(static_cast<std::int32_t>(tag.size()));
+    w.raw(tag);
+    connection_.send(phase_ == Phase::Configuration ? static_cast<int>(config_out::CustomClickAction) : static_cast<int>(play_out::CustomClickAction), w.data);
 }
 
 // A server's resource pack (in the configuration or in play): what becomes of it is said with answerPack.
@@ -648,8 +761,11 @@ void MultiplayerClient::readTags(Reader& r) {
             const int n = r.varint();
             if (!sane(r, n)) return;
             std::vector<std::uint16_t> ids;
+            std::vector<std::string>* shown = registry == "minecraft:dialog" ? &dialogTags_[name] : nullptr;
+            if (shown != nullptr) shown->clear();
             for (int k = 0; k < n; ++k) {
                 const int id = r.varint();
+                if (shown != nullptr && id >= 0 && static_cast<std::size_t>(id) < dialogs_.size()) shown->push_back(dialogs_[static_cast<std::size_t>(id)].first);
                 if (items && id > 0 && static_cast<std::size_t>(id) < itemRegistry().size()) ids.push_back(static_cast<std::uint16_t>(id));
                 if (patterns && id >= 0 && static_cast<std::size_t>(id) < componentIds_.bannerPatterns.size()) ids.push_back(static_cast<std::uint16_t>(id));
             }

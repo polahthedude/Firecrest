@@ -6,6 +6,10 @@
 #include "falcon/game/game_session.hpp"
 #include "falcon/game/gamemode_switcher_screen.hpp"
 #include "falcon/game/chat_screen.hpp"
+#include "falcon/game/dialog_screen.hpp"
+#include "falcon/text/styled_text.hpp"
+
+#include <nlohmann/json.hpp>
 #include "falcon/game/inventory_screen.hpp"
 #include "falcon/game/options_screen.hpp"
 #include "falcon/game/progress_screens.hpp"
@@ -64,6 +68,10 @@ bool InGameScreen::keyPressed(int key, int mods) {
             return true;
         }
         // The chat opens on its key (empty) or the command key (starting with "/").
+        if (services_.session->ready() && services_.session->isRemote() && services_.session->keyIs("key.quickActions", key)) {  // Minecraft.openQuickActions
+            if (auto dialog = services_.session->dialogForMenu("quick_actions")) navigator_.push(std::make_unique<DialogScreen>(navigator_, services_, std::move(dialog)));
+            return true;
+        }
         if (services_.session->ready() && services_.session->keyIs("key.chat", key)) {
             navigator_.push(std::make_unique<ChatScreen>(navigator_, services_, ""));
             return true;
@@ -106,17 +114,28 @@ PauseLayout computePauseLayout(int width, int height) {
     return l;
 }
 
+// What the server adds to the pause menu (its dialogs, or its links): the button's words and what it opens.
+static std::string dialogName(ScreenServices& services, const nlohmann::json& dialog) {
+    const auto name = dialog.contains("external_title") ? dialog.find("external_title") : dialog.find("title");
+    return name == dialog.end() ? std::string() : plainText(parseLegacyFormatting(services.session->componentText(*name)));
+}
+static std::function<void()> showDialog(ScreenNavigator& navigator, ScreenServices& services, std::shared_ptr<const nlohmann::json> dialog) {
+    return [&navigator, &services, dialog] { navigator.push(std::make_unique<DialogScreen>(navigator, services, dialog)); };
+}
+
 void PauseScreen::init() {
+    const auto servers = services_.session != nullptr && services_.session->isRemote() ? services_.session->dialogForMenu("pause_screen_additions") : nullptr;
     if (consoleStyle) {  // LCE's pause menu: a column under the logo
         int i = 0;
         const bool commands = services_.session != nullptr && services_.session->allowCommands();
-        const auto at = [&] { return consoleMenuButton(width_, height_, commands ? 7 : 6, i++); };
+        const auto at = [&] { return consoleMenuButton(width_, height_, (commands ? 7 : 6) + (servers ? 1 : 0), i++); };
         addButton("Resume Game", at(), [this] { onClose(); });
         addButton("Help & Options", at(), openHelpAndOptions(navigator_, services_));
         addButton("Host Options", at(), openScreen<WorldOptionsScreen>(navigator_, services_));
         addButton(text("gui.advancements"), at(), openScreen<AdvancementsScreen>(navigator_, services_));
         addButton(text("gui.stats"), at(), openScreen<StatisticsScreen>(navigator_, services_));
         if (commands) addButton("Commands", at(), [this] { navigator_.push(CommandsScreen::make(navigator_, services_)); });
+        if (servers) addButton(dialogName(services_, *servers), at(), showDialog(navigator_, services_, servers));
         addButton("Exit Game", at(), [this] {
             if (services_.quitWorld) services_.quitWorld();
         });
@@ -128,7 +147,8 @@ void PauseScreen::init() {
     addButton(text("gui.stats"), l.statistics, openScreen<StatisticsScreen>(navigator_, services_));
     addButton(text("menu.options"), l.options, openScreen<OptionsScreen>(navigator_, services_));
     addButton(text("options.worldOptions.button"), l.worldOptions, openScreen<WorldOptionsScreen>(navigator_, services_));
-    addButton(text("menu.returnToMenu"), l.quit, [this] {
+    if (servers) addButton(dialogName(services_, *servers), {l.back.x, l.quit.y, l.back.width, 20}, showDialog(navigator_, services_, servers));
+    addButton(text("menu.returnToMenu"), {l.quit.x, l.quit.y + (servers ? 24 : 0), l.quit.width, l.quit.height}, [this] {
         if (services_.quitWorld) services_.quitWorld();
     });
 }

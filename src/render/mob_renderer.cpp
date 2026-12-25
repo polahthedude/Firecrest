@@ -1285,6 +1285,24 @@ void MobRenderer::render(const Matrix4f& viewProj, const std::array<double, 3>& 
             drawArmorGlint(std::move(list), glint_, uLight_, uHurt_, pose.light, pose.hurt > 0.0f ? 1.0f : 0.0f, draw);
         }
     }
+    if (pose.armor[1] == "elytra") {  // WingsLayer: two sixteenths behind the body, folded. ponytail: a mob's never spread (it hardly ever glides)
+        if (!wingsTried_) {
+            std::string wingError;
+            wings_ = loadEntityModel(dataDir_, "minecraft:elytra#main", wingError);
+            babyWings_ = loadEntityModel(dataDir_, "minecraft:elytra_baby#main", wingError);
+            wingsTried_ = true;
+        }
+        const auto& model = baby || (loaded.kind == 'S' && (pose.standFlags & 1) != 0) ? babyWings_ : wings_;
+        const Texture2D* texture = model && loaded.armor[1] ? entityTexture("equipment/wings/elytra") : nullptr;
+        if (texture != nullptr) {
+            EntityPart wings = *model;
+            if (EntityPart* left = wings.find("left_wing")) left->rotation = {0.2617994f, 0.0f, -0.2617994f};
+            if (EntityPart* right = wings.find("right_wing")) right->rotation = {0.2617994f, 0.0f, 0.2617994f};
+            std::vector<Vertex> list;
+            collect(wings, Xf{}, mul(entity, translation({0.0, 0.0, 0.125})), all, list);
+            draw(list, *texture, 1.0f, 1.0f, 1.0f);
+        }
+    }
     if (pose.saddle && loaded.saddle) {
         if (const Texture2D* texture = entityTexture("equipment/" + (type.find("nautilus") != std::string::npos ? std::string("nautilus") : type) + "_saddle/saddle")) {
             EntityPart saddle = *loaded.saddle;

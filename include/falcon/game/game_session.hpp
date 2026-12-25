@@ -131,7 +131,8 @@ public:
     // Handles a line the player typed into the chat: remembers it, then shows it (a "/..." is treated as a command).
     void chatInput(const std::string& text);
     // Plays on a server instead of in a world of this computer (the server must not check accounts: online-mode=false). False and `error` when it cannot be reached.
-    bool connectRemote(const std::string& host, int port, const std::string& username, std::string& error);
+    // `cookies`: come from another server that sent the player here, with these.
+    bool connectRemote(const std::string& host, int port, const std::string& username, std::string& error, std::optional<std::map<std::string, net::Bytes>> cookies = std::nullopt);
     [[nodiscard]] bool isRemote() const { return remote_ != nullptr; }
     // The container a server opened (a chest, a furnace ...): the menu, its title, and whether it is open. The main loop opens the window when consumeContainerOpen() says so, and
     // closes it when the server does (consumeContainerClose()).
@@ -227,6 +228,13 @@ public:
     [[nodiscard]] std::vector<std::string> mapTooltipLines(const ItemStack& stack) const;
     [[nodiscard]] bool sleeping() const { return sleepTicks_ >= 0; }
     void leaveBed() { if (sleepTicks_ >= 0) wakeUp(); }  // the sleep screen's Leave Bed button
+    // The server sent the player on to another ("host:port"), with what it asked to be kept for that one; "" for not.
+    [[nodiscard]] const std::string& transferTo() const { return transferTo_; }
+    [[nodiscard]] std::map<std::string, net::Bytes> takeCookies() const { return remote_ ? remote_->cookies() : std::map<std::string, net::Bytes>(); }
+    // What a dialog's button tells the server; the links the server gives, as buttons of a dialog; and what the pause menu or the quick actions key show of its dialogs (a tag), or null.
+    void customClick(const std::string& id, const NbtTag* payload) { if (remote_) remote_->sendCustomClick(id, payload); }
+    [[nodiscard]] nlohmann::json serverLinkButtons() const;
+    [[nodiscard]] std::shared_ptr<const nlohmann::json> dialogForMenu(const std::string& tag);
     [[nodiscard]] const std::string& remoteLost() const { return remoteLost_; }  // why the server connection ended, "" while it lasts
     // The game's commands (null when its command list is missing), and what the argument parsers and the suggestions need to know.
     [[nodiscard]] const CommandTree* commandTree() const { return commands_.get(); }
@@ -1021,7 +1029,9 @@ private:
     void digSurvival(double dt, bool fresh);   // MultiPlayerGameMode.startDestroyBlock / continueDestroyBlock; `fresh`: the button went down this frame
     void stopDigging(bool abort = true);  // (on a server an abort is told to it)
     void swingArm();                      // the hand swings (and on a server the arm swing is told to it)
-    bool useItemRemote();                 // right click on a server: the block clicked or the item in the hand
+    bool useOnServer(const std::array<double, 3>& eye, const std::array<double, 3>& look);  // a right click on a server, for one hand; true: put the block in it down here too
+    [[nodiscard]] bool seesFluid(const std::array<double, 3>& eye, const std::array<double, 3>& look, bool source) const;
+    bool useAnswered_ = false;            // that click was answered: the off hand's go isn't due
     void syncCreativeSlots();             // creative on a server: what the player took or put in the inventory is told to it
     void damageHeldTool(int amount);
     void runCommand(const std::string& text);  // a command typed in the chat, without its "/"
@@ -1167,6 +1177,10 @@ private:
         std::vector<int> mobs;
         long long itemAt = 0;               // ominous: when the next item comes down
         std::vector<ItemStack> dispensing;  // ominous: what those are drawn from, each as often as its count
+        std::string cagedMob;               // the mob turning in it while it waits or fights, and how far it has turned (degrees, now and a tick ago)
+        bool cagedBaby = false;
+        double spin = 0.0, spinO = 0.0;
+        long long nextAt = 0;  // on a server: the game time its next mob comes at
     };
     struct OminousItem {  // OminousItemSpawner: an item in the air over a player or mob of an ominous trial, about to fall
         std::array<double, 3> at{};
@@ -1295,6 +1309,8 @@ private:
     // Boat.clampRotation: a rider of a boat looks at most 105 degrees to either side of the way it points.
     void clampRiderYaw(float boatYaw);
     void renderRemotePlayers(const std::array<double, 3>& camPos);
+    void dressRemoteMob(MobPose& mob, const std::string& kind, const net::RemotePlayer& p);
+    void drawRemoteMob(MobPose& mob, const std::string& kind, const net::RemotePlayer& p, const std::array<double, 3>& camPos, int sky, int block, BodyHands* hands);
     void renderTestMobs(const std::array<double, 3>& camPos);
     // The player or mob (or boat) that the line from the eye along the look meets first within `maxDistance`, or -1 (its entity id): what a click hits.
     // The entity under the crosshair (its number or -1), and how far along the look the ray reaches it.
@@ -1566,6 +1582,7 @@ private:
         std::array<int, 3> pos;
         std::uint32_t asked;  // the mesh that has it (WorldRenderer::meshAsked)
         long long until;
+        std::optional<Block> as;  // what is drawn, when it isn't the block there (a server's transient block)
     };
     std::vector<LandedBlock> landedBlocks_;
     std::shared_ptr<const CommandTree> commands_;
@@ -1601,7 +1618,7 @@ private:
     std::filesystem::path dataRoot_;
     std::unique_ptr<net::MultiplayerClient> remote_;  // the server this session plays on (null: a world of this computer)
     net::RemoteHandler remoteHandler_;
-    std::string remoteLost_;
+    std::string remoteLost_, transferTo_;
     int lastInputFlags_ = 0;
     std::unique_ptr<net::SkinFetcher> localSkins_;                                   // the signed-in account's own skin, looked up at the platform vendor
     std::map<std::string, std::unique_ptr<Texture2D>> skinTextures_;                  // downloaded skins by their hash

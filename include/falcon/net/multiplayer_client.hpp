@@ -71,6 +71,7 @@ struct MoveStep {  // a place on a move the server walked, and how many ticks it
 };
 
 struct RemotePlayer {
+    static constexpr int kUntold = -0x7FFFFFFF;
     int entityId = 0;
     int type = -1;  // the entity type: a player's (isPlayerEntity), or a mob's that was asked to be followed (setMobTypes)
     double vx = 0, vy = 0, vz = 0;  // its velocity, per tick (a projectile flies by it between the server's words)
@@ -78,7 +79,20 @@ struct RemotePlayer {
     int variant = -1;               // a painting's variant: its number in the server's registry
     ItemStack stack;                // what is in an item frame
     int frameRotation = 0;          // and how far it is turned (eighths of a turn)
-    int standFlags = 0;             // an armor stand: 1 small, 4 has arms, 8 no base plate
+    int standFlags = 0;             // an armor stand: 1 small, 4 has arms, 8 no base plate, 16 marker
+    // A mob's own entity data from entry 16 on, as numbers (what each means goes by its kind: remote_looks.hpp). A server sends only what is not the kind's default.
+    std::array<int, 10> looks{kUntold, kUntold, kUntold, kUntold, kUntold, kUntold, kUntold, kUntold, kUntold, kUntold};
+    std::array<int, 3> villager{kUntold, 0, 1};  // its type, profession and level (VillagerData)
+    int cartBlock = 0;              // a cart's block in place of its own (a block state; 0: its own)
+    float health = -1.0f;           // (not told: whole)
+    int poseTicks = 0;              // how long it has been in its pose
+    Uuid owner{};                   // whose pet it is (TamableAnimal's entry 19)
+    float boxWidth = 1.0f, boxHeight = 1.0f;  // an interaction entity's box, and whether it answers with a swing
+    bool answers = false;
+    [[nodiscard]] int look(int entry, int otherwise = 0) const {
+        const int v = looks[static_cast<std::size_t>(entry - 16)];
+        return v == kUntold ? otherwise : v;
+    }
     std::array<std::array<float, 3>, 6> standPose{{{0, 0, 0}, {0, 0, 0}, {-10, 0, -10}, {-10, 0, 10}, {-1, 0, -1}, {1, 0, 1}}};  // head, body, left arm, right arm, left leg, right leg (degrees)
     Uuid id{};
     double x = 0, y = 0, z = 0;
@@ -183,7 +197,19 @@ struct LastDeath {
 };
 
 // What the world has to do for the packets the server sends. Called from pump(), on the thread that calls it.
+// One of the links a server gives (ServerLinks.Entry): a known kind by the key of its name ("known_server_link.website"), or a text of its own.
+struct ServerLink {
+    std::string key;
+    NbtTag label;
+    std::string url;
+};
+
 struct RemoteHandler {
+    std::function<void(const std::string& host, int port)> transfer;  // the server sends the player to another one
+    std::function<void(const NbtTag& dialog)> dialog;                 // a dialog to show, written out; and the one that is up is to go
+    std::function<void()> dialogGone;
+    std::function<void(ChunkPos, std::shared_ptr<const BiomeGrid>)> chunkBiomes;  // a chunk's biomes, changed
+    std::function<void(int x, int y, int z, Block block)> transientBlock;         // drawn there until the chunk's mesh has it
     std::function<MoveState()> self;  // where the player is now (to confirm a teleport with)
     // A chunk, still as the server packed it: the function unpacks it (on any thread; null when it does not read). Until it has been called the
     // block changes that come for the chunk are the receiver's to keep.
@@ -289,6 +315,14 @@ public:
 
     void setPlayerEntityType(int type) { playerType_ = type; }  // the number of ns:player in the entity type registry
     void setItemEntityType(int type) { itemType_ = type; }      // and of ns:item
+    // Cookies: what a server asked to have kept for the next one it sends the player to. Carried over, the login says that this is such a transfer.
+    [[nodiscard]] const std::map<std::string, Bytes>& cookies() const { return cookies_; }
+    void carryCookies(std::map<std::string, Bytes> cookies) { cookies_ = std::move(cookies), transferred_ = true; }
+    // The server's own dialogs (its minecraft:dialog registry and tags) and links; and the answer of a dialog's button (ServerboundCustomClickActionPacket).
+    [[nodiscard]] const NbtTag* dialog(const std::string& id) const;
+    [[nodiscard]] std::vector<std::string> dialogTag(const std::string& tag) const;
+    [[nodiscard]] const std::vector<ServerLink>& links() const { return links_; }
+    void sendCustomClick(const std::string& id, const NbtTag* payload);
     // The entity types that are followed besides players and items, by their number in the registry, with their names ("zombie"): mobs that can be drawn.
     void setMobTypes(std::map<int, std::string> types) { mobTypes_ = std::move(types); }
     [[nodiscard]] bool isPlayerEntity(const RemotePlayer& e) const { return e.type == playerType_; }
@@ -297,6 +331,11 @@ public:
     // The names of the registry's enchantments, by number ("ns:sharpness"): for the clue of an enchanting table.
     [[nodiscard]] const std::string* enchantmentName(int id) const { return id >= 0 && static_cast<std::size_t>(id) < enchantments_.size() ? &enchantments_[static_cast<std::size_t>(id)] : nullptr; }
     [[nodiscard]] const PaintingVariantInfo* paintingVariant(int id) const { return id >= 0 && static_cast<std::size_t>(id) < paintingVariants_.size() ? &paintingVariants_[static_cast<std::size_t>(id)] : nullptr; }
+    // The name of entry `number` of a registry the server sent in the configuration ("wolf_variant"), without its namespace; empty when it is not known.
+    [[nodiscard]] std::string registryName(const std::string& registry, int number) const {
+        const auto it = registryNames_.find(registry);
+        return it != registryNames_.end() && number >= 0 && static_cast<std::size_t>(number) < it->second.size() ? it->second[static_cast<std::size_t>(number)] : std::string();
+    }
     [[nodiscard]] const std::string* mobName(int type) const {
         const auto it = mobTypes_.find(type);
         return it == mobTypes_.end() ? nullptr : &it->second;
@@ -438,12 +477,23 @@ private:
     Phase phase_ = Phase::Connecting;
     std::string closeReason_;
     std::string username_;
+    // What the configuration and the play have alike (the login the first of them too).
+    void answerCookie(Reader& r, int packet);
+    void storeCookie(Reader& r);
+    void readTransfer(Reader& r, RemoteHandler& h);
+    void readLinks(Reader& r);
+    std::map<std::string, Bytes> cookies_;
+    bool transferred_ = false;
+    std::vector<std::pair<std::string, NbtTag>> dialogs_;  // in the order of their numbers
+    std::map<std::string, std::vector<std::string>> dialogTags_;
+    std::vector<ServerLink> links_;
     std::string serverBrand_;
     Uuid selfId_{};
     int selfEntity_ = -1;
     int playerType_ = -1;  // the entity type number of a player
     int itemType_ = -1;    // and of an item
     std::map<int, std::string> mobTypes_;
+    std::map<std::string, std::vector<std::string>> registryNames_;  // the mobs' variants, in the order of their numbers
     std::map<int, std::pair<float, float>> projectilePhysics_;
     std::vector<PaintingVariantInfo> paintingVariants_;
     std::vector<std::string> enchantments_, worldClocks_, jukeboxSongs_;

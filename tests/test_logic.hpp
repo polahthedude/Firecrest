@@ -58,3 +58,4 @@ void testMobPoses();
 void testLeashDrop();
 void testBlockPredictions();
 void testServerPacks();
+void testServerUse();

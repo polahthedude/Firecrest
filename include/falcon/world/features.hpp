@@ -131,6 +131,9 @@ public:
         if (inside(x, y, z)) gateways_.push_back({x, y, z, exit, exact});
     }
     [[nodiscard]] const std::vector<Gateway>& gateways() const { return gateways_; }
+    // A template's fence, wall, pane or stairs at the chunk's border: it joins what the next chunk's run puts there (WorldPipeline::generate).
+    void addBorderJoin(int x, int y, int z) { borderJoins_.push_back({x, y, z}); }
+    [[nodiscard]] const std::vector<std::array<int, 3>>& borderJoins() const { return borderJoins_; }
 
     // For FeatureSet: the stored worldgen heightmaps, and the cache of the live ones (kUnknown until worked out, cleared by a write).
     static constexpr std::int16_t kUnknown = -32768;
@@ -153,6 +156,7 @@ private:
     std::vector<Write> writes_;
     std::vector<Loot> loot_;
     std::vector<Gateway> gateways_;
+    std::vector<std::array<int, 3>> borderJoins_;
 };
 
 // By state id, bit d (Direction.values(): down, up, north, south, west, east) set when the state's collision shape covers the

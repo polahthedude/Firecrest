@@ -1,6 +1,7 @@
 // The game's own server code (the player's 26.4.1 client jar), on this machine alone and without sign-in, to try Falcon against: a flat empty world made
 // anew each time. run.py starts it. Every line it is given is a server command; "pack <url> <sha1 or -> <required>" offers everyone a resource pack,
 // "unpack" takes them all off, "ghost" shows everyone the elder guardian, "follow <sound> <type>" plays a sound that goes with each entity of a type,
+// "links" gives two server links, "transient <x> <y> <z> <block>" a block that is only shown, "send <host> <port>" sends everyone on to another server,
 // "stop" ends it. It prints "ready" once players can join, and what the clients answer about packs.
 import com.mojang.authlib.minecraft.SessionService;
 import com.mojang.authlib.services.ProfileResult;
@@ -42,6 +43,7 @@ public class RealServer {
             final var none = server.services();
             services.set(server, new Services(believes, none.servicesKeySet(), none.profileRepository(), none.nameToIdCache(), none.profileResolver()));
         }
+        org.apache.logging.log4j.core.config.Configurator.setLevel("net.minecraft.server.MinecraftServer", org.apache.logging.log4j.Level.DEBUG);  // (it says what a dialog answered)
         server.getConnection().startTcpServerListener(InetAddress.getLoopbackAddress(), Integer.parseInt(args[1]));
         final Field due = MinecraftServer.class.getDeclaredField("nextTickTimeNanos");
         due.setAccessible(true);
@@ -74,6 +76,15 @@ public class RealServer {
                     server.getPlayerList().broadcastAll(new ClientboundResourcePackPopPacket(Optional.empty()));
                 } else if (w[0].equals("ghost")) {
                     server.getPlayerList().broadcastAll(new ClientboundGameEventPacket(ClientboundGameEventPacket.GUARDIAN_ELDER_EFFECT, 1.0F));
+                } else if (w[0].equals("links")) {
+                    server.getPlayerList().broadcastAll(new ClientboundServerLinksPacket(new ServerLinks(List.of(ServerLinks.KnownLinkType.WEBSITE.create(java.net.URI.create("https://example.org/")),
+                        ServerLinks.Entry.custom(Component.literal("Our map"), java.net.URI.create("https://example.org/map")))).untrust()));
+                } else if (w[0].equals("transient")) {
+                    final var block = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getValue(net.minecraft.resources.Identifier.parse(w[4]));
+                    server.getPlayerList().broadcastAll(new net.minecraft.network.protocol.game.ClientboundAddTransientBlockPacket(
+                        new net.minecraft.core.BlockPos(Integer.parseInt(w[1]), Integer.parseInt(w[2]), Integer.parseInt(w[3])), block.defaultBlockState()));
+                } else if (w[0].equals("send")) {
+                    server.getPlayerList().broadcastAll(new ClientboundTransferPacket(w[1], Integer.parseInt(w[2]), Map.of()));
                 } else if (w[0].equals("follow")) {
                     final var sound = net.minecraft.sounds.SoundEvent.createVariableRangeEvent(net.minecraft.resources.Identifier.parse(w[1]));
                     for (var e : server.overworld().getAllEntities()) {

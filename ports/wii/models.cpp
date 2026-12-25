@@ -211,7 +211,7 @@ bool BakedModels::fillTints(const std::shared_ptr<const falcon::BiomeGrid>* biom
                         g = ((g & 0xFEFEFE) + 0x28340A) >> 1;
                     } else if (c.grassModifier == static_cast<std::uint8_t>(falcon::worldgen::GrassColorModifier::Swamp)) {
                         const double n = noise.biomeInfo((originX + bx) * 0.0225, (originZ + bz) * 0.0225);
-                        g = n < -0.1 ? 0x4C3A0Au : 0x6A7039u;
+                        g = n < -0.1 ? 0x4C763Cu : 0x6A7039u;
                     }
                     for (int k = 0; k < 3; ++k) {
                         const int shift = 16 - 8 * k;

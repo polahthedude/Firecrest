@@ -279,8 +279,7 @@ BlockModels::BlockModels(const ResourceManager& resources, const BlockRegistry& 
         if (const auto stone = decodePng(*bytes); stone && stone->width > 0) tile_ = stone->width;
     }
     // Layer 0 is the "missing" picture.
-    layers_.push_back(missingTile(tile_));
-    layerMips_.push_back(generateMipLevels(layers_[0], kMipLevels, MipmapStrategy::Mean));
+    layerMips_.push_back(generateMipLevels(missingTile(tile_), kMipLevels, MipmapStrategy::Mean));
     layerTypes_.push_back(RenderType::Opaque);
     layerOf_["missingno"] = 0;
     pendingFlag_.store(true);
@@ -298,16 +297,37 @@ BlockModels::~BlockModels() = default;
 // ---------------------------------------------------------------------------------------------------------------
 // Pictures
 
-// ponytail: a skin takes a dozen of the picture array's layers for good, so only the first so many heads of a session get theirs (the rest look like Steve)
-bool BlockModels::addPicture(const std::string& name, const Image& image) {
+bool BlockModels::addPicture(const std::string& name, Image image, const std::function<bool(const std::string&)>& inUse, std::string& gone) {
 #ifdef FALCON_LOW_MEM
-    constexpr std::size_t kMost = 16;
+    constexpr std::size_t kMost = 64;  // (about 12 KB each)
 #else
-    constexpr std::size_t kMost = 128;
+    constexpr std::size_t kMost = 256;
 #endif
-    std::lock_guard<std::mutex> lock(textureMutex_);
-    if (pictures_.count(name) == 0 && pictures_.size() >= kMost) return false;
-    pictures_[name] = image;
+    const std::lock_guard<std::mutex> bakeLock(bakeMutex_);
+    const std::lock_guard<std::mutex> lock(textureMutex_);
+    std::vector<std::pair<std::string, std::uint16_t>> places;
+    if (pictures_.count(name) == 0 && pictures_.size() >= kMost) {
+        auto oldest = pictures_.end();
+        for (auto it = pictures_.begin(); it != pictures_.end(); ++it) {
+            if ((oldest == pictures_.end() || it->second.used < oldest->second.used) && !inUse(it->first)) oldest = it;
+        }
+        if (oldest == pictures_.end()) return false;
+        gone = oldest->first;
+        pictures_.erase(oldest);
+        entityTextureSizes_.erase(gone);
+        std::erase_if(bakedModels_, [&](const auto& e) { return e.first.find(gone) != std::string::npos; });
+        std::erase_if(heads_, [&](const auto& e) { return e.second == gone; });  // (asked for again when it is seen again)
+        std::erase_if(layerOf_, [&](const auto& e) {
+            if (!e.first.starts_with(gone + "@")) return false;
+            places.emplace_back(name + e.first.substr(gone.size()), e.second);
+            return true;
+        });
+    }
+    pictures_[name] = {std::move(image), ++pictureUses_};
+    for (const auto& [piece, layer] : places) {  // (its layers go to the new one)
+        layerOf_[piece] = makeLayer(piece, layer);
+        if (layer < uploaded_) replaced_.push_back(layer);
+    }
     return true;
 }
 
@@ -320,7 +340,12 @@ std::string BlockModels::headPicture(const ItemStack& stack) const {
     if (stack.components.find("profile") == std::string::npos || stack.isEmpty() || stack.type().name != "player_head") return {};
     std::lock_guard<std::mutex> lock(textureMutex_);
     const auto it = heads_.find(stack.components);
-    if (it != heads_.end()) return pictures_.count(it->second) != 0 ? it->second : std::string();
+    if (it != heads_.end()) {
+        const auto picture = pictures_.find(it->second);
+        if (picture == pictures_.end()) return {};
+        picture->second.used = ++pictureUses_;
+        return it->second;
+    }
     if (heads_.size() >= 256) heads_.clear();  // ponytail: all at once; those still in sight are asked for again
     heads_.emplace(stack.components, std::string());
     headsWanted_.push_back(stack.components);
@@ -341,7 +366,7 @@ std::uint16_t BlockModels::layerFor(const std::string& texture) const {
     std::string name = stripNamespace(texture);
     std::lock_guard<std::mutex> lock(textureMutex_);
     if (const auto it = layerOf_.find(name); it != layerOf_.end()) return it->second;
-    if (layers_.size() >= 4000) return 0;
+    if (layerMips_.size() >= 4000) return 0;
     return makeLayer(name, -1);
 }
 
@@ -359,7 +384,7 @@ std::uint16_t BlockModels::makeLayer(const std::string& name, int replace) const
     if (rw > 0) {
         const auto own = pictures_.find(file);
         if (const auto bytes = own != pictures_.end() ? std::nullopt : resources_.readBytes(locationOf(file, "textures/", ".png")); bytes || own != pictures_.end()) {
-            if (const auto image = bytes ? decodePng(*bytes) : std::optional<Image>(own->second); image && !image->empty()) {
+            if (const auto image = bytes ? decodePng(*bytes) : std::optional<Image>(own->second.image); image && !image->empty()) {
                 const double s = std::min(1.0, static_cast<double>(tile_) / std::max(rw, rh));
                 const int w = std::max(1, static_cast<int>(std::lround(rw * s))), h = std::max(1, static_cast<int>(std::lround(rh * s)));
                 tile = blank(tile_, 0);
@@ -398,7 +423,7 @@ std::uint16_t BlockModels::makeLayer(const std::string& name, int replace) const
         falcon::log::line("block texture %s not found\n", name.c_str());
         tile = missingTile(tile_);
     }
-    const auto layer = static_cast<std::uint16_t>(replace >= 0 ? static_cast<std::size_t>(replace) : layers_.size());
+    const auto layer = static_cast<std::uint16_t>(replace >= 0 ? static_cast<std::size_t>(replace) : layerMips_.size());
     const RenderType kind = missing ? RenderType::Opaque : classify(tile);
     // The smaller mip levels, made the way the game makes them: each texture's .png.mcmeta says how ("dark_cutout" for leaves,
     // "strict_cutout" for flowers, "mean" for glass; nothing: cutout if it has transparent texels, else mean). Besides averaging in
@@ -452,13 +477,11 @@ std::uint16_t BlockModels::makeLayer(const std::string& name, int replace) const
     std::vector<Image> mips = generateMipLevels(std::move(tile), kMipLevels, strategy, alphaBias);
     if (replace >= 0) {
         layerTypes_[layer] = kind;
-        layers_[layer] = mips[0];
         layerMips_[layer] = std::move(mips);
         pendingFlag_.store(true, std::memory_order_release);
         return layer;
     }
     layerTypes_.push_back(kind);
-    layers_.push_back(mips[0]);
     layerMips_.push_back(std::move(mips));
     layerOf_[name] = layer;
     pendingFlag_.store(true, std::memory_order_release);
@@ -478,8 +501,7 @@ bool BlockModels::reload(const ResourceManager& next) {
         const auto image = file ? decodePng(*file) : std::nullopt;
         if (image && image->width > 0 && image->width <= 512 && image->width != tile_) {
             tile_ = image->width;
-            layers_[0] = missingTile(tile_);
-            layerMips_[0] = generateMipLevels(layers_[0], kMipLevels, MipmapStrategy::Mean);
+            layerMips_[0] = generateMipLevels(missingTile(tile_), kMipLevels, MipmapStrategy::Mean);
             arrayCapacity_ = 0;  // (a new array, every layer sent again)
             changed = true;
         }
@@ -517,12 +539,12 @@ RenderType BlockModels::layerType(std::uint16_t layer) const {
 
 Image BlockModels::layerImage(std::uint16_t layer) const {
     std::lock_guard<std::mutex> lock(textureMutex_);
-    return layer < layers_.size() ? layers_[layer] : missingTile(tile_);
+    return layer < layerMips_.size() ? layerMips_[layer][0] : missingTile(tile_);
 }
 
 std::size_t BlockModels::layerCount() const {
     std::lock_guard<std::mutex> lock(textureMutex_);
-    return layers_.size();
+    return layerMips_.size();
 }
 
 // FALCON_LOW_MEM: a worker holds the lock while it reads a picture off the card and decodes it, and the frame waited for that (16 to 22 ms on
@@ -536,21 +558,21 @@ void BlockModels::uploadPending() {
     if (!pendingFlag_.load(std::memory_order_acquire)) return;
     const auto lock = lockUnlessBusy(textureMutex_);
     if (!lock.owns_lock()) return;
-    if (static_cast<int>(layers_.size()) > arrayCapacity_) {
+    if (static_cast<int>(layerMips_.size()) > arrayCapacity_) {
         int capacity = std::max(256, arrayCapacity_);
-        while (capacity < static_cast<int>(layers_.size())) capacity *= 2;
+        while (capacity < static_cast<int>(layerMips_.size())) capacity *= 2;
         array_ = TextureArray2D(tile_, capacity);
         array_.setMaxLevel(mipmapLevels_);
         arrayCapacity_ = capacity;
         uploaded_ = 0;
     }
-    for (std::size_t i = uploaded_; i < layers_.size(); ++i) {
-        array_.setLayer(static_cast<int>(i), layers_[i]);
+    for (std::size_t i = uploaded_; i < layerMips_.size(); ++i) {
+        array_.setLayer(static_cast<int>(i), layerMips_[i][0]);
         array_.setLayerMips(static_cast<int>(i), layerMips_[i]);  // (the game's mip levels, not the GPU's box filter)
     }
-    for (const std::uint16_t i : replaced_) array_.setLayer(i, layers_[i]), array_.setLayerMips(i, layerMips_[i]);
+    for (const std::uint16_t i : replaced_) array_.setLayer(i, layerMips_[i][0]), array_.setLayerMips(i, layerMips_[i]);
     replaced_.clear();
-    uploaded_ = layers_.size();
+    uploaded_ = layerMips_.size();
     pendingFlag_.store(false, std::memory_order_release);
 }
 
@@ -871,7 +893,7 @@ std::pair<int, int> BlockModels::entityTextureSize(const std::string& texture) c
         size = {-1, -1};
         {
             std::lock_guard<std::mutex> lock(textureMutex_);
-            if (const auto own = pictures_.find(texture); own != pictures_.end()) return size = {own->second.width, own->second.width};  // (a skin, of which only the head's rows are kept)
+            if (const auto own = pictures_.find(texture); own != pictures_.end()) return size = {own->second.image.width, own->second.image.width};  // (a skin, of which only the head's rows are kept)
         }
         if (const auto bytes = resources_.readBytes(locationOf(texture, "textures/", ".png"))) {
             if (const auto image = decodePng(*bytes); image && !image->empty()) size = {image->width, image->height};
@@ -948,7 +970,10 @@ void BlockModels::appendEntityQuads(const EntityPart& part, const std::string& t
                 const double s = std::min(1.0, static_cast<double>(tile_) / std::max(pw, ph));
                 const double tw = std::max(1L, std::lround(pw * s)) / static_cast<double>(tile_), th = std::max(1L, std::lround(ph * s)) / static_cast<double>(tile_);
                 ModelQuad quad;
-                quad.layer = layerFor(pose.texture + "@" + std::to_string(rx0 + cx0) + "," + std::to_string(ry0 + cy0) + "," + std::to_string(pw) + "," + std::to_string(ph));
+                // A skin's head: its twelve faces are quarters of the skin's first four 16 x 16 squares, so those are its layers (not one for each face).
+                const bool quarter = pose.texture.starts_with("skin/") && pw <= 16 && ph <= 16;
+                const int qx = quarter ? (rx0 + cx0) % 16 : 0, qy = quarter ? (ry0 + cy0) % 16 : 0;
+                quad.layer = layerFor(pose.texture + "@" + std::to_string(rx0 + cx0 - qx) + "," + std::to_string(ry0 + cy0 - qy) + "," + std::to_string(quarter ? 16 : pw) + "," + std::to_string(quarter ? 16 : ph));
                 quad.type = layerType(quad.layer);
                 quad.tint = -1;
                 quad.shade = true;
@@ -958,6 +983,10 @@ void BlockModels::appendEntityQuads(const EntityPart& part, const std::string& t
                     const double sx = static_cast<double>(cs ? cx1 : cx0) / rw, ty = static_cast<double>(ct ? cy1 : cy0) / rh;
                     quad.pos[k] = lerpAt(sx, ty);
                     quad.uv[k] = {static_cast<float>(cs ? tw : 0.0), static_cast<float>(ct ? th : 0.0)};
+                    if (quarter) {  // (a hair inside: past its edge is the next face)
+                        const double in = 1.0 / 1024.0;
+                        quad.uv[k] = {static_cast<float>(static_cast<double>(qx) / tile_ + (cs ? tw - in : in)), static_cast<float>(static_cast<double>(qy) / tile_ + (ct ? th - in : in))};
+                    }
                 }
                 const auto sub = [](const std::array<float, 3>& a, const std::array<float, 3>& b) { return Vec3{double(a[0] - b[0]), double(a[1] - b[1]), double(a[2] - b[2])}; };
                 const Vec3 e1 = sub(quad.pos[1], quad.pos[0]), e2 = sub(quad.pos[2], quad.pos[0]);
@@ -1639,7 +1668,7 @@ bool BlockModels::fillTints(const std::shared_ptr<const BiomeGrid>* biomes, int 
                         g = ((g & 0xFEFEFE) + 0x28340A) >> 1;
                     } else if (c.grassModifier == static_cast<std::uint8_t>(worldgen::GrassColorModifier::Swamp)) {
                         const double n = noise.biomeInfo((originX + bx) * 0.0225, (originZ + bz) * 0.0225);
-                        g = n < -0.1 ? 0x4C3A0Au : 0x6A7039u;
+                        g = n < -0.1 ? 0x4C763Cu : 0x6A7039u;
                     }
                     for (int k = 0; k < 3; ++k) {
                         const int shift = 16 - 8 * k;

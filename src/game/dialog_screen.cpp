@@ -1,6 +1,8 @@
 #include "falcon/game/dialog_screen.hpp"
 
+#include "falcon/assets/snbt.hpp"
 #include "falcon/game/chat_screen.hpp"
+#include "falcon/game/command_data.hpp"
 #include "falcon/game/game_session.hpp"
 #include "falcon/game/item_render.hpp"
 #include "falcon/platform/clipboard.hpp"
@@ -61,6 +63,16 @@ std::vector<const json*> each(const json& list) {
 
 }  // namespace
 
+json dialogJson(const NbtTag& dialog) {
+    const std::function<NbtTag(const NbtTag&)> kept = [&](const NbtTag& tag) {
+        NbtTag out = tag;
+        for (auto& [key, value] : out.fields) value = key == "payload" || key == "additions" ? NbtTag::ofString(toSnbt(value)) : kept(value);
+        for (NbtTag& value : out.items) value = kept(value);
+        return out;
+    };
+    return nbtToJson(kept(dialog));
+}
+
 DialogScreen::DialogScreen(ScreenNavigator& navigator, ScreenServices& services, std::shared_ptr<const json> dialog)
     : Screen(navigator), services_(services), dialog_(std::move(dialog)), escape_(flag(*dialog_, "can_close_with_escape", true)), pause_(flag(*dialog_, "pause", true)) {
     for (const json* input : each(at(*dialog_, "inputs"))) {
@@ -109,8 +121,33 @@ void DialogScreen::press(const json& action) {
     const std::string type = bare(word(action, "type")), after = word(*dialog_, "after_action", "close");
     GameSession* session = services_.session;
     const auto close = [&] {
-        if (after != "none") navigator_.pop();  // ponytail: wait_for_response waits for a server's answer; there is none to wait for here
+        if (after == "none") return;
+        navigator_.pop();
+        if (after != "wait_for_response" || session == nullptr || !session->isRemote()) return;  // (in a world of one's own there is no answer to wait for)
+        // WaitingForResponseScreen: up until the server shows another or clears it. ponytail: its button works at once, the game's after five seconds
+        navigator_.push(std::make_unique<DialogScreen>(navigator_, services_, std::make_shared<const json>(json{{"type", "notice"}, {"title", {{"translate", "gui.waitingForResponse.title"}}}, {"pause", false}, {"action", {{"label", {{"translate", "gui.back"}}}}}})));
     };
+    if (type == "custom" || type == "dynamic/custom") {  // for the server to know what to do with
+        std::optional<NbtTag> payload = parseSnbt(word(action, type == "custom" ? "payload" : "additions"));
+        if (type == "dynamic/custom") {  // CustomAll: with every input's value
+            if (!payload || payload->type != NbtTag::Type::Compound) payload = NbtTag::compound();
+            for (const json* input : each(at(*dialog_, "inputs"))) {
+                const std::string key = word(*input, "key"), kind = bare(word(*input, "type"));
+                NbtTag value = NbtTag::ofString(values_[key]);
+                if (kind == "boolean") value = NbtTag::ofBool(values_[key] == word(*input, "on_true", "true"));
+                if (kind == "number_range") {
+                    value = NbtTag();
+                    value.type = NbtTag::Type::Float;
+                    value.real = std::atof(values_[key].c_str());
+                }
+                payload->put(key, std::move(value));
+            }
+        }
+        const std::string id = word(action, "id");
+        close();
+        if (session != nullptr) session->customClick(id.find(':') == std::string::npos ? "minecraft:" + id : id, payload ? &*payload : nullptr);
+        return;
+    }
     if (type == "run_command" || type == "dynamic/run_command") {
         std::string command = type == "run_command" ? word(action, "command") : fillTemplate(word(action, "template"), values_);
         if (!command.empty() && command[0] != '/') command = "/" + command;
@@ -254,6 +291,9 @@ void DialogScreen::init() {
     std::vector<std::pair<const json*, std::shared_ptr<const json>>> buttons;  // an action button, or a dialog to open
     if (kind == "multi_action") {
         for (const json* b : each(at(d, "actions"))) buttons.push_back({b, nullptr});
+    } else if (kind == "server_links" && services_.session != nullptr) {
+        links_ = std::make_shared<const json>(services_.session->serverLinkButtons());
+        for (const json& b : *links_) buttons.push_back({&b, nullptr});
     } else if (kind == "dialog_list" && services_.session != nullptr) {
         for (const json* v : each(at(d, "dialogs"))) {
             if (v->is_object()) buttons.push_back({nullptr, std::make_shared<const json>(*v)});
@@ -272,7 +312,7 @@ void DialogScreen::init() {
                            int total = 0;
                            const int most = (room - 2 * (columns - 1)) / columns;
                            for (std::size_t i = first; i < last; ++i) {
-                               wide.push_back(std::min(most, buttons[i].first != nullptr ? whole(*buttons[i].first, "width", 150) : whole(d, "button_width", 150)));
+                               wide.push_back(std::min(most, buttons[i].first != nullptr ? whole(*buttons[i].first, "width", whole(d, "button_width", 150)) : whole(d, "button_width", 150)));
                                total += wide.back() + (i > first ? 2 : 0);
                            }
                            int x = middle - total / 2;
@@ -340,6 +380,13 @@ void DialogScreen::init() {
 }
 
 void DialogScreen::render(GuiGraphics& g, int mouseX, int mouseY, const FrameTime& time) {
+    // FALCON_TEST_DIALOG=1: the first dialog's first action is pressed (a test aid, for a machine with no hands on it).
+    static bool testPress = std::getenv("FALCON_TEST_DIALOG") != nullptr;
+    if (testPress && !each(at(*dialog_, "actions")).empty()) {
+        testPress = false;
+        press(at(*each(at(*dialog_, "actions")).front(), "action"));
+        return;
+    }
     ui().drawBackdrop(g, width_, height_, time.deltaTicks);
     for (const Line& line : lines_) drawLegacy(g, line.text, static_cast<float>(line.x), static_cast<float>(line.y), 255u);
     if (services_.session != nullptr) {

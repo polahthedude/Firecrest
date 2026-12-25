@@ -230,6 +230,7 @@ struct Run {  // what the feature run of one 3 x 3 wrote
     // after the neighbours' runs: those saw plain terrain where the structure stands (a tuff blob from the next chunk went through a
     // stronghold's portal frames), and in the game the structure is there before their ores and its blocks are not ore targets.
     std::vector<Write> owned;
+    std::vector<Write> joins;  // of those, the fences, walls, panes and stairs at the chunk's border (DecorationRegion::borderJoins; `block`: unused)
     std::vector<DecorationRegion::Loot> loot;
     std::vector<DecorationRegion::Gateway> gateways;
 };
@@ -465,6 +466,7 @@ bool writeRun(const Run& r, Bytes& out) {
     out.putVec(r.blocks);
     out.putPages(r.writes);
     out.putVec(r.owned);
+    out.putVec(r.joins);
     if (!putLoot(out, r.loot)) return false;
     return putGateways(out, r.gateways);
 }
@@ -473,6 +475,7 @@ std::shared_ptr<const Run> readRun(Bytes& in) {
     in.getVec(r->blocks);
     in.getPages(r->writes);
     in.getVec(r->owned);
+    in.getVec(r->joins);
     getLoot(in, r->loot);
     getGateways(in, r->gateways);
     return in.bad ? nullptr : r;
@@ -670,6 +673,9 @@ std::shared_ptr<const Run> WorldPipeline::Impl::runOf(int cx, int cz, bool wait)
                 const int lx = static_cast<int>(key >> 28), lz = static_cast<int>((key >> 24) & 15), y = static_cast<int>(key & 0xFFFFFF) + kMinY;
                 run->add(run->owned, lx, y, lz, region->get(cx * 16 + lx, y, cz * 16 + lz));
             }
+        }
+        for (const auto& [x, y, z] : region->borderJoins()) {
+            if (x >> 4 == cx && z >> 4 == cz && y >= kMinY && y < kMaxY) run->joins.push_back({static_cast<std::uint32_t>(x & 15), static_cast<std::uint32_t>(z & 15), static_cast<std::uint32_t>(y - kMinY), 0});
         }
         run->loot = region->loot();
         run->gateways = region->gateways();
@@ -1085,6 +1091,48 @@ static void bubbleColumns(Chunk& chunk, const BlockRegistry& registry) {
     }
 }
 
+// A template that goes on in the next chunk was placed there by that chunk's run, which this one's did not see: what joins across the border looks once
+// more, now that both are there (in the game the later chunk's updateShapeAtEdge does it). From the top down: a wall is tall where the one above is.
+template <typename Impl>
+static void joinAcross(Chunk& chunk, int chunkX, int chunkZ, const Run& own, Impl& m) {
+    if (own.joins.empty() || m.support == nullptr) return;
+    std::array<std::shared_ptr<const Run>, 9> runs;
+    std::array<std::shared_ptr<const Terrain>, 9> terrains;
+    const auto placed = [&](int x, int y, int z) -> std::optional<Block> {  // (what the structures of the chunk that holds it put there)
+        const int cx = x >> 4, cz = z >> 4;
+        auto& run = runs[static_cast<std::size_t>((cx - chunkX + 1) + 3 * (cz - chunkZ + 1))];
+        if (!run) run = m.runOf(cx, cz);
+        const auto key = [](const Run::Write& w) { return (static_cast<std::uint32_t>(w.x) << 28) | (static_cast<std::uint32_t>(w.z) << 24) | static_cast<std::uint32_t>(w.y); };
+        const std::uint32_t wanted = (static_cast<std::uint32_t>(x & 15) << 28) | (static_cast<std::uint32_t>(z & 15) << 24) | static_cast<std::uint32_t>(y - kMinY);
+        const auto it = std::lower_bound(run->owned.begin(), run->owned.end(), wanted, [&](const Run::Write& w, std::uint32_t k) { return key(w) < k; });
+        if (it == run->owned.end() || key(*it) != wanted) return std::nullopt;
+        return run->blocks[it->block];
+    };
+    const BlockSupport::Reader read = [&](int x, int y, int z) {
+        if (y < kMinY || y >= kMaxY) return Block::Air;
+        if (x >> 4 == chunkX && z >> 4 == chunkZ) return chunk.at(x & 15, y, z & 15);
+        if (const auto b = placed(x, y, z)) return *b;
+        auto& t = terrains[static_cast<std::size_t>(((x >> 4) - chunkX + 1) + 3 * ((z >> 4) - chunkZ + 1))];
+        if (!t) t = m.terrainOf(x >> 4, z >> 4);
+        return t->chunk->at(x & 15, y, z & 15);
+    };
+    std::vector<Run::Write> joins = own.joins;
+    std::sort(joins.begin(), joins.end(), [](const Run::Write& a, const Run::Write& b) { return a.y > b.y; });
+    for (const Run::Write& w : joins) {
+        const int x = chunkX * 16 + static_cast<int>(w.x), y = static_cast<int>(w.y) + kMinY, z = chunkZ * 16 + static_cast<int>(w.z);
+        const bool across = (w.x == 0 && placed(x - 1, y, z)) || (w.x == 15 && placed(x + 1, y, z)) || (w.z == 0 && placed(x, y, z - 1)) || (w.z == 15 && placed(x, y, z + 1));
+        const Block before = read(x, y, z);
+        if (!across || !m.support->joins(before)) continue;
+        const Block now = m.support->withConnections(before, x, y, z, read);
+        if (now == before) continue;
+        SectionPtr& section = chunk.sections[static_cast<std::size_t>((y - kMinY) >> 4)];
+        SectionBuilder builder;
+        builder.load(section);
+        builder.set(x & 15, (y - kMinY) & 15, z & 15, now);
+        section = builder.build();
+    }
+}
+
 std::shared_ptr<Chunk> WorldPipeline::generate(int chunkX, int chunkZ, worldgen::ChunkExtras& extras) const {
     Impl& m = *impl_;
     for (int i = 0; i < 9; ++i) (void)m.runOf(chunkX + i % 3 - 1, chunkZ + i / 3 - 1, false);  // (first the runs nobody is making, then wait for the rest)
@@ -1138,6 +1186,7 @@ std::shared_ptr<Chunk> WorldPipeline::generate(int chunkX, int chunkZ, worldgen:
         }
         chunk->sections[static_cast<std::size_t>(sy)] = builder.build();
     }
+    joinAcross(*chunk, chunkX, chunkZ, *own, m);
     bubbleColumns(*chunk, *m.registry);
     extras = t->extras;
     extras.loot = std::move(loot);

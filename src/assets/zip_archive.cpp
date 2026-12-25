@@ -26,6 +26,12 @@ constexpr std::uint32_t kEndOfCentralDirectory = 0x06054b50;
 constexpr std::uint32_t kCentralHeader = 0x02014b50;
 constexpr std::uint32_t kLocalHeader = 0x04034b50;
 
+std::uint64_t hashOf(const std::string& name) {  // (FNV-1a)
+    std::uint64_t h = 14695981039346656037ull;
+    for (const char c : name) h = (h ^ static_cast<unsigned char>(c)) * 1099511628211ull;
+    return h;
+}
+
 }  // namespace
 
 // A zip that is read from its file piece by piece.
@@ -91,43 +97,69 @@ bool ZipArchive::readEntries() {
     }
     if (eocd == std::string::npos) return false;
 
-    const std::size_t count = u16(end, eocd + 10);
-    const std::size_t first = u32(end, eocd + 16), size = lowest + eocd >= first ? lowest + eocd - first : 0;
-    const unsigned char* data = bytes(first, size, room);
-    if (data == nullptr) return false;
-    std::size_t pos = 0;
-    entries_.reserve(std::min(count, size / 46));
-    for (std::size_t i = 0; i < count; ++i) {
-        if (pos + 46 > size || u32(data, pos) != kCentralHeader) return false;
+    tableCount_ = u16(end, eocd + 10);  // (65535: that many or more)
+    table_ = u32(end, eocd + 16);
+    tableSize_ = std::min<std::size_t>(u32(end, eocd + 12), lowest + eocd >= table_ ? lowest + eocd - table_ : 0);
+    if (!eachEntry([this](std::string&& name, const Entry& e) {
+            entries_.push_back(e);
+            entries_.back().name = hashOf(name);
+        })) return false;
+    std::sort(entries_.begin(), entries_.end(), [](const Entry& x, const Entry& y) { return x.name != y.name ? x.name < y.name : x.localOffset < y.localOffset; });
+    return true;
+}
+
+bool ZipArchive::eachEntry(const std::function<void(std::string&& name, const Entry& entry)>& each) const {
+    constexpr std::size_t kPiece = 32 * 1024;
+    std::vector<unsigned char> room;
+    const unsigned char* data = nullptr;
+    std::size_t from = 0, have = 0, pos = 0;  // `data` is the table's bytes from `from` on, `have` of them
+    const auto need = [&](std::size_t n) {    // the n bytes at `pos`
+        if (n > tableSize_ - pos) return false;
+        if (data == nullptr || pos < from || pos + n > from + have) {
+            from = pos;
+            have = std::min(std::max(n, kPiece), tableSize_ - pos);
+            data = bytes(table_ + from, have, room);
+        }
+        return data != nullptr;
+    };
+    for (std::size_t i = 0; tableCount_ == 0xFFFF ? pos < tableSize_ : i < tableCount_; ++i) {
+        if (!need(46) || u32(data, pos - from) != kCentralHeader) return false;
+        const unsigned char* head = data + (pos - from);
         Entry e;
-        e.method = u16(data, pos + 10);
-        e.compressedSize = u32(data, pos + 20);
-        e.size = u32(data, pos + 24);
-        const std::size_t nameLen = u16(data, pos + 28);
-        const std::size_t extraLen = u16(data, pos + 30);
-        const std::size_t commentLen = u16(data, pos + 32);
-        e.localOffset = u32(data, pos + 42);
-        if (pos + 46 + nameLen > size) return false;
-        std::string name(reinterpret_cast<const char*>(data + pos + 46), nameLen);
+        e.method = u16(head, 10);
+        e.compressedSize = u32(head, 20);
+        e.size = u32(head, 24);
+        e.localOffset = u32(head, 42);
+        const std::size_t nameLen = u16(head, 28), after = std::size_t{u16(head, 30)} + u16(head, 32);
+        if (!need(46 + nameLen)) return false;
+        std::string name(reinterpret_cast<const char*>(data + (pos - from) + 46), nameLen);
         std::replace(name.begin(), name.end(), '\\', '/');  // some Windows tools write backslashes
-        if (!name.ends_with('/')) entries_.emplace(std::move(name), e);
-        pos += 46 + nameLen + extraLen + commentLen;
+        if (!name.ends_with('/')) each(std::move(name), e);
+        pos += 46 + nameLen + after;
+        if (pos > tableSize_) return i + 1 == tableCount_;
     }
     return true;
 }
 
+const ZipArchive::Entry* ZipArchive::find(const std::string& name) const {
+    const std::uint64_t hash = hashOf(name);
+    const auto it = std::lower_bound(entries_.begin(), entries_.end(), hash, [](const Entry& e, std::uint64_t h) { return e.name < h; });
+    return it != entries_.end() && it->name == hash ? &*it : nullptr;
+}
+
 std::optional<std::vector<unsigned char>> ZipArchive::read(const std::string& name) const {
-    const auto it = entries_.find(name);
-    if (it == entries_.end()) return std::nullopt;
-    const Entry& e = it->second;
+    const Entry* found = find(name);
+    if (found == nullptr) return std::nullopt;
+    const Entry& e = *found;
     constexpr std::uint32_t kMost = 64u << 20;  // (no picture, sound or list is near it: a zip made to fill the memory is)
     if (e.size > kMost) return std::nullopt;
 
     std::vector<unsigned char> room;
     const std::size_t local = e.localOffset;
-    const unsigned char* header = bytes(local, 30, room);
+    const unsigned char* header = bytes(local, 30 + name.size(), room);
     if (header == nullptr || u32(header, 0) != kLocalHeader) return std::nullopt;
-    const std::size_t start = local + 30 + u16(header, 26) + u16(header, 28);
+    const std::size_t nameLen = u16(header, 26), start = local + 30 + nameLen + u16(header, 28);
+    if (nameLen != name.size() || !std::equal(name.begin(), name.end(), header + 30, [](char a, unsigned char b) { return a == (b == '\\' ? '/' : static_cast<char>(b)); })) return std::nullopt;
     const unsigned char* payload = bytes(start, e.compressedSize, room);
     if (payload == nullptr) return std::nullopt;
 
@@ -144,7 +176,7 @@ std::optional<std::vector<unsigned char>> ZipArchive::read(const std::string& na
 std::vector<std::string> ZipArchive::entryNames() const {
     std::vector<std::string> names;
     names.reserve(entries_.size());
-    for (const auto& entry : entries_) names.push_back(entry.first);
+    (void)eachEntry([&](std::string&& name, const Entry&) { names.push_back(std::move(name)); });
     std::sort(names.begin(), names.end());
     return names;
 }

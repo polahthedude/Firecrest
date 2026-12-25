@@ -206,6 +206,8 @@ private:
     const ResourceManager* resources_ = nullptr;
     std::filesystem::path dataDir_;
     std::map<std::string, Loaded> loaded_;
+    std::optional<EntityPart> wings_, babyWings_;  // elytra, read the first time a mob or stand wears them
+    bool wingsTried_ = false;
     Texture2D glint_;  // misc/enchanted_glint_armor, read the first time a mob wears enchanted armour
     bool glintTried_ = false;
     std::map<std::string, std::unique_ptr<Texture2D>> armorTextures_;  // "humanoid/iron" -> its picture (null: none)

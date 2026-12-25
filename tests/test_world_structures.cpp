@@ -102,7 +102,7 @@ int testStructureLoot(const std::filesystem::path& dataDir, const std::filesyste
             }
         }
         std::printf("  100 finished chunks hash to %016llx, %d budding amethyst, %d trunks cut by leaves\n", static_cast<unsigned long long>(h), amethyst, cut);
-        check(amethyst > 0 && h == 0x4fb6b47ea2a6c309ull, "the blocks are not as before", "100 finished chunks");
+        check(amethyst > 0 && h == 0x9cee3243682a9a0bull, "the blocks are not as before", "100 finished chunks");
     }
     // Two mineshafts over one chunk: the order the game saved them in (seed 12345, chunks 206,-138 and -3,12 and 66,48).
     check(startOrder({{201, -138}, {204, -139}}) == std::vector<std::size_t>{0, 1} && startOrder({{204, -139}, {201, -138}}) == std::vector<std::size_t>{1, 0} &&
@@ -126,6 +126,14 @@ int testStructureLoot(const std::filesystem::path& dataDir, const std::filesyste
         }
         std::printf("  3 Ice Caves chunks hash to %016llx\n", static_cast<unsigned long long>(h));
         check(h == 0x3186502977e3d087ull, "the blocks are not the game's", "3 Ice Caves chunks");
+        h = 1469598103934665603ull;  // the pale garden and a grove beside it, the same way: moss carpets up the trunks, emeralds
+        for (const auto& [cx, cz] : {std::pair{6, -38}, std::pair{12, -38}, std::pair{12, -29}, std::pair{24, -26}}) {
+            const auto chunk = pipeline->featuresAlone(cx, cz);
+            for (int y = kMinY; y < kMaxY; ++y)
+                for (int i = 0; i < 256; ++i) h = (h ^ static_cast<std::uint64_t>(chunk->at(i & 15, y, i >> 4))) * 1099511628211ull;
+        }
+        std::printf("  4 pale garden chunks hash to %016llx\n", static_cast<unsigned long long>(h));
+        check(h == 0xbdf6f88d11838eb4ull, "the blocks are not the game's", "4 pale garden chunks");
     }
     if (const auto hut = pipeline->locate(pipeline->structures().structuresNamed("minecraft:swamp_hut"), 0, 64, 0)) {  // a swamp hut's witch and her cat
         std::set<std::string> who;

@@ -1,5 +1,6 @@
 // The commands about data packs and their functions, advancements, recipes, attributes, the clock, forced chunks, biomes and the like, and the predicates the commands ask.
 #include "command_runner.hpp"
+#include "falcon/game/dialog_screen.hpp"
 #include "falcon/util/log.hpp"
 #include "falcon/world/level_summary.hpp"
 #include "falcon/world/world_pipeline.hpp"
@@ -1290,6 +1291,7 @@ std::string GameSession::componentText(const json& component) {
 // The dialogs a dialog_list shows: ids, a list of them or a #tag.
 std::vector<std::string> GameSession::dialogsNamed(const std::string& idOrTag) {
     if (idOrTag.empty() || idOrTag[0] != '#') return {full(idOrTag)};
+    if (remote_) return remote_->dialogTag(full(idOrTag.substr(1)));
     std::vector<std::string> out;
     std::string path = full(idOrTag.substr(1));
     std::ifstream in(dataRoot_ / "data" / path.substr(0, path.find(':')) / "tags" / "dialog" / (path.substr(path.find(':') + 1) + ".json"), std::ios::binary);
@@ -1303,9 +1305,31 @@ std::vector<std::string> GameSession::dialogsNamed(const std::string& idOrTag) {
 
 // A dialog by its id, for one that leads to another.
 std::shared_ptr<const json> GameSession::dialogNamed(const std::string& id) {
+    if (remote_) {  // (the server's own)
+        const NbtTag* dialog = remote_->dialog(full(id));
+        return dialog != nullptr ? std::make_shared<const json>(dialogJson(*dialog)) : nullptr;
+    }
     CommandRunner runner{*this, {}, {}, {}};
     auto dialog = runner.dataArgument("dialog", id);
     return dialog && dialog->is_object() ? std::make_shared<const json>(std::move(*dialog)) : nullptr;
+}
+
+json GameSession::serverLinkButtons() const {
+    json out = json::array();
+    if (!remote_) return out;
+    for (const net::ServerLink& link : remote_->links()) {
+        out.push_back({{"label", link.key.empty() ? nbtToJson(link.label) : json{{"translate", link.key}}}, {"action", {{"type", "open_url"}, {"url", link.url}}}});
+    }
+    return out;
+}
+
+// PauseScreen's own button and Minecraft.openQuickActions: one dialog of the tag is shown itself, more of them as a list; without any, the pause menu has the server's links.
+std::shared_ptr<const json> GameSession::dialogForMenu(const std::string& tag) {
+    const std::vector<std::string> ids = dialogsNamed("#" + tag);
+    if (ids.size() == 1) return dialogNamed(ids.front());
+    if (ids.size() > 1) return std::make_shared<const json>(json{{"type", "dialog_list"}, {"title", {{"translate", tag == "pause_screen_additions" ? "menu.custom_options.title" : "menu.quick_actions.title"}}}, {"external_title", {{"translate", "menu.custom_options"}}}, {"dialogs", "#" + tag}, {"exit_action", {{"label", {{"translate", "gui.back"}}}}}});
+    if (tag != "pause_screen_additions" || !remote_ || remote_->links().empty()) return nullptr;
+    return std::make_shared<const json>(json{{"type", "server_links"}, {"title", {{"translate", "menu.server_links.title"}}}, {"external_title", {{"translate", "menu.server_links"}}}, {"exit_action", {{"label", {{"translate", "gui.back"}}}}}});
 }
 
 // More commands, by name; false when it is none of them.

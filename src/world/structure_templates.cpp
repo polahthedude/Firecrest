@@ -95,35 +95,31 @@ std::shared_ptr<const StructureTemplate> StructureSystem::Impl::templateNamed(co
                 const auto parsed = registry->parse(text);
                 palette.push_back(parsed.value_or(Block::Air));
             }
-            struct Entry {
-                std::array<int, 3> pos;
-                Block state;
-                const TemplateNbt* nbt;
+            // Full blocks, then other blocks, then block entities, each from the bottom up: put into the list itself, as a second one of a big room
+            // wanted 500 KB in one piece.
+            const auto kindOf = [&](const Raw& r, Block state) -> std::size_t {
+                return r.nbt.bytes ? 2 : stateId(state) < tables->fullBlock.size() && tables->fullBlock[stateId(state)] ? 0 : 1;
             };
-            std::array<std::vector<Entry>, 3> lists;  // full blocks, other blocks, block entities
-            std::array<std::size_t, 3> counts{};
-            const auto listOf = [&](const Raw& r) {
-                const Block state = r.state >= 0 && static_cast<std::size_t>(r.state) < palette.size() ? palette[static_cast<std::size_t>(r.state)] : Block::Air;
-                return std::pair<int, Block>(r.nbt.bytes ? 2 : (stateId(state) < tables->fullBlock.size() && tables->fullBlock[stateId(state)] ? 0 : 1), state);
+            const auto stateOf = [&](const Raw& r) {
+                return r.state >= 0 && static_cast<std::size_t>(r.state) < palette.size() ? palette[static_cast<std::size_t>(r.state)] : Block::Air;
             };
-            for (const Raw& r : raw) ++counts[static_cast<std::size_t>(listOf(r).first)];
-            for (std::size_t i = 0; i < 3; ++i) lists[i].reserve(counts[i]);
-            for (const Raw& r : raw) {
-                const auto [list, state] = listOf(r);
-                lists[static_cast<std::size_t>(list)].push_back({r.pos, state, &r.nbt});
-            }
+            const auto below = [](const auto& a, const auto& b) { return std::tie(a.pos[1], a.pos[0], a.pos[2]) < std::tie(b.pos[1], b.pos[0], b.pos[2]); };
             std::vector<TemplateBlock>& out = t->palettes.emplace_back();
             out.reserve(raw.size());
-            std::vector<TemplateNbt>& nbts = t->nbts.emplace_back();
-            for (auto& list : lists) {
-                std::stable_sort(list.begin(), list.end(), [](const Entry& a, const Entry& b) {
-                    return std::tie(a.pos[1], a.pos[0], a.pos[2]) < std::tie(b.pos[1], b.pos[0], b.pos[2]);
-                });
-                for (const Entry& e : list) {
-                    out.push_back({{static_cast<std::uint8_t>(e.pos[0]), static_cast<std::uint8_t>(e.pos[1]), static_cast<std::uint8_t>(e.pos[2])}, e.state});
-                    if (e.nbt->bytes) nbts.push_back(*e.nbt);
+            std::vector<const Raw*> entities;
+            for (std::size_t kind = 0; kind < 3; ++kind) {
+                const auto first = static_cast<std::ptrdiff_t>(out.size());
+                for (const Raw& r : raw) {
+                    const Block state = stateOf(r);
+                    if (kindOf(r, state) != kind) continue;
+                    out.push_back({{static_cast<std::uint8_t>(r.pos[0]), static_cast<std::uint8_t>(r.pos[1]), static_cast<std::uint8_t>(r.pos[2])}, state});
+                    if (kind == 2) entities.push_back(&r);
                 }
+                std::stable_sort(out.begin() + first, out.end(), below);
             }
+            std::stable_sort(entities.begin(), entities.end(), [&](const Raw* a, const Raw* b) { return below(*a, *b); });
+            std::vector<TemplateNbt>& nbts = t->nbts.emplace_back();
+            for (const Raw* r : entities) nbts.push_back(r->nbt);
             out.shrink_to_fit();
         };
         if (const NbtTag* palettes = root->get("palettes")) {
@@ -641,15 +637,23 @@ bool placeTemplate(const PieceWorld& w, const StructureTemplate& t, const std::a
         }
         toFill = std::move(remaining);
     }
-    // Every block looks at its neighbours once more (Block.updateFromNeighbourShapes). ponytail: only what joins or turns a corner (fences,
-    // panes, walls, stairs), and not the blocks beside the template (updateShapeAtEdge).
+    // The blocks beside the template and its own along that edge look at each other (updateShapeAtEdge), then every block of it at its neighbours once
+    // more (Block.updateFromNeighbourShapes). ponytail: the second look only for what joins or turns a corner (fences, panes, walls, stairs).
     if (s.support != nullptr && !settings.knownShape) {
         const BlockSupport::Reader read = [&w](int x, int y, int z) { return w.get(x, y, z); };
+        std::vector<std::array<int, 3>> placed;
+        placed.reserve(processed.size());
         for (const Placed& p : processed) {
             const auto at = placeOf(p.block);
-            if (!settings.box.isInside(at[0], p.y, at[2])) continue;
-            const Block before = w.get(at[0], p.y, at[2]);
-            if (const Block now = s.support->withConnections(before, at[0], p.y, at[2], read); now != before) w.set(at[0], p.y, at[2], now);
+            if (settings.box.isInside(at[0], p.y, at[2])) placed.push_back({at[0], p.y, at[2]});
+        }
+        s.support->updateShapeAtEdge(placed, read, [&w](int x, int y, int z, Block b) { w.set(x, y, z, b); });
+        for (const auto& at : placed) {
+            const Block before = w.get(at[0], at[1], at[2]);
+            if (!s.support->joins(before)) continue;
+            if (const Block now = s.support->withConnections(before, at[0], at[1], at[2], read); now != before) w.set(at[0], at[1], at[2], now);
+            const int lx = at[0] & 15, lz = at[2] & 15;
+            if (lx == 0 || lx == 15 || lz == 0 || lz == 15) w.region.addBorderJoin(at[0], at[1], at[2]);
         }
     }
     // StructureTemplate.addEntitiesToWorld: each entity whose block is in the box. ponytail: it stands in the middle of its block (the game

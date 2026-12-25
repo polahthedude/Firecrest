@@ -1195,6 +1195,18 @@ void WorldRenderer::remeshAll() {
     }
 }
 
+// ponytail: a chunk that is still packed (FALCON_LOW_MEM) or on its way keeps the biomes it was sent with
+void WorldRenderer::setChunkBiomes(ChunkPos pos, std::shared_ptr<const BiomeGrid> biomes) {
+    Chunk* chunk = level_.chunk(pos);
+    if (chunk == nullptr) return;
+    chunk->biomes = std::move(biomes);
+    const int pcx = playerChunkX_.load(), pcz = playerChunkZ_.load();
+    const std::vector<SectionKey> keys(meshRequested_.begin(), meshRequested_.end());
+    for (const SectionKey& key : keys) {  // (the neighbours too: the colours blend across the edge)
+        if (std::abs(key.x - pos.x) <= 1 && std::abs(key.z - pos.z) <= 1) requestSectionMesh(key, static_cast<float>((key.x - pcx) * (key.x - pcx) + (key.z - pcz) * (key.z - pcz)));
+    }
+}
+
 void WorldRenderer::setSmoothLighting(bool on) {
     if (on == smoothLighting_) return;
     smoothLighting_ = on;

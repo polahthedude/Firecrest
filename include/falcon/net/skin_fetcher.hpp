@@ -36,6 +36,7 @@ public:
     void request(const SkinInfo& info);
     // Forgets what was asked for (the pictures were let go of): it may be asked for again.
     void forget();
+    void forget(const std::string& hash);  // (this one's picture)
     // The skin of an account (its id with or without dashes): the session server is asked for the profile, then the picture. What anyone sees of an account is public.
     // A player's name does too (the account of that name is looked up first).
     void requestProfile(const std::string& idOrName);

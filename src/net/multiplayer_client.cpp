@@ -255,7 +255,7 @@ void MultiplayerClient::start(const std::string& host, int port, const std::stri
     hello.string(host);
     hello.u8(port >> 8);
     hello.u8(port);
-    hello.varint(2);  // the intention: log in
+    hello.varint(transferred_ ? 3 : 2);  // the intention: log in, or come from another server (ClientIntent)
     Writer login;
     login.string(username);
     login.uuid(selfId_);
@@ -432,7 +432,8 @@ void MultiplayerClient::handleLogin(const Packet& p, RemoteHandler& h) {
             connection_.send(config_out::CustomPayload, brand.data);
             break;
         }
-        default: break;  // (compression and the options are dealt with by the reader; cookies and plugin queries are not answered)
+        case login_in::CookieRequest: answerCookie(r, login_out::CookieResponse); break;
+        default: break;  // (compression and the options are dealt with by the reader; plugin queries are not answered)
     }
 }
 
@@ -463,6 +464,10 @@ void MultiplayerClient::handleConfiguration(const Packet& p, RemoteHandler& h) {
             const bool paintings = registry == "minecraft:painting_variant", enchantments = registry == "minecraft:enchantment";
             const bool dimensionTypes = registry == "minecraft:dimension_type";
             const bool clocks = registry == "minecraft:world_clock", patterns = registry == "minecraft:banner_pattern", biomes = registry == "minecraft:worldgen/biome", songs = registry == "minecraft:jukebox_song", chats = registry == "minecraft:chat_type";
+            std::vector<std::string>* kept = registry.ends_with("_variant") && !paintings ? &registryNames_[registry.substr(registry.find(':') + 1)] : nullptr;
+            if (kept != nullptr) kept->clear();
+            const bool dialogs = registry == "minecraft:dialog";
+            if (dialogs) dialogs_.clear();
             if (chats) chatTypes_.clear();
             if (clocks) worldClocks_.clear();
             if (songs) jukeboxSongs_.clear();
@@ -474,6 +479,7 @@ void MultiplayerClient::handleConfiguration(const Packet& p, RemoteHandler& h) {
             for (int i = 0; i < n && r.ok; ++i) {
                 const std::string entryName = r.string();
                 if (enchantments) enchantments_.push_back(entryName);
+                if (kept != nullptr) kept->push_back(entryName.starts_with("minecraft:") ? entryName.substr(10) : entryName);
                 if (clocks) worldClocks_.push_back(entryName);
                 if (songs) jukeboxSongs_.push_back(entryName);
                 if (patterns) componentIds_.bannerPatterns.push_back(entryName);
@@ -482,6 +488,7 @@ void MultiplayerClient::handleConfiguration(const Packet& p, RemoteHandler& h) {
                 const bool hasData = r.boolean();
                 if (hasData) data = readNetworkNbt(r);
                 if (chats) chatTypes_.push_back(chatDecorationOf(data));
+                if (dialogs) dialogs_.emplace_back(entryName, data);
                 if (dimensionTypes) dimensionTypes_.push_back({static_cast<int>(data.getInt("min_y", -64)), static_cast<int>(data.getInt("height", 384)), static_cast<int>(data.getInt("has_skylight", 1))});
                 if (paintings && r.ok) {
                     PaintingVariantInfo info;
@@ -512,7 +519,19 @@ void MultiplayerClient::handleConfiguration(const Packet& p, RemoteHandler& h) {
             if (!commands_.read(r)) falcon::log::line("the server's command tree could not be read: commands with messages go unsigned\n");
             break;
         case config_in::UpdateTags: readTags(r); break;
-        default: break;  // features, links ... are not needed to stand in a world
+        case config_in::CookieRequest: answerCookie(r, config_out::CookieResponse); break;
+        case config_in::StoreCookie: storeCookie(r); break;
+        case config_in::Transfer: readTransfer(r, h); break;
+        case config_in::ServerLinks: readLinks(r); break;
+        case config_in::ShowDialog: {  // (no registries yet: always written out)
+            const NbtTag dialog = readNetworkNbt(r);
+            if (r.ok && h.dialog) h.dialog(dialog);
+            break;
+        }
+        case config_in::ClearDialog:
+            if (h.dialogGone) h.dialogGone();
+            break;
+        default: break;  // features ... are not needed to stand in a world
     }
 }
 
@@ -747,6 +766,7 @@ void MultiplayerClient::tickPlayers() {
         }
         if (p.hurtTime > 0) --p.hurtTime;
         if (p.dying) ++p.deathTime;
+        ++p.poseTicks;
         // LivingEntity.calculateEntityAnimation: how far it walked this tick sets how hard the legs swing
         p.walkSpeedO = p.walkSpeed;
         p.walkSpeed += (std::min(static_cast<float>(std::sqrt(dx * dx + dz * dz)) * 4.0f, 1.0f) - p.walkSpeed) * 0.4f;
@@ -1067,6 +1087,10 @@ void MultiplayerClient::handlePlay(const Packet& p, RemoteHandler& h) {
             const int entity = r.varint();
             const auto found = players_.find(entity);
             RemotePlayer* who = found != players_.end() ? &found->second : nullptr;
+            const std::string* kind = who != nullptr && !isPlayerEntity(*who) ? mobName(who->type) : nullptr;
+            const auto look = [&](int index, int value) {  // (RemotePlayer.looks)
+                if (kind != nullptr && r.ok && index >= 16 && static_cast<std::size_t>(index - 16) < who->looks.size()) who->looks[static_cast<std::size_t>(index - 16)] = value;
+            };
             while (r.ok) {
                 const int index = r.u8();
                 if (index == 0xFF || !r.ok) break;
@@ -1086,6 +1110,8 @@ void MultiplayerClient::handlePlay(const Packet& p, RemoteHandler& h) {
                         who->standFlags = value;
                     } else if (index == 16 && who != nullptr && isPlayerEntity(*who)) {
                         who->skinParts = value;
+                    } else {
+                        look(index, value);
                     }
                 } else if (entity == selfEntity_ && serializer == 1 && (index == 1 || index == 7)) {  // the player's own air and how long it has frozen
                     const int ticks = r.varint();
@@ -1097,6 +1123,7 @@ void MultiplayerClient::handlePlay(const Packet& p, RemoteHandler& h) {
                 } else if (serializer == 20) {  // the pose
                     const int pose = r.varint();
                     if (who != nullptr && r.ok && index == 6) {
+                        if (who->pose != pose) who->poseTicks = 0;
                         who->pose = pose;
                         who->sneaking = (who->entityFlags & 2) != 0 || pose == 5;
                     }
@@ -1113,9 +1140,33 @@ void MultiplayerClient::handlePlay(const Packet& p, RemoteHandler& h) {
                 } else if (serializer == 42) {  // the main arm: 0 is the left
                     const int arm = r.varint();
                     if (who != nullptr && r.ok && index == 15) who->mainArmLeft = arm == 0;
-                } else if (serializer == 1 && index == 18) {  // a pig's or strider's boost time (seen as entry 18 from a 26.3 server; anything else's is never asked for)
+                } else if (serializer == 1 && index == 18 && kind != nullptr && (*kind == "pig" || *kind == "strider")) {  // the time of its boost
                     const int ticks = r.varint();
-                    if (who != nullptr && r.ok) who->boostTicks = ticks;
+                    if (r.ok) who->boostTicks = ticks;
+                } else if (serializer == 3 && index == 9 && kind != nullptr) {  // a living thing's health
+                    const float health = r.f32();
+                    if (r.ok) who->health = health;
+                } else if (serializer == 3 && (index == 8 || index == 9) && kind != nullptr && *kind == "interaction") {  // Interaction's width and height
+                    const float size = r.f32();
+                    if (r.ok) (index == 8 ? who->boxWidth : who->boxHeight) = size;
+                } else if (serializer == 8 && index == 10 && kind != nullptr && *kind == "interaction") {
+                    who->answers = r.u8() != 0;
+                } else if (serializer == 13) {  // whose pet it is
+                    Uuid owner{};
+                    if (r.boolean()) owner = r.uuid();
+                    if (kind != nullptr && r.ok && index == 19) who->owner = owner;
+                } else if (serializer == 18) {  // VillagerData
+                    const int type = r.varint(), job = r.varint(), level = r.varint();
+                    if (kind != nullptr && r.ok) who->villager = {type, job, level};
+                } else if (serializer == 15 && index == 11 && kind != nullptr) {  // a cart's block
+                    const int state = r.varint();
+                    if (r.ok) who->cartBlock = state;
+                } else if (serializer == 8) {
+                    look(index, r.u8());
+                } else if (serializer == 1 && index >= 16) {
+                    look(index, r.varint());
+                } else if (serializer == 12 || serializer == 15 || (serializer >= 21 && serializer <= 32) || (serializer >= 35 && serializer <= 38)) {  // a direction, an optional block state, a variant, a state
+                    look(index, r.varint());
                 } else if (serializer == 1 && index == 10) {  // an item frame's rotation (8 is the way it faces, 9 its item)
                     const int rotation = r.varint();
                     if (who != nullptr && r.ok) who->frameRotation = rotation;
@@ -1530,6 +1581,7 @@ void MultiplayerClient::handlePlay(const Packet& p, RemoteHandler& h) {
                     if (status == 1 && *type == "rabbit") it->second.motion.play(MobClip::Hop, 15);
                     if (status == 4 && (*type == "iron_golem" || *type == "ravager" || *type == "hoglin" || *type == "zoglin")) it->second.motion.play(MobClip::Attack, 10);
                     if (status == 4 && *type == "creaking") it->second.motion.play(MobClip::Attack, 15);
+                    if (status == 4 && *type == "warden") it->second.motion.clip = MobClip::None, it->second.motion.play(MobClip::Attack, 7);  // (Warden.handleEntityEvent: from the start again)
                 }
                 if (status == 3) {
                     it->second.dying = true;

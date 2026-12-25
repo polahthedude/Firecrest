@@ -30,6 +30,9 @@ def main():
     a.add_argument('--online', action='store_true', help='the encrypted login of online mode, with a stand-in for the account service inside the server: start Falcon with FALCON_TEST_SKIP_SESSION_JOIN=1')
     args = a.parse_args()
     jdk = sorted(glob.glob('C:/Program Files/Java/jdk-25*/bin'))[-1]
+    global WORK
+    if args.port != 25599:
+        WORK += '-%d' % args.port  # (two can run side by side)
     shutil.rmtree(WORK, ignore_errors=True)
     os.makedirs(WORK + '/classes')
     paths = classpath()

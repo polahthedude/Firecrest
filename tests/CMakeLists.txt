@@ -82,7 +82,7 @@ target_sources(falcon_logic_tests PRIVATE test_logic_blockents.cpp)
 target_sources(falcon_logic_tests PRIVATE test_logic_map_markers.cpp)
 target_sources(falcon_logic_tests PRIVATE test_logic_mobgaps.cpp)
 target_sources(falcon_logic_tests PRIVATE test_logic_mobpose.cpp)
-target_sources(falcon_logic_tests PRIVATE test_logic_server.cpp)
+target_sources(falcon_logic_tests PRIVATE test_logic_server.cpp test_logic_server_use.cpp)
 target_link_libraries(falcon_logic_tests PRIVATE falcon::core falcon_warnings)
 add_test(NAME falcon_logic_tests COMMAND falcon_logic_tests)
 

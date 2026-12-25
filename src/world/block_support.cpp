@@ -1,5 +1,6 @@
 #include "falcon/world/block_support.hpp"
 
+#include <array>
 #include <cstdlib>
 #include <cstring>
 #include <nlohmann/json.hpp>
@@ -211,6 +212,17 @@ std::shared_ptr<const BlockSupport> BlockSupport::loadFromGameData(const fs::pat
     out->dryTag_ = tagBlocks(tagDir, registry, "supports_dry_vegetation");
     const std::vector<std::uint8_t> wooden = tagBlocks(tagDir, registry, "wooden_fences");
     for (std::size_t i = 0; i < n; ++i) out->join_[i] |= wooden[i] != 0 ? kWoodenFence : 0;
+    out->atEdge_.assign(n, 0);
+    static const std::set<std::string, std::less<>> kWaits = {"sugar_cane", "cactus", "bamboo", "kelp", "kelp_plant", "cave_vines", "cave_vines_plant", "twisting_vines",
+        "twisting_vines_plant", "weeping_vines", "weeping_vines_plant", "pointed_dripstone", "sulfur_spike", "icicle", "farmland", "dirt_path", "chorus_plant",
+        "chorus_flower", "scaffolding", "hanging_moss", "pale_hanging_moss"};
+    for (std::size_t i = 0; i < n; ++i) {
+        const Block b = registry.defaultState(static_cast<int>(i));
+        const StateInfo& state = registry.state(b);
+        const std::string& name = registry.blocks()[i].name;
+        const bool plain = state.has(kStateAir) || state.has(kStateOpaqueCube) || state.has(kStateLiquid) || name.ends_with("leaves");
+        out->atEdge_[i] = (plain && registry.get(b, "snowy").empty()) || kWaits.count(name) != 0 ? 0 : 1;  // (snowy: podzol a tree puts under snow)
+    }
     out->wallPostOverride_ = tagBlocks(tagDir, registry, "wall_post_override");
     for (const char* tag : {"supports_bamboo", "supports_big_dripleaf", "supports_cactus", "supports_chorus_flower", "supports_chorus_plant", "supports_cocoa", "support_override_cactus_flower",
                             "overrides_mushroom_light_requirement", "supports_lily_pad", "cannot_support_seagrass", "cannot_support_kelp", "supports_small_dripleaf", "supports_azalea",
@@ -528,6 +540,14 @@ Block BlockSupport::afterNeighborChange(Block block, int x, int y, int z, const 
         case Rule::Tripwire:
         case Rule::ChorusPlant:
         case Rule::Scaffolding: return withConnections(block, x, y, z, at);
+        case Rule::MossyCarpet: {  // (the upper piece goes with its last arm)
+            const Block now = mossyCarpetArms(block, x, y, z, at, false);
+            if (registry_->get(now, "bottom") == "true") return now;
+            for (const int d : kSideways) {
+                if (registry_->get(now, kFaces[d]) != "none") return now;
+            }
+            return commonBlocks().air;
+        }
         case Rule::Spike: {  // SpeleothemBlock.calculateSpeleothemThickness
             const std::string_view dir = registry_->get(block, "vertical_direction");
             const int tip = dir == "down" ? kDown : kUp;
@@ -551,6 +571,68 @@ Block BlockSupport::afterNeighborChange(Block block, int x, int y, int z, const 
         if (now != (snowy == "true")) return registry_->with(block, "snowy", now ? "true" : "false");
     }
     return block;
+}
+
+void BlockSupport::updateShapeAtEdge(const std::vector<std::array<int, 3>>& placed, const Reader& at, const std::function<void(int x, int y, int z, Block)>& set) const {
+    if (placed.empty()) return;
+    std::array<int, 3> least = placed[0], most = placed[0];
+    for (const auto& p : placed) {
+        for (std::size_t a = 0; a < 3; ++a) least[a] = std::min(least[a], p[a]), most[a] = std::max(most[a], p[a]);
+    }
+    const std::array<int, 3> size{most[0] - least[0] + 1, most[1] - least[1] + 1, most[2] - least[2] + 1};
+    const auto cell = [&](const std::array<int, 3>& p) { return static_cast<std::size_t>((p[0] * size[1] + p[1]) * size[2] + p[2]); };
+    std::vector<bool> full(static_cast<std::size_t>(size[0]) * static_cast<std::size_t>(size[1]) * static_cast<std::size_t>(size[2]), false);
+    for (const auto& p : placed) full[cell({p[0] - least[0], p[1] - least[1], p[2] - least[2]})] = true;
+    const auto look = [&](int x, int y, int z, int from) {  // (`from`: the way to the neighbour)
+        const Block b = at(x, y, z);
+        const std::size_t block = static_cast<std::size_t>(registry_->state(b).block);
+        if (atEdge_[block] == 0 || (rule_[block] == Rule::Vine && from == kDown)) return;
+        if (rule_[block] == Rule::Cocoa && registry_->get(b, "facing") != kFaces[from]) return;  // (a pod may hang on the dirt under the trunk)
+        if (const Block now = afterNeighborChange(b, x, y, z, at); now != b) set(x, y, z, now);
+    };
+    const auto edge = [&](const std::array<int, 3>& p, int d) {
+        const int x = p[0] + least[0], y = p[1] + least[1], z = p[2] + least[2];
+        look(x, y, z, d);
+        look(x + kDx[d], y + kDy[d], z + kDz[d], d ^ 1);
+    };
+    static constexpr struct {
+        std::size_t outer, inner, along;
+        int back;  // (the way back along it; the way on is back ^ 1)
+    } kPasses[3] = {{0, 1, 2, 5}, {2, 0, 1, 3}, {1, 2, 0, 1}};
+    for (const auto& pass : kPasses) {
+        std::array<int, 3> p{};
+        for (p[pass.outer] = 0; p[pass.outer] < size[pass.outer]; ++p[pass.outer]) {
+            for (p[pass.inner] = 0; p[pass.inner] < size[pass.inner]; ++p[pass.inner]) {
+                bool was = false;
+                for (int n = 0; n <= size[pass.along]; ++n) {
+                    p[pass.along] = n;
+                    const bool is = n < size[pass.along] && full[cell(p)];
+                    if (is && !was) edge(p, pass.back);
+                    if (was && !is) {
+                        --p[pass.along];
+                        edge(p, pass.back ^ 1);
+                    }
+                    was = is;
+                }
+            }
+        }
+    }
+}
+
+Block BlockSupport::mossyCarpetArms(Block carpet, int x, int y, int z, const Reader& at, bool anew) const {
+    const Block above = at(x, y + 1, z), below = at(x, y - 1, z);
+    const auto isCarpet = [&](Block b) { return registry_->state(b).block == registry_->state(carpet).block; };
+    const bool base = registry_->get(carpet, "bottom") == "true";
+    for (const int d : kSideways) {
+        std::string side = "none";
+        if (attaches(at(x + kDx[d], y, z + kDz[d]), d ^ 1)) side = anew || base ? "low" : std::string(registry_->get(carpet, kFaces[d]));
+        if (side == "low") {
+            if (isCarpet(above) && registry_->get(above, kFaces[d]) != "none" && registry_->get(above, "bottom") != "true") side = "tall";
+            if (!base && isCarpet(below) && registry_->get(below, kFaces[d]) == "none") side = "none";
+        }
+        carpet = registry_->with(carpet, kFaces[d], side);
+    }
+    return carpet;
 }
 
 Block BlockSupport::withConnections(Block block, int x, int y, int z, const Reader& at) const {

@@ -94,6 +94,17 @@ std::string componentValue(const std::string& text, std::string_view name) {
     return {};
 }
 
+std::string cooldownGroup(const ItemStack& stack) {
+    const auto entry = stack.components.empty() ? std::string() : componentValue(stack.components, "use_cooldown");
+    std::string group;
+    if (const std::size_t at = entry.find("cooldown_group"); at != std::string::npos) {
+        const std::size_t from = entry.find_first_not_of("\": ", at + 14), to = entry.find_first_of("\",} ", from);
+        if (from != std::string::npos) group = entry.substr(from, to == std::string::npos ? to : to - from);
+    }
+    if (group.starts_with("minecraft:")) group.erase(0, 10);
+    return group.empty() ? stack.type().name : group;
+}
+
 // The components without the named entries, and with `add` (name, value in SNBT) when given.
 std::string editComponents(const std::string& text, std::initializer_list<const char*> drop, const std::string& addName, const std::string& addValue) {
     const bool command = text.empty() || text[0] == '[';

@@ -65,6 +65,8 @@ struct ItemStack {
 [[nodiscard]] std::vector<std::pair<std::string, std::string>> componentEntries(const std::string& text);
 // The value (SNBT) of the named component (no namespace) in either text form; empty if the stack's text has none.
 [[nodiscard]] std::string componentValue(const std::string& text, std::string_view name);
+// ItemCooldowns.getCooldownGroup: what cools down together. A use_cooldown's own group, else the item itself (without "minecraft:").
+[[nodiscard]] std::string cooldownGroup(const ItemStack& stack);
 // A banner's banner_patterns component, in either text form: (pattern without its namespace, dye), bottom layer first.
 [[nodiscard]] std::vector<std::pair<std::string, std::string>> bannerPatterns(const ItemStack& stack);
 void setBannerPatterns(ItemStack& stack, const std::vector<std::pair<std::string, std::string>>& layers);

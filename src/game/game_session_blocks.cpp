@@ -1,5 +1,6 @@
 #include "falcon/game/game_session.hpp"
 #include "falcon/game/spear.hpp"
+#include "falcon/game/use_prediction.hpp"
 #include "falcon/world/enchantments.hpp"
 #include "game_session_internal.hpp"
 #include "falcon/util/log.hpp"
@@ -648,57 +649,98 @@ void GameSession::digSurvival(double dt, bool fresh) {
     }
 }
 
-// Whether a use of this item does something (so that the off hand is not tried after it): what is thrown, worn, opened or laid by it, and a tool or
-// another thing used on a block it works on.
-static bool actsOnServer(const std::string& item, const std::string& block) {
-    static constexpr std::string_view kAlways[] = {"snowball", "ice_ball", "egg", "blue_egg", "brown_egg", "ender_pearl", "ender_eye", "experience_bottle", "splash_potion", "lingering_potion", "wind_charge",
-                                                   "fishing_rod", "carrot_on_a_stick", "warped_fungus_on_a_stick", "map", "writable_book", "written_book", "bundle", "elytra"};
-    if (std::find(std::begin(kAlways), std::end(kAlways), item) != std::end(kAlways)) return true;
-    for (const char* worn : {"_helmet", "_chestplate", "_leggings", "_boots", "_bundle", "_boat", "_raft"}) {
-        if (item.ends_with(worn)) return true;
+// Whether water or lava is met along the look before a block is (`source`: only a whole one, which a bucket takes).
+bool GameSession::seesFluid(const std::array<double, 3>& eye, const std::array<double, 3>& look, bool source) const {
+    const double reach = std::min(5.0, target_ ? target_->distance : 5.0);
+    for (double t = 0.0; t <= reach; t += 0.05) {
+        const Block b = renderer_.level().block(static_cast<int>(std::floor(eye[0] + look[0] * t)), static_cast<int>(std::floor(eye[1] + look[1] * t)), static_cast<int>(std::floor(eye[2] + look[2] * t)));
+        if (registry_->isAir(b)) continue;
+        const StateInfo& info = registry_->state(b);
+        if (info.has(kStateLiquid) ? !source || info.fluidLevel == 0 : info.has(kStateWater)) return true;
     }
-    if (block.empty()) return false;
-    const auto in = [&](std::initializer_list<const char*> names) { return std::any_of(names.begin(), names.end(), [&](const char* n) { return block.find(n) != std::string::npos; }); };
-    if (item.ends_with("_axe")) return !block.starts_with("stripped_") && in({"_log", "_wood", "_stem", "_hyphae", "bamboo_block", "copper"});
-    if (item.ends_with("_shovel")) return in({"grass_block", "dirt", "podzol", "mycelium", "campfire"}) && block != "dirt_path";
-    if (item.ends_with("_hoe")) return in({"grass_block", "dirt"});
-    if (item == "shears") return in({"pumpkin", "vine", "kelp", "beehive", "bee_nest"});
-    for (const char* laid : {"_spawn_egg", "_bucket", "_dye", "minecart", "item_frame"}) {
-        if (item.ends_with(laid)) return true;
-    }
-    static constexpr std::string_view kOnBlock[] = {"bucket", "flint_and_steel", "fire_charge", "bone_meal", "armor_stand", "painting", "honeycomb", "end_crystal", "firework_rocket", "ink_sac",
-                                                    "glow_ink_sac", "glass_bottle"};
-    return std::find(std::begin(kOnBlock), std::end(kOnBlock), item) != std::end(kOnBlock);
+    return false;
 }
 
-// MultiPlayerGameMode.useItemOn on a server: the click is told with where on the block it hit; the server decides what it does (opens a door, puts the block
-// down ...) and says so in block changes. True when the click can also be played out here at once (a block in the hand put down on a block that does not answer to
-// a click, or any block when sneaking), so that the new block does not wait for the answer.
-bool GameSession::useItemRemote() {
-    const std::array<double, 3> eye = player_.eyePosition(partialTick_);
-    const auto look = Look{player_.yaw, player_.pitch}.forward();
-    remote_->sendUseItemOn(target_->x, target_->y, target_->z, target_->face, eye[0] + look[0] * target_->distance - target_->x, eye[1] + look[1] * target_->distance - target_->y,
-                           eye[2] + look[2] * target_->distance - target_->z, offhandPass_);
+// Minecraft.startUseItem's go for one hand on a server: the thing under the crosshair or the block aimed at gets the click, then the item in the hand is
+// used, whatever it is and in adventure mode too (a lobby's compass opens the server's menu). The server decides what each does; what the game would do before the
+// answer (predictEntityUse and the rest) says whether the arm swings and the next thing is tried. True when a block in the hand is to be put down here at once.
+bool GameSession::useOnServer(const std::array<double, 3>& eye, const std::array<double, 3>& look) {
     const ItemStack& held = inventory_.selectedItem();
-    if (player_.sneaking && !held.isEmpty()) return true;
-    const std::string& name = registry_->type(registry_->state(renderer_.level().block(target_->x, target_->y, target_->z)).block).name;
-    static const char* const kAnswers[] = {"door", "trapdoor", "button", "lever", "chest", "barrel", "furnace", "smoker", "crafting_table", "anvil", "_bed", "shulker_box", "hopper",
-                                           "dispenser", "dropper", "note_block", "jukebox", "cauldron", "composter", "lectern", "loom", "grindstone", "stonecutter", "cartography_table",
-                                           "smithing_table", "enchanting_table", "brewing_stand", "beacon", "command_block", "repeater", "comparator", "daylight_detector", "fence_gate",
-                                           "_sign", "bell", "respawn_anchor", "cake", "flower_pot", "ender_chest", "crafter", "vault", "decorated_pot", "candle", "campfire"};
-    for (const char* part : kAnswers) {
-        if (name.find(part) != std::string::npos) {
-            swingArm();
+    const bool ready = held.isEmpty() || !gItemCooldown || gItemCooldown(held) <= 0.0f;  // (ItemCooldowns: an item still cooling down does nothing)
+    UseHand hand{&held, offhandPass_, player_.sneaking, creative(), remote_->selfEntity(), remote_->selfId()};
+    const auto answered = [&](UseResult result) {
+        if (result == UseResult::Success) swingArm();
+        return result == UseResult::Success || result == UseResult::Consume;
+    };
+    placeCooldown_ = kRepeatDelay;
+    double distance = 0.0;
+    const int entity = entityUnderCrosshair(eye, look, std::min(3.0, target_ ? target_->distance : 3.0), &distance);
+    const auto found = entity >= 0 ? remote_->players().find(entity) : remote_->players().end();
+    if (found != remote_->players().end()) {  // MultiPlayerGameMode.interact
+        const net::RemotePlayer& thing = found->second;
+        const double hx = eye[0] + look[0] * distance, hy = eye[1] + look[1] * distance, hz = eye[2] + look[2] * distance;
+        const double px = thing.xo + (thing.x - thing.xo) * partialTick_, py = thing.yo + (thing.y - thing.yo) * partialTick_, pz = thing.zo + (thing.z - thing.zo) * partialTick_;
+        remote_->sendInteract(entity, hx - px, hy - py, hz - pz, player_.sneaking, offhandPass_);
+        const std::string* kind = remote_->isPlayerEntity(thing) ? nullptr : remote_->mobName(thing.type);
+        const bool ridden = std::any_of(remote_->players().begin(), remote_->players().end(), [&](const auto& other) { return other.second.vehicle == entity; });
+        if (ready && answered(predictEntityUse(kind != nullptr ? std::string_view(*kind) : std::string_view("player"), thing, ridden, hand))) {
+            useAnswered_ = true;
+            return false;
+        }
+        target_.reset();  // (the block behind it is not clicked)
+    }
+    if (target_) {  // MultiPlayerGameMode.useItemOn
+        remote_->sendUseItemOn(target_->x, target_->y, target_->z, target_->face, eye[0] + look[0] * target_->distance - target_->x, eye[1] + look[1] * target_->distance - target_->y,
+                               eye[2] + look[2] * target_->distance - target_->z, offhandPass_);
+        const Block at = renderer_.level().block(target_->x, target_->y, target_->z);
+        const std::string& name = registry_->type(at).name;
+        const auto property = [&](const char* which) { return std::string_view(registry_->get(at, which)); };
+        const bool passes = player_.sneaking && (!held.isEmpty() || !inventory_.offhand().isEmpty());  // (sneaking with something in a hand: past the block's own use)
+        UseResult result = passes ? UseResult::Pass : predictBlockUse(name, property, hand, target_->face);
+        if (result == UseResult::Pass && ready && !held.isEmpty() && info_.gameType != 2) {
+            const auto planted = [&](const std::string& food) {  // (food that is a plant's seed too: eaten where it doesn't grow)
+                if (food == "glow_berries") return target_->face == 0;
+                if (target_->face != 1) return false;
+                return food == "sweet_berries" ? name == "farmland" || name == "grass_block" || name == "podzol" || name == "moss_block" || name.ends_with("dirt") : name == "farmland";
+            };
+            if (held.type().blockIndex >= 0 && (!held.type().consumable || planted(held.type().name))) {
+                useAnswered_ = true;  // (BlockItem.useOn: put down below, or not at all; either way the click ends)
+                return true;
+            }
+            result = predictItemOnBlock(name, property, hand, target_->face, registry_->isAir(renderer_.level().block(target_->x, target_->y + 1, target_->z)));
+        }
+        if (heldInUse(held) && result == UseResult::Consume && held.type().name == "brush") usingRemote_ = true;
+        if (answered(result) || result == UseResult::Fail) {
+            useAnswered_ = true;
             return false;
         }
     }
-    return true;
+    if (held.isEmpty()) return false;
+    remote_->sendUseItem(player_.yaw, player_.pitch, offhandPass_);  // MultiPlayerGameMode.useItem
+    if (!ready) return false;
+    const std::string& name = held.type().name;
+    ItemUse how;
+    how.canEat = canConsume(held);
+    how.seesFluid = seesFluid(eye, look, !name.ends_with("_boat") && !name.ends_with("_raft")) || (target_ && (name.ends_with("_boat") || name.ends_with("_raft")));
+    how.onBlock = target_.has_value();
+    how.gliding = player_.isFallFlying();
+    for (int i = 0; i < Inventory::kMainSize && !how.hasArrow; ++i) how.hasArrow = !inventory_.item(i).isEmpty() && inventory_.item(i).type().name.ends_with("arrow");
+    how.hasArrow = how.hasArrow || (!inventory_.offhand().isEmpty() && (inventory_.offhand().type().name.ends_with("arrow") || (name == "crossbow" && inventory_.offhand().type().name == "firework_rocket")));
+    if (!answered(predictItemUse(hand, how))) return false;
+    useAnswered_ = true;
+    if (name == "writable_book") (void)openWritableBook();  // (its editor is this game's; a written one the server opens)
+    if (heldInUse(held)) {  // (held, not clicked: letting go is told too)
+        usingRemote_ = true;
+        if (name == "spyglass") startUsingSpyglass();
+        else if (held.type().consumable) startUsingItem();  // (the bites are heard and the hand brings it up while the server counts)
+    }
+    return false;
 }
 
 // Minecraft.startUseItem: a right click is tried with the main hand, then (when that hand did nothing with it) with the off hand: the off
 // hand's stack goes into the hand slot for its go, so every use below works on it, and its swing is drawn on the off hand.
 // ponytail: "did nothing" is "no swing and no use started" (a food that cannot be eaten or a bow without arrows passes the click on,
-// where the game stops). On a server what an item does there is guessed from what it is (actsOnServer).
+// where the game stops). On a server useOnServer says (useAnswered_).
 void GameSession::interact(double dt, bool active) {
     struct Predicting {
         bool& on;
@@ -710,8 +752,10 @@ void GameSession::interact(double dt, bool active) {
     const ByHand hand(byHand_);
     const bool click = active && ready && !remote_ && isDown("key.use") && advancementWaits("item_used_on_block");
     std::string used = click && !inventory_.selectedItem().isEmpty() ? inventory_.selectedItem().type().name : std::string();
+    useAnswered_ = false;
     interactPass(dt, active);
     if (click && useActs_ != acts && target_) usedOnBlock(used, target_->x, target_->y, target_->z);
+    if (useAnswered_) return;
     if (!active || !ready || usingRemote_ || !useHeld_ || useActs_ != acts || usingItem_ || bowTicks_ >= 0 || crossbowTicks_ >= 0 || tridentTicks_ >= 0 || shieldTicks_ >= 0 || usingSpyglass_ || inventory_.offhand().isEmpty()) return;
     std::swap(inventory_.selectedItem(), inventory_.offhand());
     offhandPass_ = true;
@@ -803,22 +847,6 @@ void GameSession::interactPass(double dt, bool active) {
         }
     }
     if (!offhandPass_) digHeld_ = pressed;
-    if (remote_ && use && placeCooldown_ <= 0.0 && info_.gameType != 3) {  // MultiPlayerGameMode.interact: a thing under the crosshair, nearer than any block, gets the click
-        double distance = 0.0;
-        const int entity = entityUnderCrosshair(eye, look, std::min(3.0, target_ ? target_->distance : 3.0), &distance);
-        if (entity >= 0) {
-            const auto found = remote_->players().find(entity);
-            if (found != remote_->players().end()) {
-                const net::RemotePlayer& thing = found->second;
-                const double hx = eye[0] + look[0] * distance, hy = eye[1] + look[1] * distance, hz = eye[2] + look[2] * distance;
-                const double px = thing.xo + (thing.x - thing.xo) * partialTick_, py = thing.yo + (thing.y - thing.yo) * partialTick_, pz = thing.zo + (thing.z - thing.zo) * partialTick_;
-                remote_->sendInteract(entity, hx - px, hy - py, hz - pz, player_.sneaking);
-                swingArm();
-                placeCooldown_ = kRepeatDelay;
-                return;  // (the server's answer is the whole of it: no item is used on what is behind)
-            }
-        }
-    }
     if (!attack && !offhandPass_) {
         breakCooldown_ = 0.0;
         if (digPos_) resetAttackStrength();  // (MultiPlayerGameMode.stopDestroyBlock)
@@ -828,37 +856,11 @@ void GameSession::interactPass(double dt, bool active) {
         placeCooldown_ = 0.0;
         unsupportedHint_ = false;
     }
-    // Minecraft.startUseItem on a server: the block aimed at gets the click first, then the item in the hand is used, whatever it is and in adventure mode too
-    // (a lobby's compass opens the server's menu). A block item is put down below instead.
-    // ponytail: a thing under the crosshair gets the main hand only; whether an item does something, so that the off hand is not tried, is actsOnServer's guess
     bool toldBlock = false;
     if (remote_) {
-        const ItemStack& held = inventory_.selectedItem();
-        const std::string heldName = held.isEmpty() ? std::string() : held.type().name;
         if (use && !usingRemote_ && !usingItem_ && !usingSpyglass_ && placeCooldown_ <= 0.0) {
-            bool item = !held.isEmpty();
-            if (target_) {
-                const std::string& block = registry_->type(renderer_.level().block(target_->x, target_->y, target_->z)).name;
-                if (!useItemRemote()) {  // (a lever, a chest ...: the server answers)
-                    placeCooldown_ = kRepeatDelay;
-                    return;
-                }
-                toldBlock = true;
-                if (item && held.type().blockIndex >= 0 && info_.gameType != 2 && !held.type().consumable) item = false;
-                if (heldName == "ender_eye" && block == "end_portal_frame") item = false;  // (used on the block: not thrown as well)
-                if (heldName == "potion" && (block == "dirt" || block == "coarse_dirt" || block == "rooted_dirt")) item = false;  // (mud)
-            }
-            if (item) {
-                remote_->sendUseItem(player_.yaw, player_.pitch, offhandPass_);
-                if (heldName == "writable_book") (void)openWritableBook();  // (its editor is this game's; a written one the server opens)
-                if (actsOnServer(heldName, target_ ? registry_->type(renderer_.level().block(target_->x, target_->y, target_->z)).name : std::string())) swingArm();
-                // (held, not clicked: letting go is told too)
-                static const std::array<std::string_view, 7> kHeld = {"bow", "crossbow", "trident", "shield", "spyglass", "goat_horn", "brush"};
-                usingRemote_ = held.type().consumable || std::find(kHeld.begin(), kHeld.end(), heldName) != kHeld.end() || heldName.ends_with("_spear");
-                if (heldName == "spyglass") startUsingSpyglass();
-                else if (held.type().consumable && canConsume(held)) startUsingItem();  // (the bites are heard and the hand brings it up while the server counts)
-                placeCooldown_ = kRepeatDelay;
-            }
+            toldBlock = useOnServer(eye, look);
+            if (toldBlock) placeCooldown_ = 0.0;  // (it goes on to the putting down below)
         }
         if (!use && usingRemote_) {
             remote_->sendAction(net::kReleaseUseItem);
@@ -1284,8 +1286,8 @@ void GameSession::interactPass(double dt, bool active) {
         placeCooldown_ = kRepeatDelay;
         if (remote_ && !toldBlock) return;  // (the click was told above; a block put down is shown at once)
         // A lever, button, door, trapdoor or fence gate answers to the right click (sneaking with something in the hand puts the item down instead).
-        if (redstone_ && !(player_.sneaking && !inventory_.selectedItem().isEmpty()) && redstone_->use(target_->x, target_->y, target_->z)) {
-            if (!remote_ && registry_->type(renderer_.level().block(target_->x, target_->y, target_->z)).name == "note_block") addStat("custom/tune_noteblock");
+        if (!remote_ && redstone_ && !(player_.sneaking && !inventory_.selectedItem().isEmpty()) && redstone_->use(target_->x, target_->y, target_->z)) {
+            if (registry_->type(renderer_.level().block(target_->x, target_->y, target_->z)).name == "note_block") addStat("custom/tune_noteblock");
             swingArm();
             return;
         }
