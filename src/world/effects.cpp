@@ -80,6 +80,39 @@ std::vector<StatusEffect> potionEffects(const std::string& potion) {
     return out;
 }
 
+// MobEffect colours.
+std::uint32_t effectColor(const std::string& effect) {
+    static const std::pair<const char*, std::uint32_t> kColours[] = {
+        {"speed", 0x33EBFF}, {"slowness", 0x8BAFE0}, {"haste", 0xD9C043}, {"mining_fatigue", 0x4A4217}, {"strength", 0xFFC700},
+        {"instant_health", 0xF82423}, {"instant_damage", 0xA9656A}, {"jump_boost", 0xFDFF84}, {"regeneration", 0xCD5CAB},
+        {"resistance", 0x9146F0}, {"fire_resistance", 0xFF9900}, {"water_breathing", 0x98DAC0}, {"invisibility", 0xF6F6F6},
+        {"night_vision", 0xC2FF66}, {"weakness", 0x484D48}, {"poison", 0x87A363}, {"wither", 0x736156}, {"luck", 0x59C106},
+        {"slow_falling", 0xF3CFB9}, {"wind_charged", 0xBDC9FF}, {"weaving", 0x78695A}, {"oozing", 0x99FFA3}, {"infested", 0x8C9B8C},
+        {"breath_of_the_nautilus", 0x00FFEE}, {"freezing", 0x9EEEEE}};
+    for (const auto& [id, rgb] : kColours) {
+        if (effect == id) return rgb;
+    }
+    if (effect == "glowing") return 0x94A061;
+    if (effect == "hunger") return 0x587653;
+    return 0x385DC6;  // (water)
+}
+
+// The colour of a potion (PotionContents.getColorOptional): its effects' colours mixed, each weighted by its level (amplifier + 1); water's
+// blue when it has none.
+std::uint32_t potionColor(const std::string& potion) {
+    if (potion == "dragon_breath") return 0xB65EE8;  // (the purple of the dragon_breath particle)
+    const std::vector<StatusEffect> effects = potionEffects(potion);
+    int r = 0, g = 0, b = 0, weight = 0;
+    for (const StatusEffect& e : effects) {
+        const std::uint32_t c = effectColor(e.id);
+        const int w = e.amplifier + 1;
+        r += w * static_cast<int>((c >> 16) & 0xFF), g += w * static_cast<int>((c >> 8) & 0xFF), b += w * static_cast<int>(c & 0xFF);
+        weight += w;
+    }
+    if (weight == 0) return 0x385DC6;
+    return static_cast<std::uint32_t>((r / weight) << 16 | (g / weight) << 8 | (b / weight));
+}
+
 bool StatusEffects::beneficial(const std::string& id) {
     static const char* const kGood[] = {"speed", "haste", "strength", "instant_health", "jump_boost", "regeneration", "resistance", "fire_resistance",
                                         "water_breathing", "invisibility", "night_vision", "health_boost", "absorption", "saturation", "luck",

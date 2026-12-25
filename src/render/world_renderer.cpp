@@ -1,3 +1,4 @@
+#include "falcon/game/game_options.hpp"
 #include "falcon/platform/memory.hpp"
 #include "falcon/render/world_renderer.hpp"
 #include "falcon/world/world_pipeline.hpp"
@@ -1968,6 +1969,9 @@ void WorldRenderer::arenaPresize(int renderDistance) {
     // 144 K quads then, against 192 K with these 12 MB)
     std::size_t want = kLowMemArena + kLowMemArena / 4 * static_cast<std::size_t>(std::max(0, renderDistance - 2));
     if (!skylight_) want += want / 4;  // (the Nether: rock all the way up, caves everywhere; RD3 wanted ~120K quads in view against the Overworld's ~80K)
+    // Never less than the largest render distance the game allows wants (RD6: 12 MB): a distance raised in play kept the buffer it had started with, and the
+    // next world wanted a bigger one than there was in one piece. Always one size, it goes from world to world as it is.
+    want = std::max(want, kLowMemArena + kLowMemArena / 4 * static_cast<std::size_t>(std::max(0, GameOptions::maxRenderDistance() - 2)));
     // (one try for each size: a size that did not fit, tried again every frame while the new dimension loaded, freed and remade
     // ~9 MB 560 times)
     if (want != arenaCapacity_ && want != arenaWanted_) {

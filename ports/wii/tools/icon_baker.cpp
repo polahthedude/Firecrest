@@ -7,6 +7,10 @@
 #include "falcon/world/block_registry.hpp"
 #include "falcon/world/item_registry.hpp"
 
+#include <cstdlib>
+
+extern "C" unsigned char* stbi_zlib_compress(unsigned char* data, int size, int* outSize, int quality);  // (stb_image_write)
+
 namespace falcon {
 
 namespace {
@@ -42,37 +46,50 @@ BakedIcons bakeIcons(const std::filesystem::path& root, const std::filesystem::p
     ItemIcons icons(models);
 
     std::vector<ItemStack> stacks;
-    for (std::size_t id = 1; id < items->size(); ++id) stacks.emplace_back(static_cast<Item>(id));
+    for (const CreativeTab& tab : tabs->tabs()) stacks.push_back(tab.icon);
     for (const CreativeTab& tab : tabs->tabs()) {
-        stacks.push_back(tab.icon);
         for (const CreativeEntry& e : tab.entries) stacks.push_back(e.stack);
     }
-    std::map<std::string, std::vector<unsigned char>> baked;  // (sorted: the same file every time)
+    for (std::size_t id = 1; id < items->size(); ++id) stacks.emplace_back(static_cast<Item>(id));
+    struct Packed {
+        std::uint32_t offset;
+        std::uint16_t length;
+    };
+    std::map<std::string, Packed> baked;  // (sorted: the same file every time)
+    std::vector<unsigned char> pictures;
+    const auto put = [&](const std::string& key, const Image& image) {
+        std::vector<unsigned char> rgba = image.rgba;
+        int length = 0;
+        unsigned char* const packed = stbi_zlib_compress(rgba.data(), static_cast<int>(rgba.size()), &length, 8);
+        baked.emplace(key, Packed{static_cast<std::uint32_t>(pictures.size()), static_cast<std::uint16_t>(length)});
+        pictures.insert(pictures.end(), packed, packed + length);
+        std::free(packed);
+    };
     for (const auto& [key, image] : extra) {
-        if (image.width == kSize && image.height == kSize) baked.emplace(key, image.rgba);
+        if (image.width == kSize && image.height == kSize) put(key, image);
     }
     for (const ItemStack& s : stacks) {
         if (s.isEmpty()) continue;
-        std::string key = ItemIcons::iconKey(s);
+        const std::string key = ItemIcons::iconKey(s);
         if (baked.contains(key)) continue;
         const Image image = icons.render(s, kSize);
         if (image.width != kSize || image.height != kSize) continue;
-        baked.emplace(std::move(key), image.rgba);
+        put(key, image);
     }
 
     std::vector<unsigned char>& out = result.file;
-    out = {'F', 'I', 'C', '1'};
+    out = {'F', 'I', 'C', '2'};
     put32(out, kSize);
     put32(out, static_cast<std::uint32_t>(baked.size()));
-    std::uint32_t offset = 0;
-    for (const auto& [key, pixels] : baked) {
+    for (const auto& [key, at] : baked) {
         out.push_back(static_cast<unsigned char>(key.size()));
         out.push_back(static_cast<unsigned char>(key.size() >> 8));
         out.insert(out.end(), key.begin(), key.end());
-        put32(out, offset);
-        offset += static_cast<std::uint32_t>(pixels.size());
+        put32(out, at.offset);
+        out.push_back(static_cast<unsigned char>(at.length));
+        out.push_back(static_cast<unsigned char>(at.length >> 8));
     }
-    for (const auto& [key, pixels] : baked) out.insert(out.end(), pixels.begin(), pixels.end());
+    out.insert(out.end(), pictures.begin(), pictures.end());
     result.count = baked.size();
     return result;
 }

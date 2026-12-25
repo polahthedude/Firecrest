@@ -2,6 +2,7 @@
 #include "falcon/render/hand_renderer.hpp"
 
 #include "falcon/render/world_renderer.hpp"
+#include "falcon/world/brewing.hpp"
 #include "falcon/world/enchantments.hpp"
 #include "falcon/world/day_cycle.hpp"
 #include "falcon/world/maps.hpp"
@@ -389,7 +390,7 @@ HandRenderer::HeldModel HandRenderer::buildHeldModel(const ItemStack& stack, con
             }
             if (special.empty()) continue;
         }
-        const std::vector<std::uint32_t> tints = part.tintsFor(stack.tintColor);  // (dyed leather, a potion with a colour: the stack's own)
+        const std::vector<std::uint32_t> tints = part.tintsFor(stackTint(stack));  // (dyed leather, a potion with a colour: the stack's own)
         if (first) {
             model.firstRight = info->transform("firstperson_righthand");
             model.firstLeft = info->transform("firstperson_lefthand");

@@ -251,7 +251,13 @@ private:
     std::FILE* bakedFile_ = nullptr;
     int bakedSize_ = 0;
     long bakedPixels_ = 0;  // where the pixels start in the file
-    std::unordered_map<std::string, std::uint32_t> bakedIndex_;
+    struct Baked {
+        std::uint32_t offset = 0;
+        std::uint16_t length = 0;  // (0: not packed, a file of before 0.2.2)
+    };
+    std::unordered_map<std::string, Baked> bakedIndex_;
+    std::vector<unsigned char> bakedWindow_;  // the 32 KB of the file read last: ~40 pictures that lie side by side in the creative menu too
+    long bakedWindowAt_ = 0;
 };
 
 }  // namespace falcon

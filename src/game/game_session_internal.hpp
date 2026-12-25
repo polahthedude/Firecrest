@@ -39,8 +39,8 @@ inline std::string format(const char* pattern, ...) {
 
 // The potion of a stack, from its potion_contents component ("harming"); empty when it has none (game_session_effects.cpp).
 std::string potionOf(const ItemStack& stack);
-std::uint32_t potionColor(const std::string& potion);  // 0xRRGGBB (game_session_effects.cpp)
-std::uint32_t effectColor(const std::string& effect);
+using falcon::effectColor;
+using falcon::potionColor;
 int mapIdOf(const ItemStack& stack);  // a filled map's map_id, -1 for none (game_session_maps.cpp)
 void dressPotion(ItemStack& stack);  // a potion's name and colour from its kind (game_session_containers.cpp)
 

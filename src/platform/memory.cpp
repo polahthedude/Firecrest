@@ -81,6 +81,18 @@ std::size_t heapPeakBytes() {
 #endif
 }
 
+std::size_t largestFreeBytes() {
+#ifdef GEKKO
+    for (std::size_t n = 32u << 20; n != 0; n -= 256u << 10) {
+        if (void* volatile p = std::malloc(n)) {  // (volatile: the compiler drops a malloc that is only freed)
+            std::free(p);
+            return n;
+        }
+    }
+#endif
+    return 0;
+}
+
 std::size_t processWorkingSetBytes() {
 #ifdef _WIN32
     PROCESS_MEMORY_COUNTERS counters{};

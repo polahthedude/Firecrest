@@ -16,6 +16,8 @@ void trimWorkingSet();
 // Unlike the working set this leaves out the graphics driver and the exe, so it is what a console port would have to fit.
 [[nodiscard]] std::size_t heapBytes();
 [[nodiscard]] std::size_t heapPeakBytes();
+// The most that could be had in one piece now, to 256 KB (the Wii only, else 0): much free memory in small holes opens no world.
+[[nodiscard]] std::size_t largestFreeBytes();
 
 // Milliseconds since this process was created by the OS (so it includes loading the exe and the
 // C runtime, before main() runs); 0 if unknown.

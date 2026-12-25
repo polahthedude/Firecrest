@@ -19,6 +19,11 @@ constexpr float kPitchMax = 2.0f;
 constexpr std::size_t kCacheBudget = 64u * 1024u * 1024u;
 constexpr std::size_t kLowMemCacheBudget = 1u * 1024u * 1024u;  // FALCON_LOW_MEM (the Wii; 16-bit there: the sounds 2 MB of float held)
 
+bool gamesOwn(const ResourceManager& resources, const ResourceLocation& loc) {  // no resource pack has a file of its own for it
+    const auto packs = resources.packs();
+    return std::none_of(packs.begin(), packs.end(), [&](const auto& p) { return p->contains(loc); });
+}
+
 }  // namespace
 
 SoundSystem::SoundSystem(const ResourceManager& resources, AudioEngine& engine,
@@ -200,7 +205,7 @@ std::uint64_t SoundSystem::play(const std::string& event, SoundSource source, fl
     // and the conduit's by name: 4 s from a small file, 400 KB decoded, never kept in the cache and two or three going at once.
     static std::unordered_map<std::string, bool> longSound;
     bool streamIt = picked->stream;
-    if (!streamIt && std::getenv("FALCON_LOW_MEM") != nullptr && resources_.packs().empty()) {
+    if (!streamIt && std::getenv("FALCON_LOW_MEM") != nullptr) {
         const auto [it, added] = longSound.try_emplace(picked->name, false);
         if (added) {
             std::error_code ec;
@@ -246,7 +251,7 @@ int SoundSystem::stopSounds(const std::string& event, std::optional<SoundSource>
 // Wii) when no resource pack has its own; otherwise the file is read whole and kept compressed.
 std::unique_ptr<OggStream> SoundSystem::openStream(const std::string& name) const {
     const ResourceLocation loc("minecraft", "sounds/" + name + ".ogg");
-    if (std::getenv("FALCON_LOW_MEM") != nullptr && resources_.packs().empty()) {
+    if (std::getenv("FALCON_LOW_MEM") != nullptr && gamesOwn(resources_, loc)) {
         if (auto stream = OggStream::openFile(resources_.resolve(loc).string())) return stream;
     }
     try {  // (the whole file at once: a long loop or a track may find no room on the Wii; it is then not played, the game goes on)

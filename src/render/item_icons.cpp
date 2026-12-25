@@ -3,12 +3,14 @@
 #include "falcon/platform/system_info.hpp"
 #include "falcon/render/block_entity_quads.hpp"
 #include "falcon/util/log.hpp"
+#include "falcon/world/brewing.hpp"
 #include "falcon/world/day_cycle.hpp"
 #include "falcon/world/enchantments.hpp"
 
 #include "entity_draw.hpp"
 
 #include <nlohmann/json.hpp>
+#include <stb_image.h>  // (the declaration of stbi_zlib_decode_buffer)
 
 #include <algorithm>
 #include <cmath>
@@ -649,12 +651,18 @@ void ItemIcons::workerLoop() {
 #elif !defined(GEKKO)
     setpriority(PRIO_PROCESS, static_cast<id_t>(syscall(SYS_gettid)), 5);  // (on Linux a "nice" value belongs to a thread: this one only)
 #endif
+    int made = 0;  // (since the queue was last empty: the log's line)
+    auto since = std::chrono::steady_clock::now();
     if (inBackground) runAheadOfWorkers();  // (the Wii's threads take no turns: behind a chunk being made the pictures came a third of a second later)
     for (;;) {
         Wanted wanted;
         {
             std::unique_lock<std::mutex> lock(queueMutex_);
             idle_.notify_all();
+            if (queue_.empty() && onScreen_.empty()) {
+                if (made >= 16) falcon::log::line("icons: %d pictures in %.0f ms\n", made, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - since).count());
+                made = 0;
+            }
             // (inBackground: not far ahead of the atlas, which takes a few at a time)
             wake_.wait(lock, [this] { return stopping_ || ((!queue_.empty() || !onScreen_.empty()) && (!inBackground || ready_.size() < 32)); });
             if (stopping_) return;
@@ -667,6 +675,7 @@ void ItemIcons::workerLoop() {
                 continue;
             }
             busy_ = true;
+            if (made == 0) since = std::chrono::steady_clock::now();
         }
         std::string key = wanted.key;
         Image image;
@@ -678,17 +687,18 @@ void ItemIcons::workerLoop() {
         } catch (const std::bad_alloc&) {  // (the Wii: asked for again as long as it is on screen)
             image = Image();
         }
-        const bool made = !image.empty();
+        const bool done = !image.empty();
+        made += done;
         {
             std::lock_guard<std::mutex> lock(queueMutex_);
             // ponytail: not the oldest, any: these are icons scrolled past before they were drawn (a 32-pixel one is 4 KB, and flipping
             // through the tabs left hundreds, ~6 MB the Wii ran out of). Drawn ones leave ready_ for the atlas.
             if (ready_.size() >= 96) ready_.erase(ready_.begin());
-            if (made) ready_[wanted.key] = std::move(image);
+            if (done) ready_[wanted.key] = std::move(image);
             queued_.erase(key);
             busy_ = false;
         }
-        if (!made) std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        if (!done) std::this_thread::sleep_for(std::chrono::milliseconds(250));
     }
 }
 
@@ -788,7 +798,8 @@ void ItemIcons::readBakedIndex() {
             };
             char magic[4];
             std::uint32_t size = 0, count = 0;
-            bool ok = std::fread(magic, 1, 4, bakedFile_) == 4 && std::memcmp(magic, "FIC1", 4) == 0 && u32(size) && u32(count);
+            bool ok = std::fread(magic, 1, 4, bakedFile_) == 4 && (std::memcmp(magic, "FIC1", 4) == 0 || std::memcmp(magic, "FIC2", 4) == 0) && u32(size) && u32(count);
+            const bool packed = magic[3] == '2';
             for (std::uint32_t i = 0; ok && i < count; ++i) {
                 unsigned char len[2];
                 std::string k;
@@ -796,11 +807,15 @@ void ItemIcons::readBakedIndex() {
                 ok = std::fread(len, 1, 2, bakedFile_) == 2;
                 if (ok) k.resize(static_cast<std::size_t>(len[0] | len[1] << 8));
                 ok = ok && std::fread(k.data(), 1, k.size(), bakedFile_) == k.size() && u32(offset);
-                if (ok) bakedIndex_.emplace(std::move(k), offset);
+                if (ok && packed) ok = std::fread(len, 1, 2, bakedFile_) == 2;
+                if (ok) bakedIndex_.emplace(std::move(k), Baked{offset, static_cast<std::uint16_t>(packed ? len[0] | len[1] << 8 : 0)});
             }
             if (ok) {
                 bakedSize_ = static_cast<int>(size);
                 bakedPixels_ = std::ftell(bakedFile_);
+                std::fclose(bakedFile_);  // (again without a buffer, which on the Wii read a whole cluster of the card for each picture)
+                if ((bakedFile_ = std::fopen(path, "rb")) != nullptr) std::setvbuf(bakedFile_, nullptr, _IONBF, 0);
+                else bakedIndex_.clear();
             } else {
                 bakedIndex_.clear();
             }
@@ -820,8 +835,20 @@ bool ItemIcons::baked(const std::string& key, Image* out) {
     image.width = image.height = bakedSize_;
     image.rgba.resize(static_cast<std::size_t>(bakedSize_) * static_cast<std::size_t>(bakedSize_) * 4);
     std::lock_guard<std::mutex> lock(bakedMutex_);  // (not above: the main thread asks what there is while the other one reads the card)
-    if (std::fseek(bakedFile_, bakedPixels_ + static_cast<long>(it->second), SEEK_SET) != 0 ||
-        std::fread(image.rgba.data(), 1, image.rgba.size(), bakedFile_) != image.rgba.size()) return false;
+    constexpr long kWindow = 32 * 1024;
+    const Baked& b = it->second;
+    const long at = bakedPixels_ + static_cast<long>(b.offset), length = b.length != 0 ? b.length : static_cast<long>(image.rgba.size());
+    if (at < bakedWindowAt_ || at + length > bakedWindowAt_ + static_cast<long>(bakedWindow_.size())) {
+        long from = at / kWindow * kWindow;
+        if (at + length > from + kWindow) from = at / 512 * 512;
+        bakedWindow_.resize(static_cast<std::size_t>(kWindow));
+        bakedWindowAt_ = from;
+        bakedWindow_.resize(std::fseek(bakedFile_, from, SEEK_SET) == 0 ? std::fread(bakedWindow_.data(), 1, bakedWindow_.size(), bakedFile_) : 0);
+        if (at + length > from + static_cast<long>(bakedWindow_.size())) return false;
+    }
+    const unsigned char* const from = bakedWindow_.data() + (at - bakedWindowAt_);
+    if (b.length == 0) std::copy_n(from, image.rgba.size(), image.rgba.data());
+    else if (stbi_zlib_decode_buffer(reinterpret_cast<char*>(image.rgba.data()), static_cast<int>(image.rgba.size()), reinterpret_cast<const char*>(from), b.length) != static_cast<int>(image.rgba.size())) return false;
     *out = std::move(image);
     return true;
 }
@@ -992,7 +1019,8 @@ ItemIcons::Rendered ItemIcons::renderPart(const IconPart& part, int size, int st
 // What a picture is kept under: the item model, and the colour of the stack when it has one of its own (so dyed leather of two colours are two pictures).
 std::string ItemIcons::iconKey(const ItemStack& stack) {
     const std::string& model = stack.type().itemModel;
-    std::string key = stack.tintColor >= 0 ? model + "#" + std::to_string(stack.tintColor) : model;
+    const int tint = stackTint(stack);
+    std::string key = tint >= 0 ? model + "#" + std::to_string(tint) : model;
     if (stack.components.find("banner_patterns") != std::string::npos) {  // (a banner of other patterns is another picture)
         for (const auto& [pattern, color] : bannerPatterns(stack)) key += "|" + pattern + "/" + color;
     }
@@ -1018,7 +1046,7 @@ Image ItemIcons::render(const ItemStack& stack, int size) {
         return out;
     }
     tDrawing() = &stack;
-    Image out = renderModel(stack.type().itemModel, size, stack.tintColor);
+    Image out = renderModel(stack.type().itemModel, size, stackTint(stack));
     tDrawing() = nullptr;
     // A trimmed piece of armour has its trim over the icon (items/<armour>.json selects on trim_material: one more layer, trims/items/<slot>_trim).
     if (const std::string trim = armorTrim(stack); !trim.empty()) {
@@ -1132,7 +1160,7 @@ void ItemIcons::putReadyInAtlas() {
     std::unordered_map<std::string, Image> ready;
     {
         std::lock_guard<std::mutex> lock(queueMutex_);
-        for (int n = 0; n < 8 && !ready_.empty(); ++n) ready.insert(ready_.extract(ready_.begin()));  // (0.3 ms each in Dolphin)
+        for (int n = 0; n < 16 && !ready_.empty(); ++n) ready.insert(ready_.extract(ready_.begin()));  // (0.3 ms each in Dolphin)
     }
     if (ready.empty()) return;
     wake_.notify_one();

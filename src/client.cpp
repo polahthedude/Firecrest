@@ -903,7 +903,7 @@ int Client::run() {
             packOffers.clear();
             falcon::log::line("[heap] leaving the world: %.1f MB in use (peak %.1f)\n", static_cast<double>(heapBytes()) / 1048576.0, static_cast<double>(heapPeakBytes()) / 1048576.0);
             session.reset();
-            falcon::log::line("[heap] left the world: %.1f MB in use\n", static_cast<double>(heapBytes()) / 1048576.0);
+            falcon::log::line("[heap] left the world: %.1f MB in use, %.1f free in one piece\n", static_cast<double>(heapBytes()) / 1048576.0, static_cast<double>(largestFreeBytes()) / 1048576.0);
 #ifdef __wii__
             if (heapTraceDump != nullptr) heapTraceDump("left the world");
 #endif
@@ -974,7 +974,7 @@ int Client::run() {
                 falcon::log::line("cannot open world '%s': no readable level.dat\n", folder.c_str());
             } else if (session == nullptr && !preparing.valid()) {
                 preparingInfo = *levelInfo;
-                falcon::log::line("[heap] opening the world: %.1f MB in use\n", static_cast<double>(heapBytes()) / 1048576.0);
+                falcon::log::line("[heap] opening the world: %.1f MB in use, %.1f free in one piece\n", static_cast<double>(heapBytes()) / 1048576.0, static_cast<double>(largestFreeBytes()) / 1048576.0);
 #ifdef __wii__
                 if (heapTraceDump != nullptr) heapTraceDump("opening the world");
 #endif

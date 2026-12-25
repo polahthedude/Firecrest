@@ -75,14 +75,13 @@ std::shared_ptr<const BlockSupport> BlockSupport::loadFromGameData(const fs::pat
     // reading the 2 MB file a third time, on the way through a portal). ponytail: one remembered, not one per folder; a mutex if threads load it.
     static std::weak_ptr<const BlockSupport> last;
     if (auto kept = last.lock(); kept && kept->registry_ == &registry) return kept;
-    std::ifstream in(dir / "block-behaviours.json", std::ios::binary | std::ios::ate);
+    // Read up to one ']' after another (a state, or a block with its classes): the 2 MB in one piece found no room on the Wii once a world had been
+    // played, and the next world did not open.
+    std::ifstream in(dir / "block-behaviours.json", std::ios::binary);
     if (!in) {
         error = "block-behaviours.json is not in " + dir.string();
         return nullptr;
     }
-    std::string text(static_cast<std::size_t>(in.tellg()), '\0');  // (sized at once: no doubling copies of 2 MB)
-    in.seekg(0);
-    in.read(text.data(), static_cast<std::streamsize>(text.size()));
 
     auto out = std::shared_ptr<BlockSupport>(new BlockSupport());
     out->registry_ = &registry;
@@ -92,34 +91,6 @@ std::shared_ptr<const BlockSupport> BlockSupport::loadFromGameData(const fs::pat
     out->torchKind_.assign(n, 0);
     out->join_.assign(n, 0);
     out->rule_.assign(n, Rule::None);
-
-    // "states":[[262143,5,...],...]: each state's sturdy faces, then its flags (1 solid, 4 a redstone conductor, 8 a signal source, 16 read by comparators).
-    if (std::size_t p = text.find("\"states\":[["); p != std::string::npos) {
-        p += 10;
-        std::map<std::uint32_t, std::uint16_t> kinds;
-        out->traitOf_.reserve(registry.stateCount());
-        while (p < text.size() && text[p] == '[') {
-            char* end = nullptr;
-            const std::uint32_t faces = static_cast<std::uint32_t>(std::strtoul(text.c_str() + p + 1, &end, 10));
-            const std::uint32_t flags = static_cast<std::uint32_t>(std::strtoul(end + 1, nullptr, 10));
-            const std::size_t close = text.find(']', p), quote = text.find('"', p);
-            std::uint32_t tune = 0;
-            if (quote < close) {
-                std::string name = text.substr(quote + 1, text.find('"', quote + 1) - quote - 1);
-                for (char& c : name) c = c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c;
-                tune = static_cast<std::uint32_t>(std::find(out->instruments_.begin(), out->instruments_.end(), name) - out->instruments_.begin());
-                if (tune == out->instruments_.size()) out->instruments_.push_back(name);
-            }
-            const std::uint32_t t = (tune << 22) | (faces & 0x3FFFFu) | (flags & 1 ? kSolid : 0u) | (flags & 4 ? kConductor : 0u) | (flags & 8 ? kSignalSource : 0u) | (flags & 16 ? kAnalog : 0u);
-            const auto [it, added] = kinds.emplace(t, static_cast<std::uint16_t>(out->traitKinds_.size()));
-            if (added) out->traitKinds_.push_back(t);
-            out->traitOf_.push_back(it->second);
-            p = text.find(']', p);
-            if (p == std::string::npos) break;
-            p += 2;  // (the bracket and the comma)
-        }
-        out->traitKinds_.shrink_to_fit();
-    }
 
     // What holds each class up (its canSurvive); the first of a block's classes that is here says it, so a class comes before the one it extends.
     static constexpr struct {
@@ -145,20 +116,43 @@ std::shared_ptr<const BlockSupport> BlockSupport::loadFromGameData(const fs::pat
         {"GrowingPlantBlock", Rule::GrowUp}, {"VineBlock", Rule::Vine}, {"MultifaceBlock", Rule::Multiface}, {"HangingMossBlock", Rule::HangingMoss}, {"SnowLayerBlock", Rule::Snow},
         {"ScaffoldingBlock", Rule::Scaffolding}, {"SpeleothemBlock", Rule::Spike}, {"FarmlandBlock", Rule::Farmland}, {"PathBlock", Rule::Path}, {"VegetationBlock", Rule::Plant},
     };
-    // The class chain of each block: {"name":"ns:tall_grass","class":["DoublePlantBlock","VegetationBlock","Block"], ...
-    // (a plain scan: the file is 2 MB and this runs when a world opens).
-    static const std::string kName = "{\"name\":\"minecraft:";
-    std::size_t at = 0;
-    while ((at = text.find(kName, at)) != std::string::npos) {
+    static const std::string kName = "{\"name\":\"minecraft:", kStates = "\"states\":[[";
+    std::map<std::uint32_t, std::uint16_t> kinds;
+    bool inStates = false;
+    std::string text;
+    while (std::getline(in, text, ']')) {
+        std::size_t p = 0;
+        if (const std::size_t at = inStates ? std::string::npos : text.find(kStates); at != std::string::npos) {
+            inStates = true, p = at + kStates.size() - 1;
+            out->traitOf_.reserve(registry.stateCount());
+        } else if (inStates) {
+            inStates = text.starts_with(",[");
+            p = 1;
+        }
+        // "states":[[262143,5,...],...]: each state's sturdy faces, then its flags (1 solid, 4 a redstone conductor, 8 a signal source, 16 read by comparators).
+        if (inStates) {
+            char* end = nullptr;
+            const std::uint32_t faces = static_cast<std::uint32_t>(std::strtoul(text.c_str() + p + 1, &end, 10));
+            const std::uint32_t flags = static_cast<std::uint32_t>(std::strtoul(end + 1, nullptr, 10));
+            std::uint32_t tune = 0;
+            if (const std::size_t quote = text.find('"', p); quote != std::string::npos) {
+                std::string name = text.substr(quote + 1, text.find('"', quote + 1) - quote - 1);
+                for (char& c : name) c = c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c;
+                tune = static_cast<std::uint32_t>(std::find(out->instruments_.begin(), out->instruments_.end(), name) - out->instruments_.begin());
+                if (tune == out->instruments_.size()) out->instruments_.push_back(name);
+            }
+            const std::uint32_t t = (tune << 22) | (faces & 0x3FFFFu) | (flags & 1 ? kSolid : 0u) | (flags & 4 ? kConductor : 0u) | (flags & 8 ? kSignalSource : 0u) | (flags & 16 ? kAnalog : 0u);
+            const auto [it, added] = kinds.emplace(t, static_cast<std::uint16_t>(out->traitKinds_.size()));
+            if (added) out->traitKinds_.push_back(t);
+            out->traitOf_.push_back(it->second);
+            continue;
+        }
+        // The class chain of each block: {"name":"ns:tall_grass","class":["DoublePlantBlock","VegetationBlock","Block"], ...
+        std::size_t at = text.find(kName);
+        const std::size_t classAt = text.find("\"class\":[", at == std::string::npos ? 0 : at);
+        if (at == std::string::npos || classAt == std::string::npos) continue;
         at += kName.size();
-        const std::size_t nameEnd = text.find('"', at);
-        if (nameEnd == std::string::npos) break;
-        const std::string name = text.substr(at, nameEnd - at);
-        const std::size_t classAt = text.find("\"class\":[", nameEnd);
-        const std::size_t classEnd = classAt == std::string::npos ? std::string::npos : text.find(']', classAt);
-        if (classAt == std::string::npos || classEnd == std::string::npos) break;
-        const std::string chain = text.substr(classAt + 9, classEnd - classAt - 9);
-        at = classEnd;
+        const std::string name = text.substr(at, text.find('"', at) - at), chain = text.substr(classAt + 9);
         const auto block = registry.findBlock(name);
         if (!block) continue;
         const auto has = [&](const char* cls) { return chain.find(std::string("\"") + cls + "\"") != std::string::npos; };
@@ -196,6 +190,7 @@ std::shared_ptr<const BlockSupport> BlockSupport::loadFromGameData(const fs::pat
         else if (!ownRules && has("VegetationBlock")) soil = Soil::Vegetation;
         out->soil_[static_cast<std::size_t>(*block)] = soil;
     }
+    out->traitKinds_.shrink_to_fit();
     for (std::size_t i = 0; i < n; ++i) {
         const std::string& blockName = registry.blocks()[i].name;
         if (blockName.size() >= 5 && blockName.compare(blockName.size() - 5, 5, "torch") == 0) out->torchKind_[i] = blockName.find("wall_torch") != std::string::npos ? 2 : 1;

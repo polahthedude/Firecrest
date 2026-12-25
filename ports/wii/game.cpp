@@ -209,6 +209,7 @@ void onTerminate() {
 // --wrap=__cxa_throw): one that escapes a thread ends the program with std::terminate before anything catches it, and so without a word.
 #ifdef FALCON_WII_POOL
 extern std::size_t wiiFailedBytes;  // (pool.cpp)
+void wiiPoolStats(double& usedMB, double& emptyMB);
 #endif
 extern "C" void __real___cxa_throw(void* object, std::type_info* type, void (*destroy)(void*));
 extern "C" void __wrap___cxa_throw(void* object, std::type_info* type, void (*destroy)(void*)) {
@@ -229,7 +230,11 @@ extern "C" void __wrap___cxa_throw(void* object, std::type_info* type, void (*de
         return ++t.frames < 10 ? _URC_NO_REASON : _URC_NORMAL_STOP;
     }, &trace);
 #ifdef FALCON_WII_POOL
-    if (*type == typeid(std::bad_alloc)) say("[throw] %u bytes wanted\n", static_cast<unsigned>(wiiFailedBytes));
+    if (*type == typeid(std::bad_alloc)) {
+        double slabs = 0.0, empty = 0.0;
+        wiiPoolStats(slabs, empty);
+        say("[throw] %u bytes wanted; heap %.1f MB, free in it %.1f, slabs %.1f, empty ones %.1f\n", static_cast<unsigned>(wiiFailedBytes), heapMB(), static_cast<double>(mallinfo().fordblks) / 1048576.0, slabs, empty);
+    }
 #endif
     say("[throw] %s: %s; at%s\n", type->name(), what, trace.text);
     __real___cxa_throw(object, type, destroy);
@@ -282,7 +287,6 @@ extern "C" int __wrap__close_r(struct _reent* r, int fd) {
 #ifdef FALCON_WII_POOL
 void wiiPoolReserve(std::size_t bytes);
 void wiiPoolTrim(std::size_t keep);
-void wiiPoolStats(double& usedMB, double& regionLeftMB);
 #endif
 
 // The SD card's sector cache (libogc's dvm: pages of 64 sectors, 32 KB; its default is 4). Each file open walks its folder from the start, and
@@ -339,13 +343,8 @@ int main() {
         }
 #ifdef FALCON_WII_POOL
         {  // The region for sections' blocks and light, before the game has anything in the heap (after args.txt, which may set FALCON_POOL_MB). ponytail: MB per loaded chunk measured
-            // at RD3 (FALCON_POOL_MB overrides); a render distance changed in play falls back to slabs from malloc.
-            int rd = 2;
-            if (std::FILE* o = std::fopen("sd:/falcon/game/falcon_options.txt", "rb")) {
-                char line[128];
-                while (std::fgets(line, sizeof(line), o)) std::sscanf(line, "renderDistance:%d", &rd);
-                std::fclose(o);
-            }
+            // at RD3 (FALCON_POOL_MB overrides). For the most the game allows, whatever the option says now: started at render distance 2 and raised in play
+            // (real Wii, 2026-12-23), the pool grew by 1 MB here and there, and with 22 MB free there were no 2 MB in one piece for the next world.
             // All of MEM1 goes to malloc first: sbrk moves on to MEM2 at the first block that does not fit what is left of MEM1, and what it had not handed
             // out by then was lost for good (2026-12-22, real Wii, render distance 4: the pool below no longer fitted by a few KB, 11 MB gone). As malloc's
             // own free memory the rest stays in use. Never given back to sbrk, or the next big block would lose it again.
@@ -355,8 +354,7 @@ int main() {
                 void* volatile all = std::malloc(end1 - brk - 64 * 1024);  // (volatile: the compiler drops a malloc that is only freed)
                 std::free(all);
             }
-            // (no more than the game allows: a file with a PC's render distance would have taken it all)
-            const int side = 2 * std::clamp(rd, 2, falcon::GameOptions::maxRenderDistance()) + 3;
+            const int side = 2 * falcon::GameOptions::maxRenderDistance() + 3;
             double mb = 7.5 * side * side / 81.0;
             if (const char* e = std::getenv("FALCON_POOL_MB")) mb = std::atof(e);
             wiiPoolReserve(static_cast<std::size_t>(mb * 1048576.0));

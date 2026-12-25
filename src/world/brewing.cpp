@@ -1,9 +1,11 @@
 // Brewing: PotionBrewing.addVanillaMixes and BrewingStandBlockEntity (docs/horizon-parity-gaps.md, Stage 6).
 #include "falcon/world/brewing.hpp"
 
+#include "falcon/world/effects.hpp"
 #include "falcon/world/item_registry.hpp"
 
 #include <cctype>
+#include <cstdlib>
 #include <string_view>
 
 namespace falcon {
@@ -92,6 +94,14 @@ std::string potionNameOf(const ItemStack& stack) {
     std::size_t end = ns + 10;
     while (end < c.size() && (std::islower(static_cast<unsigned char>(c[end])) || c[end] == '_')) ++end;
     return c.substr(ns + 10, end - ns - 10);
+}
+
+// ponytail: not the colours of custom_effects.
+int stackTint(const ItemStack& stack) {
+    if (stack.tintColor >= 0 || stack.components.find("potion_contents") == std::string::npos) return stack.tintColor;
+    if (const std::size_t at = stack.components.find("custom_color:"); at != std::string::npos) return std::atoi(stack.components.c_str() + at + 13) & 0xFFFFFF;
+    const std::string potion = potionNameOf(stack);
+    return potion.empty() || potionEffects(potion).empty() ? -1 : static_cast<int>(potionColor(potion));
 }
 
 ItemStack makePotionStack(const char* container, const std::string& potion) {

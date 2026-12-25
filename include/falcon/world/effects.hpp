@@ -47,6 +47,8 @@ private:
 
 // A potion's effects (the built-in potion registry: "strong_poison" is poison II for 432 ticks); empty for water and the unknown.
 [[nodiscard]] std::vector<StatusEffect> potionEffects(const std::string& potion);
+[[nodiscard]] std::uint32_t effectColor(const std::string& effect);  // 0xRRGGBB
+[[nodiscard]] std::uint32_t potionColor(const std::string& potion);
 [[nodiscard]] inline bool instantEffect(const std::string& id) { return id == "instant_health" || id == "instant_damage"; }
 // MobEffectInstance.withScaledDuration: floor(duration x scale), at least 1 (a lingering cloud's quarter, a tipped arrow's eighth).
 [[nodiscard]] inline int scaledDuration(int duration, float scale) {

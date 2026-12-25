@@ -1,6 +1,10 @@
 // D:/Projects/Falcon/tests/items tests (the others are in D:/Projects/Falcon/tests/test_items_*.cpp).
 #include "test_items_support.hpp"
 
+#include "falcon/world/brewing.hpp"
+
+extern "C" unsigned char* stbi_zlib_compress(unsigned char* data, int size, int* outSize, int quality);  // (stb_image_write)
+
 void test_hotbar_highlight() {
     SelectedItemHighlight h;
     CHECK(h.alpha() == 0 && h.timer() == 0);
@@ -473,13 +477,27 @@ void test_item_icons_real(const std::filesystem::path& assetsRoot, const std::sh
         for (const char* n : names) same = same && background.render(S(n), ItemIcons::kMaxSize).rgba == icons.render(S(n), ItemIcons::kMaxSize).rgba;
         CHECK(same);
     }
+    // A potion's colour comes from its component alone, as a creative tab or a /give writes it; water and leather keep the item's own.
+    {
+        ItemStack healing = S("potion"), water = S("potion"), own = S("splash_potion");
+        healing.components = "{\"minecraft:potion_contents\":{potion:\"minecraft:healing\"}}";
+        water.components = "{\"minecraft:potion_contents\":{potion:\"minecraft:water\"}}";
+        own.components = "{\"minecraft:potion_contents\":{custom_color:255}}";
+        CHECK(stackTint(healing) == 0xF82423 && stackTint(water) == -1 && stackTint(own) == 255 && stackTint(S("leather_helmet")) == -1);
+        CHECK(ItemIcons::iconKey(healing) != ItemIcons::iconKey(water) && icons.render(healing, 32).rgba != icons.render(water, 32).rgba);
+    }
     // On the Wii every picture comes from the background thread (ItemIcons::inBackground): out of the file of baked ones, or made; asked for each frame until there.
     {
         const std::filesystem::path file = std::filesystem::temp_directory_path() / "falcon_baked_icons_test.bin";
         {
             std::ofstream out(file, std::ios::binary);
             const std::string key = "lce:test";
-            out.write("FIC1\x20\0\0\0\x01\0\0\0\x08\0", 14).write(key.data(), 8).write("\0\0\0\0", 4) << std::string(32 * 32 * 4, 'x');
+            std::string pixels(32 * 32 * 4, 'x');
+            int length = 0;
+            unsigned char* const packed = stbi_zlib_compress(reinterpret_cast<unsigned char*>(pixels.data()), static_cast<int>(pixels.size()), &length, 8);
+            const char tail[6] = {0, 0, 0, 0, static_cast<char>(length), static_cast<char>(length >> 8)};
+            out.write("FIC2\x20\0\0\0\x01\0\0\0\x08\0", 14).write(key.data(), 8).write(tail, 6).write(reinterpret_cast<const char*>(packed), length);
+            std::free(packed);
         }
 #ifdef _WIN32
         _putenv_s("FALCON_BAKED_ICONS", file.string().c_str());

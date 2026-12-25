@@ -13,8 +13,9 @@ namespace falcon {
 // The item icons the Wii shows, in one file: the game's own ItemIcons render, on the PC, of every item's plain stack and every stack the
 // creative tabs list (potions, enchanted books, ...), at the Wii's 32 pixels. The Wii reads an icon's pixels from it instead of reading the
 // item's model files and drawing it on its slow CPU (ItemIcons::slot); a stack not in it (dyed, named, ...) is still drawn.
-// File (little-endian): "FIC1", u32 size (pixels a side), u32 count; count x {u16 key length, key, u32 offset from the pixels' start};
-// then the pixels, size * size RGBA8 each.
+// File (little-endian): "FIC2", u32 size (pixels a side), u32 count; count x {u16 key length, key, u32 offset from the pictures' start, u16 length};
+// then the pictures, size * size RGBA8 packed with zlib each, in the creative menu's order: a page of it is one or two reads of the card.
+// ("FIC1", until 0.2.1: no length, and the pixels as they are, in the keys' order.)
 struct BakedIcons {
     std::vector<unsigned char> file;  // empty: see `error`
     std::size_t count = 0;

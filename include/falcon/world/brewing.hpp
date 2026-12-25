@@ -11,6 +11,9 @@ namespace falcon {
 
 // The potion a stack holds ("awkward"), or "" (no potion_contents).
 [[nodiscard]] std::string potionNameOf(const ItemStack& stack);
+// The colour a stack's dye and potion tints take (0xRRGGBB): its own, else its potion's, worked out from the component as the game does (a creative
+// tab's and a /give's have nothing else); -1: the item model's own.
+[[nodiscard]] int stackTint(const ItemStack& stack);
 // A stack of `container` (potion, splash_potion, lingering_potion) holding `potion`; empty if the container item is unknown.
 [[nodiscard]] ItemStack makePotionStack(const char* container, const std::string& potion);
 
