@@ -7,13 +7,71 @@
 
 namespace falcon {
 
+namespace {
+
+// A whole row, 16 blocks of `Bits` each, which starts at a whole byte at every packing.
+// `of`: what to write for a kind.
+template <unsigned Bits, typename T, typename Of>
+void unpackRow(const std::uint8_t* from, const Of& of, T* dst) {
+    constexpr unsigned kMask = (1u << Bits) - 1, kEach = Bits <= 4 ? 8 : 4;  // (as many at a time as four bytes hold)
+    for (unsigned at = 0; at < 16; at += kEach, dst += kEach) {
+        const std::uint8_t* const p = from + (at * Bits >> 3);
+        const unsigned shift = at * Bits & 7;
+        unsigned held = 0;
+        for (unsigned i = 0; i < (shift + kEach * Bits + 7) / 8; ++i) held |= static_cast<unsigned>(p[i]) << (8 * i);
+        held >>= shift;
+        for (unsigned i = 0; i < kEach; ++i) dst[i] = of(held >> (i * Bits) & kMask);
+    }
+}
+
+// The other way: 4096 kinds (a byte each) to `Bits` a block.
+template <unsigned Bits>
+void packKinds(const std::uint8_t* kinds, std::uint8_t* to) {
+    constexpr unsigned kEach = Bits <= 4 ? 8 : 4, kBytes = kEach * Bits / 8;  // (5 bits: four are no whole bytes, so those go the plain way)
+    static_assert(kEach * Bits % 8 == 0);
+    for (int at = 0; at < kSectionVolume; at += static_cast<int>(kEach), kinds += kEach) {
+        unsigned held = 0;
+        for (unsigned i = 0; i < kEach; ++i) held |= static_cast<unsigned>(kinds[i]) << (i * Bits);
+        for (unsigned i = 0; i < kBytes; ++i) *to++ = static_cast<std::uint8_t>(held >> (8 * i));
+    }
+}
+
+}  // namespace
+
 void SectionData::copyRow(int x0, int y, int z, int count, Block* dst) const {
     if (packing == Packing::Uniform) {
         std::fill_n(dst, count, uniform);
         return;
     }
     const int base = index(x0, y, z);
-    for (int i = 0; i < count; ++i) dst[i] = atIndex(base + i);
+    if (packing == Packing::Wide) {
+        for (int i = 0; i < count; ++i) dst[i] = atIndex(base + i);
+        return;
+    }
+    if (count == 16 && x0 == 0) {
+        const std::uint8_t* const row = data.get() + static_cast<std::size_t>(base >> 3) * packingBits(packing);
+        const auto of = [kinds = palette.data()](unsigned kind) { return kinds[kind]; };
+        switch (packing) {
+            case Packing::Bits1: return unpackRow<1>(row, of, dst);
+            case Packing::Bits2: return unpackRow<2>(row, of, dst);
+            case Packing::Bits3: return unpackRow<3>(row, of, dst);
+            case Packing::Bits4: return unpackRow<4>(row, of, dst);
+            case Packing::Bits5: return unpackRow<5>(row, of, dst);
+            case Packing::Bits6: return unpackRow<6>(row, of, dst);
+            default: break;
+        }
+    }
+    // (read on through the bits as decode does, not each entry's place worked out anew)
+    const unsigned bits = packingBits(packing), mask = (1u << bits) - 1, start = static_cast<unsigned>(base) * bits;
+    const std::uint8_t* from = data.get() + (start >> 3);
+    const Block* const kinds = palette.data();
+    unsigned held = 0, have = 0;
+    if ((start & 7) != 0) held = static_cast<unsigned>(*from++) >> (start & 7), have = 8 - (start & 7);
+    for (int i = 0; i < count; ++i) {
+        if (have < bits) held |= static_cast<unsigned>(*from++) << have, have += 8;
+        dst[i] = kinds[held & mask];
+        held >>= bits, have -= bits;
+    }
 }
 
 void SectionData::decode(Block* dst) const {
@@ -26,13 +84,29 @@ void SectionData::decode(Block* dst) const {
         for (int i = 0; i < kSectionVolume; ++i, from += 2) dst[i] = static_cast<Block>(from[0] | (from[1] << 8));
         return;
     }
-    const unsigned bits = packingBits(packing), mask = (1u << bits) - 1;
-    const Block* const kinds = palette.data();
-    unsigned held = 0, have = 0;
-    for (int i = 0; i < kSectionVolume; ++i) {
-        if (have < bits) held |= static_cast<unsigned>(*from++) << have, have += 8;
-        dst[i] = kinds[held & mask];
-        held >>= bits, have -= bits;
+    for (int y = 0; y < 16; ++y) {
+        for (int z = 0; z < 16; ++z, dst += 16) copyRow(0, y, z, 16, dst);
+    }
+}
+
+void SectionData::decodeKinds(std::uint8_t* dst) const {
+    const unsigned bits = packingBits(packing);
+    if (packing == Packing::Byte) {
+        std::memcpy(dst, data.get(), kSectionVolume);
+        return;
+    }
+    const auto of = [](unsigned kind) { return static_cast<std::uint8_t>(kind); };
+    const auto rows = [&]<unsigned Bits>() {
+        for (int at = 0; at < kSectionVolume; at += 16) unpackRow<Bits>(data.get() + static_cast<std::size_t>(at >> 3) * Bits, of, dst + at);
+    };
+    switch (bits) {
+        case 1: return rows.operator()<1>();
+        case 2: return rows.operator()<2>();
+        case 3: return rows.operator()<3>();
+        case 4: return rows.operator()<4>();
+        case 5: return rows.operator()<5>();
+        case 6: return rows.operator()<6>();
+        default: break;
     }
 }
 
@@ -67,6 +141,7 @@ SectionPtr SectionBuilder::build() const {
     lookup = &table;
     std::vector<Block> palette;
     bool overflow = false;
+    FALCON_THREAD_LOCAL(kinds, std::array<std::uint8_t, static_cast<std::size_t>(kSectionVolume)>);
     {
         // 0xFFFF marks "not in the palette"; the table is cleaned up again below.
         FALCON_THREAD_LOCAL(initialised, bool);
@@ -74,7 +149,14 @@ SectionPtr SectionBuilder::build() const {
             table.fill(0xFFFF);
             initialised = true;
         }
-        for (const Block b : blocks_) {
+        Block last = first;  // (mostly the one before again)
+        std::uint8_t kind = 0;
+        for (std::size_t i = 0; i < blocks_.size(); ++i) {
+            const Block b = blocks_[i];
+            if (b == last && i != 0) {
+                kinds[i] = kind;
+                continue;
+            }
             std::uint16_t& slot = (*lookup)[stateId(b)];
             if (slot == 0xFFFF) {
                 if (palette.size() >= 256) {
@@ -84,6 +166,8 @@ SectionPtr SectionBuilder::build() const {
                 slot = static_cast<std::uint16_t>(palette.size());
                 palette.push_back(b);
             }
+            last = b;
+            kinds[i] = kind = static_cast<std::uint8_t>(slot);
         }
         if (overflow) {
             for (const Block b : palette) (*lookup)[stateId(b)] = 0xFFFF;
@@ -99,13 +183,23 @@ SectionPtr SectionBuilder::build() const {
             return section;
         }
         section->packing = packingFor(palette.size());
-        const unsigned bits = packingBits(section->packing);
         section->data = std::make_unique<std::uint8_t[]>(packingBytes(section->packing));
         std::uint8_t* to = section->data.get();
-        unsigned held = 0, have = 0;
-        for (const Block b : blocks_) {
-            held |= static_cast<unsigned>((*lookup)[stateId(b)]) << have;
-            for (have += bits; have >= 8; have -= 8, held >>= 8) *to++ = static_cast<std::uint8_t>(held);
+        switch (section->packing) {
+            case Packing::Bits1: packKinds<1>(kinds.data(), to); break;
+            case Packing::Bits2: packKinds<2>(kinds.data(), to); break;
+            case Packing::Bits3: packKinds<3>(kinds.data(), to); break;
+            case Packing::Bits4: packKinds<4>(kinds.data(), to); break;
+            case Packing::Bits6: packKinds<6>(kinds.data(), to); break;
+            case Packing::Byte: std::copy(kinds.begin(), kinds.end(), to); break;
+            default: {
+                const unsigned bits = packingBits(section->packing);
+                unsigned held = 0, have = 0;
+                for (const std::uint8_t k : kinds) {
+                    held |= static_cast<unsigned>(k) << have;
+                    for (have += bits; have >= 8; have -= 8, held >>= 8) *to++ = static_cast<std::uint8_t>(held);
+                }
+            }
         }
         for (const Block b : palette) (*lookup)[stateId(b)] = 0xFFFF;
     }

@@ -124,6 +124,9 @@ add_executable(falcon_make_animations EXCLUDE_FROM_ALL ../tools/make_animations.
 target_link_libraries(falcon_make_animations PRIVATE falcon::core falcon_warnings)
 add_executable(falcon_bench_chunks EXCLUDE_FROM_ALL ../tools/bench_chunks.cpp)
 target_link_libraries(falcon_bench_chunks PRIVATE falcon::core falcon_warnings)
+# Hashes of thousands of chunks, to compare a faster generator with the old one: tools/worldgen_digest.cpp
+add_executable(falcon_worldgen_digest EXCLUDE_FROM_ALL ../tools/worldgen_digest.cpp)
+target_link_libraries(falcon_worldgen_digest PRIVATE falcon::core falcon_warnings)
 
 # What the Nether's and the End's generators make (a look at the terrain without starting the game): tools/dim_probe.cpp
 add_executable(falcon_dim_probe EXCLUDE_FROM_ALL ../tools/dim_probe.cpp)

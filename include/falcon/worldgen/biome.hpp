@@ -290,6 +290,11 @@ public:
     // The quart cell BiomeManager.getBiome picks for a block position (before clamping y).
     [[nodiscard]] static QuartPos zoom(std::int64_t zoomSeed, int x, int y, int z);
     [[nodiscard]] QuartPos zoom(int x, int y, int z) const { return zoom(zoomSeed_, x, y, z); }
+    // The same in two steps, for who asks about many blocks: a cell's random offsets (never 0), then the pick among the 8 cells from
+    // ((x - 2) >> 2, (y - 2) >> 2, (z - 2) >> 2) on; corners[i]: +1 in x for i & 4, in y for i & 2, in z for i & 1.
+    [[nodiscard]] static std::uint32_t zoomCorner(std::int64_t zoomSeed, int qx, int qy, int qz);
+    [[nodiscard]] std::uint32_t zoomCorner(int qx, int qy, int qz) const { return zoomCorner(zoomSeed_, qx, qy, qz); }
+    [[nodiscard]] static QuartPos zoomAmong(const std::uint32_t (&corners)[8], int x, int y, int z);
     [[nodiscard]] BiomeId biomeAt(Context& ctx, int x, int y, int z) const;
     [[nodiscard]] BiomeId biomeAt(int x, int y, int z) const;  // thread-local context
     // The same, through the context's column cache (a whole column of quarts is worked out at once): for many lookups close together,

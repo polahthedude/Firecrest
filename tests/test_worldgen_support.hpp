@@ -142,6 +142,8 @@ void testLegacyRandom();
 void testMthSin();
 void testPerlin();
 void testBlendedNoise();
+void testNoiseBounds();
+void testNoiseRows();
 void testJsonAndParameters();
 void testNormalNoise(const std::filesystem::path& worldgen);
 void testRouter(const std::filesystem::path& worldgen);

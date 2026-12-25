@@ -943,16 +943,17 @@ namespace {
 
 [[nodiscard]] inline std::uint64_t lcgNext(std::uint64_t s, std::uint64_t inc) { return s * (s * 6364136223846793005ull + 1442695040888963407ull) + inc; }
 
-[[nodiscard]] inline double fiddle(std::uint64_t l) {
-    // ((double)Math.floorMod(l >> 24, 1024) / 1024.0 - 0.5) * 0.9 ;  >> is arithmetic, floorMod(.., 1024) == & 1023
-    const auto shifted = static_cast<std::int64_t>(l) >> 24;
-    return (static_cast<double>(shifted & 1023) / 1024.0 - 0.5) * 0.9;
-}
+// floorMod(l >> 24, 1024): >> is arithmetic, floorMod(.., 1024) == & 1023
+[[nodiscard]] inline std::uint32_t fiddleBits(std::uint64_t l) { return static_cast<std::uint32_t>(l >> 24) & 1023u; }
+[[nodiscard]] inline double fiddle(std::uint32_t bits) { return (static_cast<double>(static_cast<int>(bits & 1023u)) / 1024.0 - 0.5) * 0.9; }
 
-[[nodiscard]] inline double fiddledDistance(std::uint64_t seed, int ix, int iy, int iz, double dx, double dy, double dz) {
-    const auto ex = static_cast<std::uint64_t>(static_cast<std::int64_t>(ix));
-    const auto ey = static_cast<std::uint64_t>(static_cast<std::int64_t>(iy));
-    const auto ez = static_cast<std::uint64_t>(static_cast<std::int64_t>(iz));
+}  // namespace
+
+std::uint32_t BiomeSource::zoomCorner(std::int64_t zoomSeed, int qx, int qy, int qz) {
+    const auto seed = static_cast<std::uint64_t>(zoomSeed);
+    const auto ex = static_cast<std::uint64_t>(static_cast<std::int64_t>(qx));
+    const auto ey = static_cast<std::uint64_t>(static_cast<std::int64_t>(qy));
+    const auto ez = static_cast<std::uint64_t>(static_cast<std::int64_t>(qz));
     std::uint64_t l = seed;
     l = lcgNext(l, ex);
     l = lcgNext(l, ey);
@@ -960,40 +961,38 @@ namespace {
     l = lcgNext(l, ex);
     l = lcgNext(l, ey);
     l = lcgNext(l, ez);
-    const double f1 = fiddle(l);
+    std::uint32_t out = 0x80000000u | fiddleBits(l);
     l = lcgNext(l, seed);
-    const double f2 = fiddle(l);
+    out |= fiddleBits(l) << 10;
     l = lcgNext(l, seed);
-    const double f3 = fiddle(l);
-    const double a = dz + f3, b = dy + f2, c = dx + f1;
-    const double sa = a * a;
-    const double sb = b * b;
-    const double sc = c * c;
-    return (sa + sb) + sc;
+    return out | fiddleBits(l) << 20;
 }
 
-}  // namespace
-
-BiomeSource::QuartPos BiomeSource::zoom(std::int64_t zoomSeed, int x, int y, int z) {
+BiomeSource::QuartPos BiomeSource::zoomAmong(const std::uint32_t (&corners)[8], int x, int y, int z) {
     const int xm = x - 2, ym = y - 2, zm = z - 2;
     const int qx = xm >> 2, qy = ym >> 2, qz = zm >> 2;
     const double fx = static_cast<double>(xm & 3) / 4.0;
     const double fy = static_cast<double>(ym & 3) / 4.0;
     const double fz = static_cast<double>(zm & 3) / 4.0;
-    const auto seed = static_cast<std::uint64_t>(zoomSeed);
     int best = 0;
     double bestD = std::numeric_limits<double>::infinity();
     for (int i = 0; i < 8; ++i) {
-        const bool ax = (i & 4) == 0, ay = (i & 2) == 0, az = (i & 1) == 0;
-        const int cx = ax ? qx : qx + 1, cy = ay ? qy : qy + 1, cz = az ? qz : qz + 1;
-        const double dx = ax ? fx : fx - 1.0, dy = ay ? fy : fy - 1.0, dz = az ? fz : fz - 1.0;
-        const double d = fiddledDistance(seed, cx, cy, cz, dx, dy, dz);
+        const double dx = (i & 4) == 0 ? fx : fx - 1.0, dy = (i & 2) == 0 ? fy : fy - 1.0, dz = (i & 1) == 0 ? fz : fz - 1.0;
+        const double a = dz + fiddle(corners[i] >> 20), b = dy + fiddle(corners[i] >> 10), c = dx + fiddle(corners[i]);
+        const double d = (a * a + b * b) + c * c;
         if (bestD > d) {
             best = i;
             bestD = d;
         }
     }
     return {(best & 4) == 0 ? qx : qx + 1, (best & 2) == 0 ? qy : qy + 1, (best & 1) == 0 ? qz : qz + 1};
+}
+
+BiomeSource::QuartPos BiomeSource::zoom(std::int64_t zoomSeed, int x, int y, int z) {
+    const int qx = (x - 2) >> 2, qy = (y - 2) >> 2, qz = (z - 2) >> 2;
+    std::uint32_t corners[8];
+    for (int i = 0; i < 8; ++i) corners[i] = zoomCorner(zoomSeed, qx + (i >> 2 & 1), qy + (i >> 1 & 1), qz + (i & 1));
+    return zoomAmong(corners, x, y, z);
 }
 
 BiomeId BiomeSource::biomeAt(Context& ctx, int x, int y, int z) const {

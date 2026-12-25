@@ -17,9 +17,6 @@
 
 #include <algorithm>
 #include <array>
-#include <chrono>
-#include <cstdio>
-#include <cstdlib>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -28,11 +25,6 @@
 namespace falcon::worldgen {
 
 using namespace detail;
-
-struct EvaluatorAccess {
-    static float eval(DensityEvaluator& e, int node) { return e.eval(node); }
-    static float upper(DensityEvaluator& e, int node) { return e.upper(node); }
-};
 
 // ---------------------------------------------------------------------------------------------------------------
 // Splines (util.CubicSpline.Multipoint.sample). `coord(node)` returns a coordinate function's value.
@@ -365,56 +357,6 @@ float DensityEvaluator::compute(const Node& n) {
     return 0.0f;
 }
 
-float DensityEvaluator::upper(int id) {
-    constexpr float kUnknown = std::numeric_limits<float>::infinity();
-    const Node& n = g_->nodes[static_cast<std::size_t>(id)];
-    if ((n.axes & kAxisY) == 0 || n.op == Op::Gradient) return eval(id);
-    const auto squeeze = [](float x) {
-        const float c = clampf(x, -1.0f, 1.0f);
-        return c / 2.0f - (c * c * c) / 24.0f;
-    };
-    switch (n.op) {
-        case Op::Noise: return g_->noises[static_cast<std::size_t>(n.i0)]->bound();
-        case Op::BlendedNoise: return g_->blended[static_cast<std::size_t>(n.i0)]->bound();
-        case Op::Add: return upper(n.a) + upper(n.b);
-        case Op::Mul: {  // (by something that only depends on x and z, as the ground's factor)
-            const bool bFlat = (g_->nodes[static_cast<std::size_t>(n.b)].axes & kAxisY) == 0;
-            if (!bFlat && (g_->nodes[static_cast<std::size_t>(n.a)].axes & kAxisY) != 0) return kUnknown;
-            const float by = eval(bFlat ? n.b : n.a), most = upper(bFlat ? n.a : n.b);
-            return by > 0.0f ? most * by : kUnknown;
-        }
-        case Op::Min: return jmin(upper(n.a), upper(n.b));
-        case Op::Max: return jmax(upper(n.a), upper(n.b));
-        case Op::AddC: return upper(n.a) + n.f0;
-        case Op::MulC: return n.f0 > 0.0f ? upper(n.a) * n.f0 : kUnknown;
-        case Op::MinC: return jmin(upper(n.a), n.f0);
-        case Op::MaxC: return jmax(upper(n.a), n.f0);
-        case Op::HalfNegative: {
-            const float x = upper(n.a);
-            return x > 0.0f ? x : x * 0.5f;
-        }
-        case Op::QuarterNegative: {
-            const float x = upper(n.a);
-            return x > 0.0f ? x : x * 0.25f;
-        }
-        case Op::Squeeze: return squeeze(upper(n.a));
-        case Op::Clamp: return clampf(upper(n.a), n.f0, n.f1);
-        case Op::Lerp: {
-            if (g_->nodes[static_cast<std::size_t>(n.a)].op != Op::Gradient && (g_->nodes[static_cast<std::size_t>(n.a)].axes & kAxisY) != 0) return kUnknown;
-            const float alpha = eval(n.a);
-            if (alpha == 0.0f) return upper(n.b);
-            if (alpha == 1.0f) return upper(n.c);
-            if (!(alpha > 0.0f && alpha < 1.0f)) return kUnknown;
-            const float first = upper(n.b), second = upper(n.c);
-            return first == kUnknown || second == kUnknown ? kUnknown : first * (1.0f - alpha) + second * alpha;
-        }
-        case Op::RangeChoice:  // (the game's ranges from -1000000 have nothing below them)
-            if (n.f0 <= -1.0e5f && upper(n.a) < n.f1) return upper(n.b);
-            return jmax(upper(n.b), upper(n.c));
-        default: return kUnknown;
-    }
-}
-
 // ---------------------------------------------------------------------------------------------------------------
 namespace {
 
@@ -450,75 +392,19 @@ VolumeScratch& volumeScratch() {
     return s;
 }
 
-// The corner columns on a chunk's edges, for the neighbours that share them (16 of a chunk's 25): a corner's value depends on its place alone. One a
-// thread; a ring of floats, the oldest written over. Each entry: a header, then the values from the bottom up.
-class EdgeColumns {
-public:
-    struct Key {
-        std::uint32_t graph;  // (GraphData::id)
-        std::int32_t node, x, z, bottom;
-        bool operator==(const Key&) const = default;
-    };
-    struct Entry {
-        Key key;
-        std::int32_t count;    // values kept
-        std::int32_t checked;  // the corners from here up are known to be surely below 0, as far as `height`
-        std::int32_t height;
-    };
-    // The newest entry of the key, or null; good until the next put().
-    const Entry* find(const Key& key) const {
-        if (ring_.empty()) return nullptr;
-        const std::uint32_t at = slots_[slotOf(key)];
-        if (at == 0 || at + kRing <= end_) return nullptr;  // (none, or written over)
-        const auto* e = reinterpret_cast<const Entry*>(&ring_[at % kRing]);
-        return e->key == key ? e : nullptr;
-    }
-    static const float* values(const Entry* e) { return reinterpret_cast<const float*>(e + 1); }
-    void put(const Entry& e, const float* values) {
-        if (ring_.empty()) ring_.resize(kRing), slots_.resize(kSlots);
-        const std::size_t size = kHeader + static_cast<std::size_t>(e.count);
-        if (end_ % kRing + size > kRing) end_ += static_cast<std::uint32_t>(kRing - end_ % kRing);  // (an entry is in one piece)
-        slots_[slotOf(e.key)] = static_cast<std::uint32_t>(end_);
-        float* to = &ring_[end_ % kRing];
-        std::memcpy(to, &e, sizeof(Entry));
-        std::memcpy(to + kHeader, values, static_cast<std::size_t>(e.count) * sizeof(float));
-        end_ += static_cast<std::uint32_t>(size);
-    }
-
-private:
-    static constexpr std::size_t kHeader = sizeof(Entry) / sizeof(float), kSlots = 8192;
-    // Floats, 512 KB: ~22 chunks, which gives 44 % of the edge columns at render distance 3; 256 KB gave 34, 2 MB 47.
-    // ponytail: the places are 32 bits: after ~700,000 chunks made in one go they start over, and a few columns are worked out again.
-    static constexpr std::size_t kRing = 128 * 1024;
-    static std::size_t slotOf(const Key& k) {
-        std::uint32_t h = static_cast<std::uint32_t>(k.x) * 0x9E3779B1u ^ static_cast<std::uint32_t>(k.z) * 0x85EBCA77u ^ static_cast<std::uint32_t>(k.node) * 0xC2B2AE3Du ^ static_cast<std::uint32_t>(k.bottom) * 0x27D4EB2Fu ^ k.graph;
-        h = (h ^ h >> 15) * 0x2C1B3C6Du;
-        return (h ^ h >> 13) * 0x297A2D39u >> 19;
-    }
-    std::vector<float> ring_;
-    std::vector<std::uint32_t> slots_;
-    std::uint32_t end_ = kRing;  // (never 0: an empty slot)
-};
-
-EdgeColumns& edgeColumns() {
-    FALCON_THREAD_LOCAL(s, EdgeColumns);
-    return s;
-}
-
 // The corner grid of an `interpolated` node over volume v (spec 6.2).
-// From `skyFrom` (a block y) up it may leave corners out: the result is how many blocks of the height are left, with everything over them below 0.
-int prepareInterp(DensityEvaluator& ev, std::uint32_t graph, int id, const Node& n, const DensityVolume& v, InterpState& st, int skyFrom) {
+void prepareInterp(DensityEvaluator& ev, const Node& n, const DensityVolume& v, InterpState& st) {
     const int cxz = n.i0, cy = n.i1;
     const bool alignedX = (v.stepX == cxz || v.sizeX == 1) && floorMod(v.minX, cxz) == 0;
     const bool alignedY = (v.stepY == cy || v.sizeY == 1) && floorMod(v.minY, cy) == 0;
     const bool alignedZ = (v.stepZ == cxz || v.sizeZ == 1) && floorMod(v.minZ, cxz) == 0;
     if (alignedX && alignedY && alignedZ) {  // a corner volume itself: the input is sampled as it is
         st.mode = InterpState::Mode::Passthrough;
-        return v.sizeY;
+        return;
     }
     if (v.stepX != 1 || v.stepY != 1 || v.stepZ != 1) {  // not specified by the game's data: fall back to the point path
         st.mode = InterpState::Mode::Fallback;
-        return v.sizeY;
+        return;
     }
     st.mode = InterpState::Mode::Interpolate;
     st.cxz = cxz;
@@ -538,56 +424,15 @@ int prepareInterp(DensityEvaluator& ev, std::uint32_t graph, int id, const Node&
     const std::size_t total = static_cast<std::size_t>(st.sizeX) * static_cast<std::size_t>(st.sizeY) * static_cast<std::size_t>(st.sizeZ);
     if (st.corners.size() < total) st.corners.resize(total);
     // Columns outermost: everything that does not depend on y is computed once per corner column.
-    // `rows`: the corners worked out of each column. With a sky, those over the highest one that is not surely below 0 in some column are left out.
-    const bool sky = skyFrom < v.minY + v.sizeY && floorMod(v.minY, cy) == 0 && v.sizeY % cy == 0;
-    int rows = sky ? std::max(1, floorDiv(skyFrom - v.minY + cy - 1, cy)) + 1 : st.sizeY;
-    std::array<int, 64> have{};
-    const bool tracked = static_cast<std::size_t>(st.sizeX * st.sizeZ) <= have.size();
-    if (!tracked) rows = st.sizeY;
-    // A whole chunk's edge columns are kept for its neighbours. (Always the graph's own height: the volume of a chunk.)
-    const bool shares = tracked && v.sizeX == 16 && v.sizeZ == 16 && st.sizeX > 2 && st.sizeZ > 2;
-    EdgeColumns& edges = edgeColumns();
-    const auto onEdge = [&](int kx, int kz) { return shares && (kx == 0 || kz == 0 || kx == st.sizeX - 1 || kz == st.sizeZ - 1); };
-    const auto keyOf = [&](int kx, int kz) { return EdgeColumns::Key{graph, id, (st.cMinX + kx) * cxz, (st.cMinZ + kz) * cxz, st.cMinY}; };
-    std::array<int, 64> had{};  // values taken from a neighbour
+    float* to = st.corners.data();
     for (int kz = 0; kz < st.sizeZ; ++kz) {
-        const int z = (st.cMinZ + kz) * cxz;
         for (int kx = 0; kx < st.sizeX; ++kx) {
-            const int x = (st.cMinX + kx) * cxz;
-            float* col = &st.corners[static_cast<std::size_t>(st.sizeY) * (static_cast<std::size_t>(kx) + static_cast<std::size_t>(st.sizeX) * static_cast<std::size_t>(kz))];
-            const EdgeColumns::Entry* kept = onEdge(kx, kz) ? edges.find(keyOf(kx, kz)) : nullptr;
-            const int from = kept != nullptr ? std::min(kept->count, st.sizeY) : 0;
-            if (kept != nullptr) {
-                std::copy_n(EdgeColumns::values(kept), from, col);
-                had[static_cast<std::size_t>(kx + st.sizeX * kz)] = from;
+            for (int ky = 0; ky < st.sizeY; ++ky) {
+                ev.setPosition((st.cMinX + kx) * cxz, (st.cMinY + ky) * cy, (st.cMinZ + kz) * cxz);
+                *to++ = EvaluatorAccess::eval(ev, n.a);
             }
-            for (int ky = (kept != nullptr && kept->height >= st.sizeY ? std::min(st.sizeY, kept->checked) : st.sizeY) - 1; ky >= rows - 1; --ky) {  // (from the top)
-                ev.setPosition(x, (st.cMinY + ky) * cy, z);
-                if (!(EvaluatorAccess::upper(ev, n.a) < -0.01f)) {
-                    rows = std::min(ky + 2, st.sizeY);  // (the corner over it too: the last one under the sky)
-                    break;
-                }
-            }
-            for (int ky = from; ky < rows; ++ky) {
-                ev.setPosition(x, (st.cMinY + ky) * cy, z);
-                col[ky] = EvaluatorAccess::eval(ev, n.a);
-            }
-            if (tracked) have[static_cast<std::size_t>(kx + st.sizeX * kz)] = rows;
         }
     }
-    for (int c = 0; tracked && c < st.sizeX * st.sizeZ; ++c) {  // the rest of the columns done before one that reaches higher
-        for (int ky = std::max(have[static_cast<std::size_t>(c)], had[static_cast<std::size_t>(c)]); ky < rows; ++ky) {
-            ev.setPosition((st.cMinX + c % st.sizeX) * cxz, (st.cMinY + ky) * cy, (st.cMinZ + c / st.sizeX) * cxz);
-            st.corners[static_cast<std::size_t>(st.sizeY) * static_cast<std::size_t>(c) + static_cast<std::size_t>(ky)] = EvaluatorAccess::eval(ev, n.a);
-        }
-    }
-    for (int c = 0; shares && c < st.sizeX * st.sizeZ; ++c) {
-        const int kx = c % st.sizeX, kz = c / st.sizeX;
-        const auto i = static_cast<std::size_t>(c);
-        if (!onEdge(kx, kz) || had[i] >= rows) continue;  // (inside, or nothing new)
-        edges.put({keyOf(kx, kz), rows, have[i], st.sizeY}, &st.corners[static_cast<std::size_t>(st.sizeY) * i]);
-    }
-    return rows < st.sizeY ? (rows - 1) * cy : v.sizeY;
 }
 
 // The interpolated values of one (bx, bz) column (26.4's PolymorphicUpscaler: by weights in x, then in z, then up the column by a slope).
@@ -608,7 +453,6 @@ void interpColumn(const InterpState& st, const DensityVolume& v, int bx, int bz,
         const float p000 = c00[cyi], p100 = c10[cyi], p001 = c01[cyi], p101 = c11[cyi];
         const float p010 = c00[cy1], p110 = c10[cy1], p011 = c01[cy1], p111 = c11[cy1];
         const int y0 = (st.cMinY + cyi) * st.cy - v.minY;
-        if (y0 >= v.sizeY) break;  // (its corners were worked out before the height came down)
         const int startY = std::max(0, -y0);
         const int endY = std::min(st.cy, v.sizeY - y0) - 1;
         const float a0 = weigh(tx, p000, p100), a1 = weigh(tx, p001, p101);  // the bottom plane at z's two sides, then the top one
@@ -645,101 +489,17 @@ inline void map3(float* o, Opnd a, Opnd b, Opnd c, int n, F f) {
     for (int i = 0; i < n; ++i) o[i] = f(a[i], b[i], c[i]);
 }
 
-// The most an `interpolated` node can be anywhere in blocks [j, j + count) of the volume's height: its highest corner there (with room for the
-// rounding of the fill).
-float interpBound(const InterpState& st, const DensityVolume& v, int j, int count) {
-    if (st.mode != InterpState::Mode::Interpolate) return std::numeric_limits<float>::infinity();
-    const int from = floorDiv(v.minY + j, st.cy) - st.cMinY, to = std::min(floorDiv(v.minY + j + count - 1, st.cy) - st.cMinY + 1, st.sizeY - 1);
-    float most = -std::numeric_limits<float>::infinity();
-    for (int c = 0; c < st.sizeX * st.sizeZ; ++c) {
-        const float* col = &st.corners[static_cast<std::size_t>(c) * static_cast<std::size_t>(st.sizeY)];
-        for (int y = from; y <= to; ++y) most = jmax(most, col[y]);
-    }
-    return most + 1.0e-3f;
-}
-
-// The most node `id` can be there, from its interpolated nodes (the first `ready` of them are worked out); infinity where that does not say.
-float upperBound(const GraphData& g, const RootPlan& plan, const std::vector<InterpState>& interps, std::size_t ready, const DensityVolume& v, int id, int j, int count) {
-    const Node& n = g.nodes[static_cast<std::size_t>(id)];
-    const auto of = [&](int child) { return upperBound(g, plan, interps, ready, v, child, j, count); };
-    switch (n.op) {
-        case Op::Constant: return n.f0;
-        case Op::Interpolated: {
-            const auto q = static_cast<std::size_t>(std::find(plan.interps.begin(), plan.interps.end(), id) - plan.interps.begin());
-            return q < ready ? interpBound(interps[q], v, j, count) : std::numeric_limits<float>::infinity();
-        }
-        case Op::Min: return jmin(of(n.a), of(n.b));
-        case Op::Max: return jmax(of(n.a), of(n.b));
-        case Op::MinC: return jmin(of(n.a), n.f0);
-        case Op::MaxC: return jmax(of(n.a), n.f0);
-        case Op::AddC: return of(n.a) + n.f0;
-        case Op::MulC: return n.f0 > 0.0f ? of(n.a) * n.f0 : std::numeric_limits<float>::infinity();
-        case Op::Squeeze: {
-            const float c = clampf(of(n.a), -1.0f, 1.0f);
-            return c / 2.0f - (c * c * c) / 24.0f;
-        }
-        default: return std::numeric_limits<float>::infinity();
-    }
-}
-
-// Whether the root is below 0 wherever its first interpolated node is.
-bool groundRules(const GraphData& g, const RootPlan& plan, int id) {
-    const Node& n = g.nodes[static_cast<std::size_t>(id)];
-    switch (n.op) {
-        case Op::Interpolated: return id == plan.interps[0];
-        case Op::Min: return groundRules(g, plan, n.a) || groundRules(g, plan, n.b);
-        case Op::Squeeze: return groundRules(g, plan, n.a);
-        case Op::MulC: return n.f0 > 0.0f && groundRules(g, plan, n.a);
-        default: return false;
-    }
-}
-
-void runVolume(const GraphData& g, const RootPlan& plan, DensityEvaluator& ev, const DensityVolume& full, float* out, int signOnlyFrom) {
-    DensityVolume v = full;  // (its height may come down to where the sky starts)
+void runVolume(const GraphData& g, const RootPlan& plan, DensityEvaluator& ev, const DensityVolume& v, float* out) {
     const Node& rootNode = g.nodes[static_cast<std::size_t>(plan.root)];
     if (rootNode.op == Op::Constant) {
         std::fill(out, out + v.size(), rootNode.f0);
         return;
     }
     VolumeScratch& sc = volumeScratch();
-    const std::size_t need = static_cast<std::size_t>(plan.slotCount) * static_cast<std::size_t>(full.sizeY);
+    const std::size_t need = static_cast<std::size_t>(plan.slotCount) * static_cast<std::size_t>(v.sizeY);
     if (sc.arena.size() < need) sc.arena.resize(need);
     if (sc.interps.size() < plan.interps.size()) sc.interps.resize(plan.interps.size());
-    // FALCON_PROFILE_WORLDGEN (ponytail: temporary): the whole-height volumes' time, cell corners vs the blocks
-    static const bool profile = std::getenv("FALCON_PROFILE_WORLDGEN") != nullptr;
-    const bool timed = profile && full.sizeY >= 300;
-    const auto t0 = timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-    for (std::size_t q = 0; q < plan.interps.size(); ++q) {
-        // (the first is the Overworld's ground: where it is below 0, so is the whole; the others are its caves, worked out only under the sky)
-        const bool rules = q == 0 && signOnlyFrom != std::numeric_limits<int>::max() && full.stepY == 1 && groundRules(g, plan, plan.root);
-        v.sizeY = prepareInterp(ev, static_cast<std::uint32_t>(g.id), plan.interps[q], g.nodes[static_cast<std::size_t>(plan.interps[q])], v, sc.interps[q], rules ? signOnlyFrom : std::numeric_limits<int>::max());
-        constexpr int kLayer = 8;
-        while (full.stepY == 1 && v.sizeY > kLayer && v.minY + v.sizeY - kLayer >= signOnlyFrom && v.sizeY % kLayer == 0 &&
-               upperBound(g, plan, sc.interps, q + 1, v, plan.root, v.sizeY - kLayer, kLayer) < 0.0f) {
-            v.sizeY -= kLayer;
-        }
-    }
-    const auto t1 = timed ? std::chrono::steady_clock::now() : t0;
-    struct Timing {
-        long long corners = 0, blocks = 0;
-        long n = 0;
-        ~Timing() = default;
-    };
-    static Timing timing;
-    struct Done {
-        bool on;
-        std::chrono::steady_clock::time_point t0, t1;
-        std::size_t interps, region;
-        ~Done() {
-            if (!on) return;
-            const auto t2 = std::chrono::steady_clock::now();
-            timing.corners += std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
-            timing.blocks += std::chrono::duration_cast<std::chrono::microseconds>(t2 - t1).count();
-            if (++timing.n % 100 == 0)
-                std::fprintf(stderr, "[density profile] %ld volumes: corners %.1f ms, blocks %.1f ms (%zu interpolated, %zu nodes a block)\n", timing.n, timing.corners / 1000.0 / timing.n,
-                             timing.blocks / 1000.0 / timing.n, interps, region);
-        }
-    } done{timed, t0, t1, plan.interps.size(), plan.region.size()};
+    for (std::size_t q = 0; q < plan.interps.size(); ++q) prepareInterp(ev, g.nodes[static_cast<std::size_t>(plan.interps[q])], v, sc.interps[q]);
     float* const arena = sc.arena.data();
     const int sy = v.sizeY;
 
@@ -747,8 +507,7 @@ void runVolume(const GraphData& g, const RootPlan& plan, DensityEvaluator& ev, c
         const int bz = v.blockZ(k);
         for (int i = 0; i < v.sizeX; ++i) {
             const int bx = v.blockX(i);
-            float* const colOut = out + full.index(i, 0, k);
-            std::fill(colOut + sy, colOut + full.sizeY, -1.0f);
+            float* const colOut = out + v.index(i, 0, k);
             const auto slot = [&](int id) { return id == plan.root ? colOut : arena + static_cast<std::size_t>(plan.slotOf[static_cast<std::size_t>(id)]) * static_cast<std::size_t>(sy); };
             const auto operand = [&](int id) -> Opnd {
                 const Node& c = g.nodes[static_cast<std::size_t>(id)];
@@ -880,10 +639,17 @@ float DensityFunction::compute(int x, int y, int z) const {
     return threadEvaluator(*graph_).value(*this, x, y, z);
 }
 
-void DensityFunction::fillVolume(const DensityVolume& v, float* out, int signOnlyFrom) const {
+void DensityFunction::fillVolume(const DensityVolume& v, float* out, const DensityWant& want) const {
+    if (want.cells != nullptr) want.cells->known = false;
     if (!graph_ || v.size() == 0) return;
     const GraphData& g = graph_->data();
-    runVolume(g, g.plans[static_cast<std::size_t>(plan_)], threadEvaluator(*graph_), v, out, signOnlyFrom);
+    if (!runCells(g, g.plans[static_cast<std::size_t>(plan_)], threadEvaluator(*graph_), v, out, want)) fillVolumePlainly(v, out);
+}
+
+void DensityFunction::fillVolumePlainly(const DensityVolume& v, float* out) const {
+    if (!graph_ || v.size() == 0) return;
+    const GraphData& g = graph_->data();
+    runVolume(g, g.plans[static_cast<std::size_t>(plan_)], threadEvaluator(*graph_), v, out);
 }
 
 }  // namespace falcon::worldgen

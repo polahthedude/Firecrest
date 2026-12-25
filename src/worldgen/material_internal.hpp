@@ -75,14 +75,31 @@ std::string stripNs(const std::string& s) {
 
 std::atomic<std::uint64_t> g_nextSystemId{1};
 
-// What the rules come to at one y under a column's preliminary surface, where they mostly hang on y alone: the ore veins to try, then one block (or
-// none). The stone down there is most of a chunk. `known` is false where something else is asked (the gradients' mixed layers, a cave biome that
-// the chunk may hold).
+// What the rules come to at one y where they mostly hang on y alone: what to try in turn, then one block (or none). Of two zones, most of a chunk: under a
+// column's preliminary surface; and over it but further from the open above and below than any of the rules' stone depths reaches (`buried`). `known` is false where something else is asked (a cave biome that the chunk may hold).
+struct DeepStep {
+    std::int16_t vein = -1;  // an ore vein, or:
+    std::int16_t gate = -1;  // `block` where this condition is `when`: a gradient, in the layers where bedrock and deepslate mix
+    bool when = true;
+    Block block = kNone;
+    bool operator==(const DeepStep&) const = default;
+};
 struct DeepRule {
     bool known = false;
-    std::uint8_t veinCount = 0;
-    std::array<std::uint8_t, 3> veins{};
+    std::uint8_t count = 0;
+    std::array<DeepStep, 5> steps{};
     Block block = kNone;
+    bool operator==(const DeepRule&) const = default;
+};
+// The same for eight y at once (a layer of the density's cells in the Overworld and the Nether): `known` where each comes to the same veins and the same block.
+constexpr int kLayer = 8;
+struct DeepLayer {
+    bool known = false;
+    DeepRule rule;
+};
+struct DeepZone {
+    std::vector<DeepRule> at;       // by y - minY
+    std::vector<DeepLayer> layers;  // of `at`
 };
 
 }  // namespace material_detail
@@ -104,8 +121,10 @@ struct MaterialSystem::Workspace::Impl {
         std::vector<std::uint8_t> known;                  // [y - minY]
     };
     std::vector<BlockNoise> blockNoises;                  // per condition
-    std::vector<DeepRule> deep;                 // by y - minY, for the condPossible it was made with
+    DeepZone deep, buried;                      // for the condPossible they were made with
+    std::vector<std::int32_t> depths;           // the stone depth conditions that `buried` counts as not met
     std::vector<std::uint8_t> deepFor;
+    std::vector<DensityCells> volumeCells;      // by volume: its cells without a vein (their values are not written)
 };
 
 struct MaterialSystem::Impl {
@@ -144,22 +163,23 @@ struct MaterialSystem::Impl {
     };
     std::vector<Reach> childReach;
     enum class Flat { NoBlock, Gives, Unknown };
-    [[nodiscard]] Flat flattenDeep(std::int32_t ri, int y, const std::vector<std::uint8_t>& condPossible, DeepRule& out) const {
+    // `depths`: null under the preliminary surface; else the zone is `buried`, and it takes the stone depth conditions met.
+    [[nodiscard]] Flat flattenDeep(std::int32_t ri, int y, const std::vector<std::uint8_t>& condPossible, DeepRule& out, std::vector<std::int32_t>* depths) const {
         const RuleNode& r = rules[static_cast<std::size_t>(ri)];
         switch (r.kind) {
             case RuleKind::BlockResult: out.block = r.block; return Flat::Gives;
             case RuleKind::OreVein: {
                 const OreVein& v = veins[static_cast<std::size_t>(r.a)];
                 if (y < v.yLo || y > v.yHi) return Flat::NoBlock;
-                if (out.veinCount == out.veins.size() || r.a > 255) return Flat::Unknown;
-                out.veins[out.veinCount++] = static_cast<std::uint8_t>(r.a);
+                if (out.count == out.steps.size() || r.a > 32767) return Flat::Unknown;
+                out.steps[out.count++] = {.vein = static_cast<std::int16_t>(r.a)};
                 return Flat::NoBlock;
             }
             case RuleKind::Sequence:
                 for (std::int32_t i = 0; i < r.b; ++i) {
                     const Reach& reach = childReach[static_cast<std::size_t>(r.a + i)];
-                    if (y < reach.lo || y > reach.hi || reach.abovePreliminary) continue;
-                    if (const Flat f = flattenDeep(childIndex[static_cast<std::size_t>(r.a + i)], y, condPossible, out); f != Flat::NoBlock) return f;
+                    if (y < reach.lo || y > reach.hi || (reach.abovePreliminary && depths == nullptr)) continue;
+                    if (const Flat f = flattenDeep(childIndex[static_cast<std::size_t>(r.a + i)], y, condPossible, out, depths); f != Flat::NoBlock) return f;
                 }
                 return Flat::NoBlock;
             case RuleKind::Condition: {
@@ -167,12 +187,24 @@ struct MaterialSystem::Impl {
                 bool want = true;
                 for (; n->kind == CondKind::Not; n = &conds[static_cast<std::size_t>(n->child)]) want = !want;
                 bool value;
-                if (n->kind == CondKind::AbovePreliminarySurface) value = false;
+                if (n->kind == CondKind::AbovePreliminarySurface) value = depths != nullptr;
+                else if (n->kind == CondKind::StoneDepth && depths != nullptr) {
+                    value = false;
+                    const auto ci = static_cast<std::int32_t>(n - conds.data());
+                    if (std::find(depths->begin(), depths->end(), ci) == depths->end()) depths->push_back(ci);
+                }
                 else if (n->kind == CondKind::Biome && !condPossible[static_cast<std::size_t>(n - conds.data())]) value = false;
                 else if (n->kind == CondKind::VerticalGradient && y <= n->i0) value = true;
                 else if (n->kind == CondKind::VerticalGradient && y >= n->i1) value = false;
-                else return Flat::Unknown;
-                return value == want ? flattenDeep(r.b, y, condPossible, out) : Flat::NoBlock;
+                else {  // (its answer does not matter where nothing under it can give a block)
+                    DeepRule inside;
+                    const Flat f = flattenDeep(r.b, y, condPossible, inside, depths);
+                    if (f == Flat::NoBlock && inside.count == 0) return Flat::NoBlock;
+                    if (n->kind != CondKind::VerticalGradient || f != Flat::Gives || inside.count != 0 || out.count == out.steps.size() || n - conds.data() > 32767) return Flat::Unknown;
+                    out.steps[out.count++] = {.gate = static_cast<std::int16_t>(n - conds.data()), .when = want, .block = inside.block};
+                    return Flat::NoBlock;
+                }
+                return value == want ? flattenDeep(r.b, y, condPossible, out, depths) : Flat::NoBlock;
             }
             case RuleKind::Bandlands: break;
         }
@@ -245,6 +277,12 @@ struct MaterialSystem::Impl {
         return noise.get(b.column.data(), heights);
     }
 
+    // The stone depth up to which such a condition holds in the column.
+    [[nodiscard]] int depthOf(const CondNode& n, Ctx& c) const {
+        const int secondary = n.i1 == 0 ? 0 : javaD2I(mapD(c.getSecondary(), -1.0, 1.0, 0.0, static_cast<double>(n.i1)));
+        return 1 + n.i0 + (n.flagA ? c.surfaceDepth : 0) + secondary;
+    }
+
     [[nodiscard]] bool test(std::int32_t ci, Ctx& c) const {
         const CondNode& n = conds[static_cast<std::size_t>(ci)];
         switch (n.kind) {
@@ -253,12 +291,7 @@ struct MaterialSystem::Impl {
                 const BiomeId b = c.getBiome();
                 return b < 256 && ((n.biomes[b >> 6] >> (b & 63)) & 1u) != 0;
             }
-            case CondKind::StoneDepth: {
-                const int depth = n.flagB ? c.below : c.above;
-                const int add = n.flagA ? c.surfaceDepth : 0;
-                const int secondary = n.i1 == 0 ? 0 : javaD2I(mapD(c.getSecondary(), -1.0, 1.0, 0.0, static_cast<double>(n.i1)));
-                return depth <= 1 + n.i0 + add + secondary;
-            }
+            case CondKind::StoneDepth: return (n.flagB ? c.below : c.above) <= depthOf(n, c);
             case CondKind::YAbove: return c.y + (n.flagA ? c.above : 0) >= n.i0 + c.surfaceDepth * n.i1;
             case CondKind::Water:
                 return c.waterHeight == std::numeric_limits<int>::min() || c.y + (n.flagA ? c.above : 0) >= c.waterHeight + n.i0 + c.surfaceDepth * n.i1;
@@ -292,9 +325,14 @@ struct MaterialSystem::Impl {
         return false;
     }
 
+    // Whether a volume's cell with that block (from its corner) is below 0 throughout.
+    [[nodiscard]] static bool noVein(const DensityCells& cells, int x, int y, int z) {
+        return cells.known && (cells.empty[cells.column(x, z)] >> (y >> cells.shiftY) & 1u) != 0;
+    }
     [[nodiscard]] Block applyOre(const OreVein& v, Ctx& c) const {
         if (c.y < v.yLo || c.y > v.yHi) return kNone;  // the density is a constant <= 0 out there
         const VolumeSlot& ds = volumeSlots[static_cast<std::size_t>(v.densitySlot)];
+        if (noVein(c.ws->volumeCells[static_cast<std::size_t>(v.densitySlot)], c.lx, c.y - ds.base, c.lz)) return kNone;
         const std::size_t column = static_cast<std::size_t>(c.lx) + 16u * static_cast<std::size_t>(c.lz);
         const float solid = c.ws->volumes[static_cast<std::size_t>(v.densitySlot)][static_cast<std::size_t>(c.y - ds.base) + static_cast<std::size_t>(ds.size) * column];
         if (solid <= 0.0f) return kNone;

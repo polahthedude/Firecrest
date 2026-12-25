@@ -42,6 +42,12 @@ public:
     [[nodiscard]] Column column(double x, double z) const;
     [[nodiscard]] Height height(double y) const;
     [[nodiscard]] float get(const Column& c, const Height& h) const;
+    // sum[r] = sum[r] + amplitude * get(c, heights[r]) for every r of `rows` (a bit each): one noise's 256-byte table for a whole column at a time
+    // stays in a small cache, and heights in the same cell of the noise look their gradients up once.
+    void addRows(const Column& c, const Height* heights, std::uint64_t rows, float amplitude, float* sum) const;
+    // The furthest from 0 get() can be. A sample is the smoothed mean of the gradients at its cell's corners, each at most the sum of the two larger distances to that
+    // corner along the axes: 1.0364 at the most (a search in steps of 1/200, with 0.0375 for what can lie between them; testNoiseBounds). The rest is room for rounding.
+    static constexpr float kMost = 1.08f;
 
     [[nodiscard]] double offsetX() const { return ox_; }
     [[nodiscard]] double offsetY() const { return oy_; }
@@ -106,12 +112,11 @@ public:
     };
     [[nodiscard]] double normalizationFactor() const { return normalizationFactor_; }
     [[nodiscard]] const std::vector<OctaveInfo>& octaves() const { return octaves_; }
-    // The furthest from 0 it can be: 1.5 a layer (a sample is the smoothed mean of its cell corners' gradients, each the sum of two of the distances to
-    // that corner along the axes, and those distances average at most 0.5 an axis).
-    [[nodiscard]] float bound() const {
+    // The furthest from 0 it can be; from `first` on, what the layers from that one can still add.
+    [[nodiscard]] float bound(std::size_t first = 0) const {
         float sum = 0.0f;
-        for (const Layer& l : layers_) sum += std::fabs(l.amplitude);
-        return sum * 1.5f;
+        for (std::size_t i = first; i < layers_.size(); ++i) sum += std::fabs(layers_[i].amplitude);
+        return sum * PerlinNoise::kMost;
     }
     // The layers, in evaluation order (first, second, first, second ...): their frequency and float amplitude.
     [[nodiscard]] std::size_t layerCount() const { return layers_.size(); }
@@ -161,12 +166,22 @@ public:
         };
         StackPart min, max, main;
     };
-    // The furthest from 0 it can be (as NormalNoise::bound, but 2 a layer: the fudged y is not the one the smoothing uses).
+    // The same for many heights of one column at once: out[r] for every r of `rows`, at y = bottom + r * step.
+    static constexpr std::size_t kMostRows = 56;
+    struct RowMemo {
+        std::vector<PerlinNoise::Column> columns;  // main, min, max: a layer each
+        std::vector<PerlinNoise::Height> heights;  // kMostRows a layer
+        std::array<bool, 3> known{};               // the columns, for the x and z they were last asked at
+        std::int32_t bottom = 0, step = 0;
+    };
+    void sampleRows(std::int32_t x, std::int32_t z, std::int32_t bottom, std::int32_t step, std::uint64_t rows, float* out, RowMemo& memo) const;
+    [[nodiscard]] std::size_t layerCount() const { return main_.size() + minLimit_.size() + maxLimit_.size(); }
+    // The furthest from 0 it can be (as PerlinNoise::kMost, but 1.5353 a layer and 0.12 between the steps: the fudged y is not the one the smoothing uses).
     [[nodiscard]] float bound() const {
         float lo = 0.0f, hi = 0.0f;
         for (const Layer& l : minLimit_) lo += std::fabs(l.amplitude);
         for (const Layer& l : maxLimit_) hi += std::fabs(l.amplitude);
-        return std::max(lo, hi) * 2.0f;
+        return std::max(lo, hi) * 1.7f;
     }
     // The density at a block position.
     [[nodiscard]] float sample(std::int32_t x, std::int32_t y, std::int32_t z, Memo& memo) const;

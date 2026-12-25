@@ -7,17 +7,37 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <optional>
 #include <utility>
 #include <vector>
 
 namespace falcon {
 
+// Which faces each state of the sculk vein has (bit d: kSculkDirs), so a run of charges need not look the properties up by name.
+struct SculkVeins {
+    SculkVeins() = default;
+    SculkVeins(const BlockRegistry& registry, int veinBlock) {
+        first = 0;
+        const int states = static_cast<int>(registry.stateCount());
+        while (first < states && static_cast<int>(registry.state(static_cast<Block>(first)).block) != veinBlock) ++first;
+        for (int s = first; s < states && static_cast<int>(registry.state(static_cast<Block>(s)).block) == veinBlock; ++s) {
+            unsigned mask = 0;
+            for (unsigned d = 0; d < 6; ++d) mask |= registry.get(static_cast<Block>(s), kFaceNames[d]) == "true" ? 1u << d : 0u;
+            faces.push_back(static_cast<std::uint8_t>(mask));
+        }
+    }
+    static constexpr const char* kFaceNames[6] = {"down", "up", "north", "south", "west", "east"};
+    int first = 0;
+    std::vector<std::uint8_t> faces;
+};
+
 struct SculkRules {
     int growthCost = 10, noGrowthRadius = 4, decayRate = 10, additionalDecayRate = 5;  // (SculkSpreader.createLevelSpreader)
     bool worldGen = false;
     int sculkBlock = -1, veinBlock = -1, catalystBlock = -1, movingPistonBlock = -1, waterBlock = -1;
     Block sculk = Block::Air, vein = Block::Air, sensor = Block::Air, shrieker = Block::Air, waterSource = Block::Air;
+    const SculkVeins* veins = nullptr;  // (null: looked up by name)
 };
 
 struct SculkCursor {
@@ -39,7 +59,7 @@ void updateSculkCursor(SculkCursor& c, World& world, Random& r, const BlockRegis
     }
     constexpr Block kNone = static_cast<Block>(0xFFFF);
     const auto indexOf = [&](Block b) { return static_cast<int>(registry.state(b).block); };
-    static const char* const kFaceNames[6] = {"down", "up", "north", "south", "west", "east"};
+    constexpr auto& kFaceNames = SculkVeins::kFaceNames;
     using Pos = std::array<int, 3>;
     using Cursor = SculkCursor;
     enum class Kind { Default, Sculk, Vein };
@@ -51,7 +71,10 @@ void updateSculkCursor(SculkCursor& c, World& world, Random& r, const BlockRegis
         return block == rules.sculkBlock ? Kind::Sculk : block == rules.veinBlock ? Kind::Vein : Kind::Default;
     };
     const auto isVein = [&](Block b) { return indexOf(b) == rules.veinBlock; };
-    const auto hasFace = [&](Block b, int d) { return registry.get(b, kFaceNames[d]) == "true"; };
+    const auto hasFace = [&](Block b, int d) {
+        if (rules.veins != nullptr && isVein(b)) return (rules.veins->faces[static_cast<std::size_t>(static_cast<int>(b) - rules.veins->first)] >> d & 1) != 0;
+        return registry.get(b, kFaceNames[d]) == "true";
+    };
     const auto water = [&](Block b) { return registry.state(b).has(kStateWater); };
     const auto isWaterSource = [&](Block b) { return water(b) && (indexOf(b) != rules.waterBlock || registry.state(b).fluidLevel == 0); };
     const auto anyFluid = [&](Block b) { return water(b) || registry.state(b).has(kStateLava); };
@@ -159,11 +182,12 @@ void updateSculkCursor(SculkCursor& c, World& world, Random& r, const BlockRegis
         return unobstructed(from, a) || unobstructed(from, b);
     };
     const auto validMovement = [&](const Pos& p) -> std::optional<Pos> {
-        std::vector<Pos> offsets;  // (NON_CORNER_NEIGHBOURS in BlockPos.betweenClosed order)
+        std::array<Pos, 18> offsets;  // (NON_CORNER_NEIGHBOURS in BlockPos.betweenClosed order)
+        std::size_t count = 0;
         for (int z = -1; z <= 1; ++z) {
             for (int y = -1; y <= 1; ++y) {
                 for (int x = -1; x <= 1; ++x) {
-                    if ((x == 0 || y == 0 || z == 0) && !(x == 0 && y == 0 && z == 0)) offsets.push_back({x, y, z});
+                    if ((x == 0 || y == 0 || z == 0) && !(x == 0 && y == 0 && z == 0)) offsets[count++] = {x, y, z};
                 }
             }
         }

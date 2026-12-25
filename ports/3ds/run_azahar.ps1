@@ -1,9 +1,10 @@
 # Runs the chunk test in Azahar with no clicks and prints what it wrote. Azahar is a copy of its own in build-3ds\azahar with a "user" folder
 # beside it, so your own Azahar's settings, card and games are never touched. Its times are not a 3DS's: use it to check what is made, not how fast.
 #
-#   ports\3ds\run_azahar.ps1 [-Old] [-Azahar <folder>] [-TimeoutSeconds 1200]
+#   ports\3ds\run_azahar.ps1 [-Old] [-Quick] [-Azahar <folder>] [-TimeoutSeconds 1200]
 param(
     [switch] $Old,  # (an old 3DS: 64 MB and two cores)
+    [switch] $Quick,  # (the hashes and one core only)
     [string] $Azahar = "$env:ProgramFiles\Azahar",
     [int] $TimeoutSeconds = 1200
 )
@@ -14,7 +15,7 @@ if (-not (Test-Path "$own\azahar.exe")) { Copy-Item -Recurse $Azahar $own }
 New-Item -ItemType Directory -Force "$own\user\config", "$own\user\sdmc" | Out-Null
 Remove-Item -Recurse -Force "$own\user\sdmc\3ds" -ErrorAction SilentlyContinue  # (an empty card, as a console's may be)
 New-Item -ItemType Directory -Force "$own\user\sdmc\3ds\falcon" | Out-Null
-Set-Content -Encoding ascii "$own\user\sdmc\3ds\falcon\auto" "1"
+Set-Content -Encoding ascii "$own\user\sdmc\3ds\falcon\auto" $(if ($Quick) { "quick" } else { "1" })
 $new = if ($Old) { "false" } else { "true" }
 @"
 [System]

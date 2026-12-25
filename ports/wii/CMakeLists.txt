@@ -93,7 +93,7 @@ add_custom_command(OUTPUT ${WIISD_OBJ}
     DEPENDS ${FALCON_LIBOGC} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/wiisd_aligned VERBATIM)
 set_source_files_properties(${WIISD_OBJ} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
 
-add_executable(falcon_wii_bench main.cpp ${ROOT}/src/world/block_containers.cpp ${WIISD_OBJ})
+add_executable(falcon_wii_bench main.cpp ${ROOT}/src/world/block_containers.cpp ${ROOT}/src/assets/snbt.cpp ${WIISD_OBJ})
 target_link_libraries(falcon_wii_bench PRIVATE falcon_wii_engine)
 ogc_create_dol(falcon_wii_bench)
 add_executable(falcon_wii_viewer viewer.cpp models.cpp ${WIISD_OBJ})

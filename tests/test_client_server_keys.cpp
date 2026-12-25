@@ -602,6 +602,19 @@ void test_world_storage() {
         for (int i = 0; i < falcon::kSectionVolume && readsBack; ++i) {
             readsBack = s->atIndex(i) == static_cast<Block>(1 + (i * 7) % kinds) && all[static_cast<std::size_t>(i)] == s->atIndex(i);
         }
+        if (s && kinds <= 256) {  // and by their places in the palette
+            std::vector<std::uint8_t> places(falcon::kSectionVolume);
+            s->decodeKinds(places.data());
+            for (int i = 0; i < falcon::kSectionVolume && readsBack; ++i) readsBack = s->palette[places[static_cast<std::size_t>(i)]] == s->atIndex(i);
+        }
+        if (s) {  // the same by rows: whole ones, and parts that start anywhere
+            Block part[16];
+            for (int i = 0; i < falcon::kSectionVolume && readsBack; i += 16) {
+                const int from = i / 16 % 5, count = i / 16 % 3 == 0 ? 16 - from : 16 - from - i / 16 % 7;
+                s->copyRow(from, i >> 8, i >> 4 & 15, count, part);
+                for (int k = 0; k < count; ++k) readsBack = readsBack && part[k] == s->atIndex(i + from + k);
+            }
+        }
         CHECK(readsBack);
         if (s) CHECK(s->memoryBytes() < falcon::packingBytes(want) + (kinds > 16 ? 800u : 250u));
         // An edit: one kind more, one there already, and back.

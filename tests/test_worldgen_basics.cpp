@@ -234,6 +234,68 @@ void testBlendedNoise() {
 
 // =================================================================================================================
 // JSON numbers keep their text; noise parameter files
+// PerlinNoise::kMost and BlendedNoise::bound(): the largest a sample can be, from the largest gradient at each corner of its cell. Searched in steps; between two
+// steps lies less than 7.5 steps' worth: a point is half a step from a searched one on each axis, and the sum's slope along one is at most 2.875 (the smoothing's
+// 1.875 between corners whose products are at most 1 apart, and the products' own 1).
+void testNoiseBounds() {
+    const auto smooth = [](double t) { return t * t * t * (t * (t * 6.0 - 15.0) + 10.0); };
+    const auto most = [&](double x, double z, double smoothY, double y) {
+        double sum = 0.0;
+        for (int k = 0; k < 8; ++k) {
+            const int cx = k & 1, cz = k >> 1 & 1, cy = k >> 2;
+            const double a = std::fabs(x - cx), b = std::fabs(y - cy), c = std::fabs(z - cz);
+            sum += (cx ? smooth(x) : 1.0 - smooth(x)) * (cz ? smooth(z) : 1.0 - smooth(z)) * (cy ? smooth(smoothY) : 1.0 - smooth(smoothY)) * (a + b + c - std::min({a, b, c}));
+        }
+        return sum;
+    };
+    double plain = 0.0, smeared = 0.0;  // (x and z alike, and each half the mirror of the other)
+    constexpr int kPlain = 200, kSmeared = 60;
+    for (int i = 0; i <= kPlain / 2; ++i) {
+        for (int j = 0; j <= i; ++j) {
+            for (int k = 0; k <= kPlain / 2; ++k) plain = std::max(plain, most(1.0 * i / kPlain, 1.0 * j / kPlain, 1.0 * k / kPlain, 1.0 * k / kPlain));
+        }
+    }
+    for (int i = 0; i <= kSmeared / 2; ++i) {
+        for (int j = 0; j <= i; ++j) {
+            for (int k = 0; k <= kSmeared; ++k) {
+                for (int f = 0; f <= k; ++f) smeared = std::max(smeared, most(1.0 * i / kSmeared, 1.0 * j / kSmeared, 1.0 * k / kSmeared, 1.0 * f / kSmeared));
+            }
+        }
+    }
+    CHECK(plain + 7.5 / kPlain < static_cast<double>(PerlinNoise::kMost));
+    CHECK(smeared + 7.5 / kSmeared < 1.7);
+}
+
+// Many heights of a column at once: the bits of one at a time.
+void testNoiseRows() {
+    XoroshiroRandomSource r(99);
+    const PerlinNoise p(r);
+    BlendedNoiseParams params;
+    const BlendedNoise blended(params, r);
+    BlendedNoise::RowMemo memo;
+    int wrong = 0;
+    for (int n = 0; n < 200; ++n) {
+        const PerlinNoise::Column c = p.column(n * 37.31 - 3000.0, n * -11.07 + 900.0);
+        std::array<PerlinNoise::Height, 56> heights;
+        std::array<float, 56> sum{}, want{};
+        for (int k = 0; k < 56; ++k) heights[static_cast<std::size_t>(k)] = p.height(-64.0 * 0.73 + k * (n % 7) * 0.31);
+        const std::uint64_t rows = (0x9E3779B97F4A7C15ull * static_cast<std::uint64_t>(n + 1)) >> 8;
+        for (std::size_t k = 0; k < 56; ++k) sum[k] = want[k] = static_cast<float>(k) * 0.01f;
+        p.addRows(c, heights.data(), rows, 0.7f, sum.data());
+        for (std::size_t k = 0; k < 56; ++k) {
+            if ((rows >> k & 1u) != 0) want[k] = want[k] + 0.7f * p.get(c, heights[k]);
+            wrong += bitsOf(sum[k]) != bitsOf(want[k]) ? 1 : 0;
+        }
+        const int x = n * 4093 - 400000, z = n * n * 20 - 300000;
+        memo.known.fill(false);
+        blended.sampleRows(x, z, -64, 8, rows, sum.data(), memo);
+        for (std::size_t k = 0; k < 56; ++k) {
+            if ((rows >> k & 1u) != 0) wrong += bitsOf(sum[k]) != bitsOf(blended.sample(x, -64 + 8 * static_cast<int>(k), z)) ? 1 : 0;
+        }
+    }
+    checkInt("noise by rows (bit mismatches)", wrong, 0);
+}
+
 void testJsonAndParameters() {
     JsonValue j;
     std::string err;

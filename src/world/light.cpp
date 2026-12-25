@@ -236,13 +236,13 @@ std::shared_ptr<const ChunkLight> lightWith(Scratch& s, const LightInput& input)
                         }
                         continue;
                     }
-                    const unsigned bits = packingBits(sec->packing);
-                    const std::uint8_t* data = sec->data.get();
+                    auto* const unpacked = reinterpret_cast<std::uint8_t*>(s.decoded.data());
+                    sec->decodeKinds(unpacked);
                     for (int column = 0; column < 256; ++column) {
                         const std::size_t base = cellIndex(column & 15, 0, column >> 4);
                         for (int y = 0; y < 16; ++y) {
                             const auto i = static_cast<std::size_t>(y << 8 | column);
-                            const Kind& kind = kinds[packedKind(data, static_cast<unsigned>(i), bits)];
+                            const Kind& kind = kinds[unpacked[i]];
                             const std::size_t at = base + static_cast<std::size_t>(y);
                             level[at] = kind.level;
                             if (shape != nullptr) shape[at] = kind.shape;

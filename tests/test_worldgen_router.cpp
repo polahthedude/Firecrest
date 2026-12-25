@@ -430,6 +430,43 @@ void testRouter(const std::filesystem::path& worldgen) {
         CHECK(left > 0);
     }
 
+    // What is left out for one who only needs to know the ground: numbers where they are asked for, else signs, and whole cells in place of values. Against the plain way.
+    {
+        const DensityFunction density = router->finalDensity();
+        std::vector<float> plain(router->chunkVolumeSize()), some(router->chunkVolumeSize());
+        int wrong = 0, cellBlocks = 0;
+        for (int n = 0; n < 60; ++n) {
+            DensityVolume v;
+            v.sizeX = 16, v.sizeY = 384, v.sizeZ = 16, v.minX = (n * n * 31 - 40000) * 16, v.minY = -64, v.minZ = (n % 2 ? n : n * -977) * 16;
+            density.fillVolumePlainly(v, plain.data());
+            density.fillVolume(v, some.data());
+            for (std::size_t i = 0; i < plain.size(); ++i) wrong += bitsOf(some[i]) != bitsOf(plain[i]) ? 1 : 0;
+            DensityCells cells;
+            const int from = n % 7 * 30 - 50, to = from + n % 5 * 20 - 1;
+            const DensityWant want{70 + n, true, from, to, &cells};
+            density.fillVolume(v, some.data(), want);
+            for (int z = 0; z < 16; ++z) {
+                for (int x = 0; x < 16; ++x) {
+                    for (int j = 0; j < 384; ++j) {
+                        const float real = plain[v.index(x, j, z)], got = some[v.index(x, j, z)];
+                        const auto cell = cells.column(x, z);
+                        const bool solid = (cells.solid[cell] >> (j >> cells.shiftY) & 1u) != 0, empty = (cells.empty[cell] >> (j >> cells.shiftY) & 1u) != 0;
+                        const bool number = j - 64 >= from && j - 64 <= to, sky = j - 64 >= want.emptyFrom;
+                        bool good;
+                        if (solid) good = real > 0.0f && !number;
+                        else if (empty) good = real < 0.0f && sky && !number;
+                        else good = bitsOf(got) == bitsOf(real) || (!number && ((real > 0.0f && got > 0.0f) || (sky && real < 0.0f && got < 0.0f)));
+                        wrong += good ? 0 : 1;
+                        cellBlocks += solid || empty ? 1 : 0;
+                    }
+                }
+            }
+        }
+        checkInt("density cells: wrong blocks", wrong, 0);
+        std::printf("  density cells: %.0f%% of the blocks settled without working them out\n", 100.0 * cellBlocks / (60.0 * static_cast<double>(plain.size())));
+        CHECK(cellBlocks > 0);
+    }
+
     // Many threads share one router: same checksums, no interference.
     {
         std::atomic<int> bad{0};

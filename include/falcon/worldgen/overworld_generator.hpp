@@ -121,8 +121,12 @@ public:
     void setCarver(Carver carver) { carver_ = std::move(carver); }
     // Called with each chunk's final density (index height * (x + 16 * z) + (y - minY)) before the blocks are made from it: the
     // structures' terrain adaptation (the beardifier) adds to it there. Base heights (surfaceHeights) are made without it.
-    // Returns whether it has anything to add to that chunk; with a null density it is only asked that.
-    using DensityAdjust = std::function<bool(float* density, int chunkX, int chunkZ, int minY, int height)>;
+    // Returns the heights it adds anything at in that chunk; with a null density it is only asked that.
+    struct Heights {
+        int from = 0, to = -1;  // (both inclusive: none)
+        [[nodiscard]] bool none() const { return from > to; }
+    };
+    using DensityAdjust = std::function<Heights(float* density, int chunkX, int chunkZ, int minY, int height)>;
     void setDensityAdjust(DensityAdjust adjust) { densityAdjust_ = std::move(adjust); }
     // The same with the chunk's biomes, heightmaps and fluid updates.
     [[nodiscard]] std::shared_ptr<Chunk> generate(int chunkX, int chunkZ, ChunkExtras& extras) const;

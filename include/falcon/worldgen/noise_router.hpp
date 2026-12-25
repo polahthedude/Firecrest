@@ -84,7 +84,7 @@ public:
     void finalDensityVolume(int chunkX, int chunkZ, float* out, int signOnlyFrom = std::numeric_limits<int>::max()) const;
     [[nodiscard]] std::vector<float> finalDensityVolume(int chunkX, int chunkZ) const;
     // Same, into a buffer owned by the calling thread (valid until that thread's next call). No allocation after the first.
-    [[nodiscard]] const float* finalDensityVolumeScratch(int chunkX, int chunkZ, int signOnlyFrom = std::numeric_limits<int>::max()) const;
+    [[nodiscard]] const float* finalDensityVolumeScratch(int chunkX, int chunkZ, const DensityWant& want = {}) const;
 
     // chunk_surface_level over a chunk (the surface-rule input): 16 x 16 floats, index x + 16 * z.
     void chunkSurfaceLevelVolume(int chunkX, int chunkZ, float* out) const;

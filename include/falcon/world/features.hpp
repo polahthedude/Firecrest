@@ -149,6 +149,8 @@ private:
     int chunkX_ = 0, chunkZ_ = 0, minX_ = 0, minZ_ = 0;
     std::int64_t worldSeed_ = 0;
     std::optional<worldgen::XoroshiroRandomSource> regionRandom_;
+    void begin(int chunkX, int chunkZ, const std::array<const Block*, 9>& chunks, const std::array<const std::int16_t*, 9>& worldSurface,
+               const std::array<const std::int16_t*, 9>& oceanFloor, bool clear);  // (`clear`: to air first; else the caller writes every block)
     std::vector<Block> own_;
     Block* blocks_ = nullptr;
     std::array<std::int16_t, kSpan * kSpan> worldSurface_{}, oceanFloor_{};

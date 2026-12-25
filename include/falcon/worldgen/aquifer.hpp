@@ -67,10 +67,11 @@ struct AquiferShared {
     // Reads everything from the router (its settings and aquifer functions) and the random state.
     [[nodiscard]] static std::shared_ptr<AquiferShared> create(const NoiseRouter& router, std::string& error);
 
+    static constexpr int kLavaLevel = -54;
+    [[nodiscard]] int lavaTop() const { return seaLevel < kLavaLevel ? seaLevel : kLavaLevel; }  // the first y over the lava
     // NoiseBasedChunkGenerator.createFluidPicker: lava below y -54 (and below sea level), else the default fluid.
     [[nodiscard]] FluidStatus globalFluid(int y) const {
-        constexpr int kLavaLevel = -54;
-        return y < (seaLevel < kLavaLevel ? seaLevel : kLavaLevel) ? FluidStatus{kLavaLevel, Fluid::Lava} : FluidStatus{seaLevel, defaultFluid};
+        return y < lavaTop() ? FluidStatus{kLavaLevel, Fluid::Lava} : FluidStatus{seaLevel, defaultFluid};
     }
     // The chunk-independent surface level of the aquifer: floor(surface_level(quart-snapped x, 0, quart-snapped z)).
     [[nodiscard]] int surfaceLevelAt(int x, int z) const;
@@ -94,6 +95,9 @@ public:
 
     // NoiseBasedAquifer.computeSubstance(x, y, z, density), with the density widened from the float the fill produced.
     [[nodiscard]] Substance computeSubstance(int x, int y, int z, double density);
+    // The same for blocks that are not solid (a density of 0 or less) from y down to `from`, where it is one substance for all of them and none is to be ticked:
+    // high over the ground, or where the aquifer's cells around agree. False: ask computeSubstance.
+    [[nodiscard]] bool sameDownTo(int x, int y, int z, int& from, Substance& substance);
     // After computeSubstance: whether the fluid block placed there is to be ticked once after generation.
     [[nodiscard]] bool shouldScheduleFluidUpdate() const { return shouldSchedule_; }
 
@@ -132,17 +136,24 @@ private:
     int minGridX_ = 0, minGridY_ = 0, minGridZ_ = 0;
     int sizeX_ = 0, sizeY_ = 0, sizeZ_ = 0;
     std::vector<Cell> cells_;
-    // The 12 cells round the last grid position computeSubstance looked at (the next blocks are mostly in the same one).
+    // A grid position's 12 cells: the nearest four to a block are among them.
     struct Near {
-        std::int32_t x, y, z;
-        std::uint32_t index;
+        std::int16_t x, y, z;  // (x and z from the chunk's corner)
+        std::uint16_t index;
     };
-    std::array<Near, 12> near_{};
-    std::array<int, 12> flat_{};    // near_'s squared distances on the ground, from the column (flatX_, flatZ_): the same all the way down it
+    struct Place {
+        std::array<Near, 12> near;
+        std::uint8_t asked = 0;  // how often, up to kOften; then `same` says whether the 12 hold one fluid at one level: then no block here depends on which is nearest
+        bool same = false;
+    };
+    static constexpr int kOften = 16;  // (all 12 are worked out for it: not worth it for a few blocks)
+    std::vector<Place> places_;
+    [[nodiscard]] Place& place(int gx, int gy, int gz);
+    [[nodiscard]] bool sameHere(Place& p);
+    std::array<int, 12> flat_{};    // a place's squared distances on the ground, from the column (flatX_, flatZ_): the same all the way down it
     int flatX_ = 0, flatZ_ = 0;
-    bool flatValid_ = false;
-    int nearX_ = 0, nearY_ = 0, nearZ_ = 0;
-    bool nearValid_ = false;
+    const Place* flatOf_ = nullptr;
+    int minBlockX_ = 0, minBlockZ_ = 0;
 };
 
 }  // namespace falcon::worldgen

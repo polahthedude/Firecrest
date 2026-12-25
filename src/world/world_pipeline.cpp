@@ -92,7 +92,7 @@ const std::uint8_t* GeneratorStructureContext::columnAt(int x, int z) {
         worldgen::DensityVolume v;
         v.sizeX = 1, v.sizeY = height, v.sizeZ = 1, v.minX = x, v.minY = bottom, v.minZ = z;
         std::vector<float> density(static_cast<std::size_t>(height));
-        generator_.router().finalDensity().fillVolume(v, density.data(), bottom);
+        generator_.router().finalDensity().fillVolume(v, density.data(), worldgen::DensityWant{.emptyFrom = bottom, .solidSigns = true});
         it->second.fill(0);
         for (int y = std::max(bottom, kMinY); y < std::min(bottom + height, kMaxY); ++y)
             it->second[static_cast<std::size_t>(y - kMinY)] = density[static_cast<std::size_t>(y - bottom)] > 0.0f ? 1 : (y < generator_.seaLevel() ? 2 : 0);
@@ -983,9 +983,9 @@ std::shared_ptr<WorldPipeline> WorldPipeline::create(worldgen::OverworldGenerato
         m.carvers->attach(generator);
     }
     generator.setDensityAdjust([](float* density, int x, int z, int minY, int height) {
-        if (tNear() == nullptr || tNear()->empty()) return false;
-        if (density != nullptr) tStructures()->beardify(density, x, z, minY, height, *tNear());
-        return true;
+        if (tNear() == nullptr || tNear()->empty()) return worldgen::OverworldGenerator::Heights{};
+        const auto [from, to] = tStructures()->beardify(density, x, z, minY, height, *tNear());
+        return worldgen::OverworldGenerator::Heights{from, to};
     });
     // FALCON_LOW_MEM: what the caches forget goes to files in the cache folder (FALCON_GEN_SPILL=0: not), so they can be smaller
     // (FALCON_TERRAIN_CAP / FALCON_RUN_CAP: their sizes, for trying them out).

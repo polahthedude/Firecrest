@@ -655,6 +655,21 @@ std::unique_ptr<DensityGraph> DensityGraphBuilder::build() {
         g.plans.push_back(std::move(plan));
     }
 
+    // (a node's children come before it)
+    g.ranges.resize(g.nodes.size());
+    g.costs.assign(g.nodes.size(), 0);
+    for (std::size_t i = 0; i < g.nodes.size(); ++i) {
+        const Node& n = g.nodes[i];
+        g.ranges[i] = rangeOf(g, n, [&](int c) { return g.ranges[static_cast<std::size_t>(c)]; });
+        if ((n.axes & kAxisY) == 0 || n.op == Op::Constant || n.op == Op::Gradient) continue;
+        int cost = n.op == Op::Noise ? static_cast<int>(g.noises[static_cast<std::size_t>(n.i0)]->layerCount())
+                   : n.op == Op::BlendedNoise ? static_cast<int>(g.blended[static_cast<std::size_t>(n.i0)]->layerCount())
+                   : n.op == Op::DistanceToPoint ? 1 : 0;
+        forEachChild(g, n, [&](int c) { cost += g.costs[static_cast<std::size_t>(c)]; });
+        g.costs[i] = cost;
+    }
+    for (RootPlan& plan : g.plans) describeCells(g, plan);
+
     g.id = g_nextGraphId.fetch_add(1);
     auto graph = std::unique_ptr<DensityGraph>(new DensityGraph());
     graph->d_ = std::move(s.data);

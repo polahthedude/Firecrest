@@ -108,8 +108,8 @@ public:
     bool placeFeature(const void* prepared, DecorationRegion& region, WorldgenRandom& random, int x, int y, int z) const;
 
     // Beardifier: the terrain adaptation of `starts` (those near the chunk) added to a chunk's final density (index
-    // height * (x + 16 * z) + (y - minY)).
-    void beardify(float* density, int chunkX, int chunkZ, int minY, int height, const std::vector<std::shared_ptr<const StructureStart>>& starts) const;
+    // height * (x + 16 * z) + (y - minY)). Returns the first and the last y it can change (a last under the first: none); with a null density that is all it does.
+    std::pair<int, int> beardify(float* density, int chunkX, int chunkZ, int minY, int height, const std::vector<std::shared_ptr<const StructureStart>>& starts) const;
 
     // The structures an id ("minecraft:village_plains") or a structure tag ("#minecraft:village") names; empty when none.
     [[nodiscard]] std::vector<int> structuresNamed(const std::string& idOrTag) const;

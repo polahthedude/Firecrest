@@ -326,8 +326,8 @@ void compareOres(RegionFiles& regions, const BlockRegistry& registry, worldgen::
                     }
                 }
             }
-            if (density != nullptr && !near.empty()) structures->beardify(density, x, z, minY, height, near);
-            return !near.empty();
+            const auto [from, to] = structures->beardify(density, x, z, minY, height, near);
+            return worldgen::OverworldGenerator::Heights{from, to};
         });
     }
 

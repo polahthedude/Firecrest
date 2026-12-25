@@ -1266,7 +1266,7 @@ float beard(int x, int y, int z, int groundDelta) {
 }
 }  // namespace
 
-void StructureSystem::beardify(float* density, int chunkX, int chunkZ, int minY, int height, const std::vector<std::shared_ptr<const StructureStart>>& starts) const {
+std::pair<int, int> StructureSystem::beardify(float* density, int chunkX, int chunkZ, int minY, int height, const std::vector<std::shared_ptr<const StructureStart>>& starts) const {
     struct Rigid {
         BoundingBox box;
         int adjustment, groundDelta;
@@ -1304,7 +1304,14 @@ void StructureSystem::beardify(float* density, int chunkX, int chunkZ, int minY,
             }
         }
     }
-    if (!any) return;
+    if (!any) return {0, -1};
+    std::pair<int, int> reached{std::numeric_limits<int>::max(), std::numeric_limits<int>::min()};
+    for (const Rigid& r : rigids) {
+        const int ground = r.box.minY + r.groundDelta;
+        reached = {std::min(reached.first, std::min(ground, r.box.minY) - 12), std::max(reached.second, std::max(ground, r.box.maxY) + 12)};
+    }
+    for (const auto& j : junctions) reached = {std::min(reached.first, j[1] - 12), std::max(reached.second, j[1] + 12)};
+    if (density == nullptr) return reached;
     struct Near {
         const Rigid* rigid;
         int dx, dz, lowest, highest;
@@ -1372,6 +1379,7 @@ void StructureSystem::beardify(float* density, int chunkX, int chunkZ, int minY,
             }
         }
     }
+    return reached;
 }
 
 const std::string& StructureSystem::structureName(int structure) const { return impl_->structures[static_cast<std::size_t>(structure)].name; }

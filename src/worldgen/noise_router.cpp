@@ -167,10 +167,10 @@ std::vector<float> NoiseRouter::finalDensityVolume(int chunkX, int chunkZ) const
     return out;
 }
 
-const float* NoiseRouter::finalDensityVolumeScratch(int chunkX, int chunkZ, int signOnlyFrom) const {
+const float* NoiseRouter::finalDensityVolumeScratch(int chunkX, int chunkZ, const DensityWant& want) const {
     FALCON_THREAD_LOCAL(buffer, std::vector<float>);
     if (buffer.size() < chunkVolumeSize()) buffer.resize(chunkVolumeSize());
-    finalDensityVolume(chunkX, chunkZ, buffer.data(), signOnlyFrom);
+    finalDensity_.fillVolume(chunkVolume(chunkX, chunkZ), buffer.data(), want);
     return buffer.data();
 }
 

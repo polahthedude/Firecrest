@@ -341,6 +341,8 @@ int main() {    std::printf("worldgen tests\n");
     testJavaHashSet();
     testPerlin();
     testBlendedNoise();
+    testNoiseBounds();
+    testNoiseRows();
     testJsonAndParameters();
     testSyntheticGraphs();
     testFillHelpers();

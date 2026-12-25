@@ -79,6 +79,8 @@ constexpr int kOffsetX = -5, kOffsetY = 1, kOffsetZ = -5;
 
 [[nodiscard]] inline double similarity(int d1, int d2) { return 1.0 - static_cast<double>(d2 - d1) / 25.0; }
 const double kFlowingUpdateSimilarity = similarity(10 * 10, 12 * 12);
+// The same of the difference of the two: similarity() falls as it grows, is 0 at 25 and kFlowingUpdateSimilarity at 44.
+constexpr int kFar = 25, kFlowing = 12 * 12 - 10 * 10;
 
 // Mth helpers on doubles
 [[nodiscard]] inline double lerpD(double t, double a, double b) { return a + t * (b - a); }
@@ -119,7 +121,9 @@ void Aquifer::begin(int chunkX, int chunkZ) {
     sizeZ_ = maxGridZ - minGridZ_ + 1;
     const std::size_t count = static_cast<std::size_t>(sizeX_) * static_cast<std::size_t>(sizeY_) * static_cast<std::size_t>(sizeZ_);
     cells_.assign(count, Cell{});
-    nearValid_ = false;
+    places_.assign(shared_.valid ? count : 0, Place{});
+    flatOf_ = nullptr;
+    minBlockX_ = minBlockX, minBlockZ_ = minBlockZ;
 
     if (!shared_.valid) {
         skipSamplingAboveY_ = std::numeric_limits<int>::max();
@@ -272,6 +276,58 @@ double Aquifer::calculatePressure(int x, int y, int z, double& barrier, const Fl
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+Aquifer::Place& Aquifer::place(int gx, int gy, int gz) {
+    Place& p = places_[cellIndex(gx, gy, gz)];
+    if (p.asked == 0) {
+        p.asked = 1;
+        std::size_t k = 0;
+        for (int dx = 0; dx <= 1; ++dx) {  // (the order of the game's loops: x, y, z)
+            for (int dy = -1; dy <= 1; ++dy) {
+                for (int dz = 0; dz <= 1; ++dz) {
+                    const Cell& c = cell(gx + dx, gy + dy, gz + dz);
+                    p.near[k++] = {static_cast<std::int16_t>(c.x - minBlockX_), static_cast<std::int16_t>(c.y), static_cast<std::int16_t>(c.z - minBlockZ_),
+                                   static_cast<std::uint16_t>(cellIndex(gx + dx, gy + dy, gz + dz))};
+                }
+            }
+        }
+    }
+    return p;
+}
+
+bool Aquifer::sameHere(Place& p) {
+    if (p.asked < kOften && ++p.asked == kOften) {
+        const FluidStatus first = status(p.near[0].index, 0, 0, 0);
+        p.same = std::all_of(p.near.begin() + 1, p.near.end(), [&](const Near& n) { return status(n.index, 0, 0, 0) == first; });
+    }
+    return p.same;
+}
+
+// Where the 12 hold one status s, computeSubstance comes to s.at(y) whichever is nearest: the pressure between two equal ones is 0, which leaves a density of 0 or
+// less as it is, and nothing is to be ticked where they do not differ. But for water right over the lava at the bottom, which is ticked where two are about as near.
+bool Aquifer::sameDownTo(int x, int y, int z, int& from, Substance& substance) {
+    const FluidStatus global = shared_.globalFluid(y);
+    const int lava = shared_.lavaTop();
+    FluidStatus s = global;
+    from = std::numeric_limits<int>::min();
+    if (shared_.valid && y > skipSamplingAboveY_) {
+        from = skipSamplingAboveY_ + 1;
+    } else if (shared_.valid && global.at(y) != Fluid::Lava) {
+        const int gy = gridY(y + kOffsetY);
+        Place& p = place(gridX(x + kOffsetX), gy, gridZ(z + kOffsetZ));
+        if (!sameHere(p)) return false;
+        s = status(p.near[0].index, 0, 0, 0);
+        from = fromGridY(gy, 0) - kOffsetY;
+        if (s.at(y) == Fluid::Water) {
+            if (y <= lava) return false;
+            from = std::max(from, lava + 1);
+        }
+    }
+    if (y >= lava) from = std::max(from, lava);
+    if (s.at(y) == Fluid::Air) from = std::max(from, s.level);
+    substance = toSubstance(s.at(y));
+    return true;
+}
+
 Aquifer::Substance Aquifer::computeSubstance(int x, int y, int z, double density) {
     if (density > 0.0) {
         shouldSchedule_ = false;
@@ -287,71 +343,68 @@ Aquifer::Substance Aquifer::computeSubstance(int x, int y, int z, double density
         return Substance::Lava;
     }
 
-    const int gx = gridX(x + kOffsetX), gy = gridY(y + kOffsetY), gz = gridZ(z + kOffsetZ);
-    int d0 = std::numeric_limits<int>::max(), d1 = d0, d2 = d0, d3 = d0;
-    std::size_t i0 = 0, i1 = 0, i2 = 0, i3 = 0;
-    if (!nearValid_ || gx != nearX_ || gy != nearY_ || gz != nearZ_) {
-        int k = 0;
-        for (int dx = 0; dx <= 1; ++dx) {
-            for (int dy = -1; dy <= 1; ++dy) {
-                for (int dz = 0; dz <= 1; ++dz) {
-                    const Cell& c = cell(gx + dx, gy + dy, gz + dz);
-                    near_[static_cast<std::size_t>(k++)] = {c.x, c.y, c.z, static_cast<std::uint32_t>(cellIndex(gx + dx, gy + dy, gz + dz))};
-                }
-            }
-        }
-        nearX_ = gx, nearY_ = gy, nearZ_ = gz;
-        nearValid_ = true;
-        flatValid_ = false;
-    }
-    if (!flatValid_ || x != flatX_ || z != flatZ_) {
-        for (std::size_t k = 0; k < near_.size(); ++k) {
-            const int ex = near_[k].x - x, ez = near_[k].z - z;
+    const Place& here = place(gridX(x + kOffsetX), gridY(y + kOffsetY), gridZ(z + kOffsetZ));
+    if (&here != flatOf_ || x != flatX_ || z != flatZ_) {
+        for (std::size_t k = 0; k < here.near.size(); ++k) {
+            const int ex = here.near[k].x + minBlockX_ - x, ez = here.near[k].z + minBlockZ_ - z;
             flat_[k] = ex * ex + ez * ez;
         }
         flatX_ = x, flatZ_ = z;
-        flatValid_ = true;
+        flatOf_ = &here;
     }
-    for (std::size_t k = 0; k < near_.size(); ++k) {  // (the order of the game's loops: x, y, z)
-        const std::size_t idx = near_[k].index;
-        const int ey = near_[k].y - y;
+    std::array<int, 12> distance;
+    int d0 = std::numeric_limits<int>::max(), d1 = d0, d2 = d0, d3 = d0;
+    std::size_t i0 = 0, i1 = 0, i2 = 0, i3 = 0;  // (of the 12)
+    for (std::size_t k = 0; k < distance.size(); ++k) {
+        const int ey = here.near[k].y - y;
         const int dist = flat_[k] + ey * ey;
+        distance[k] = dist;
+        if (d0 >= dist) {
+            i1 = i0; d1 = d0;
+            i0 = k; d0 = dist;
+        } else if (d1 >= dist) {
+            i1 = k; d1 = dist;
+        }
+    }
+    const FluidStatus s0 = status(here.near[i0].index, 0, 0, 0);
+    const Fluid state = s0.at(y);
+    if (d1 - d0 >= kFar) {  // (similarity(d0, d1) is 0 or less: most blocks)
+        shouldSchedule_ = track_ && d1 - d0 <= kFlowing && !(s0 == status(here.near[i1].index, 0, 0, 0));
+        return toSubstance(state);
+    }
+    d0 = d1 = std::numeric_limits<int>::max();
+    i0 = i1 = 0;
+    for (std::size_t k = 0; k < distance.size(); ++k) {
+        const int dist = distance[k];
         if (d0 >= dist) {
             i3 = i2; d3 = d2;
             i2 = i1; d2 = d1;
             i1 = i0; d1 = d0;
-            i0 = idx; d0 = dist;
+            i0 = k; d0 = dist;
         } else if (d1 >= dist) {
             i3 = i2; d3 = d2;
             i2 = i1; d2 = d1;
-            i1 = idx; d1 = dist;
+            i1 = k; d1 = dist;
         } else if (d2 >= dist) {
             i3 = i2; d3 = d2;
-            i2 = idx; d2 = dist;
+            i2 = k; d2 = dist;
         } else if (d3 >= dist) {
-            i3 = idx; d3 = dist;
+            i3 = k; d3 = dist;
         }
     }
-
-    const FluidStatus s0 = status(i0, 0, 0, 0);
     const double sim01 = similarity(d0, d1);
-    const Fluid state = s0.at(y);
-    if (sim01 <= 0.0) {
-        shouldSchedule_ = track_ && sim01 >= kFlowingUpdateSimilarity ? !(s0 == status(i1, 0, 0, 0)) : false;
-        return toSubstance(state);
-    }
     if (state == Fluid::Water && shared_.globalFluid(y - 1).at(y - 1) == Fluid::Lava) {
         shouldSchedule_ = true;
         return toSubstance(state);
     }
     double barrier = std::numeric_limits<double>::quiet_NaN();
-    const FluidStatus s1 = status(i1, 0, 0, 0);
+    const FluidStatus s1 = status(here.near[i1].index, 0, 0, 0);
     const double p01 = sim01 * calculatePressure(x, y, z, barrier, s0, s1);
     if (density + p01 > 0.0) {
         shouldSchedule_ = false;
         return Substance::Default;
     }
-    const FluidStatus s2 = status(i2, 0, 0, 0);
+    const FluidStatus s2 = status(here.near[i2].index, 0, 0, 0);
     const double sim02 = similarity(d0, d2);
     if (sim02 > 0.0) {
         const double p = sim01 * sim02 * calculatePressure(x, y, z, barrier, s0, s2);
@@ -375,7 +428,7 @@ Aquifer::Substance Aquifer::computeSubstance(int x, int y, int z, double density
         if (a || b || c) {
             shouldSchedule_ = true;
         } else {
-            shouldSchedule_ = sim02 >= kFlowingUpdateSimilarity && similarity(d0, d3) >= kFlowingUpdateSimilarity && !(s0 == status(i3, 0, 0, 0));
+            shouldSchedule_ = sim02 >= kFlowingUpdateSimilarity && similarity(d0, d3) >= kFlowingUpdateSimilarity && !(s0 == status(here.near[i3].index, 0, 0, 0));
         }
     } else {
         shouldSchedule_ = false;

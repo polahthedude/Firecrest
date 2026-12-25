@@ -135,6 +135,7 @@ struct OverworldGenerator::Workspace {
             baseQx_ = chunkX * 4 - 1;
             baseQz_ = chunkZ * 4 - 1;
             cache_.fill(0xFF);
+            corners_.fill(0);
             for (int qz = 0; qz < 4; ++qz) {
                 for (int qx = 0; qx < 4; ++qx) {
                     std::memcpy(&cache_[static_cast<std::size_t>(((qz + 1) * kW + (qx + 1)) * kQ)], &interior.ids[ChunkBiomes::index(qx, 0, qz)], kQ);
@@ -173,12 +174,26 @@ struct OverworldGenerator::Workspace {
             // The zoom picks one of 8 cells: where they all hold one biome (nearly everywhere) it need not be worked out (72 steps of a 64-bit random,
             // most of the surface rules' time on the Wii).
             const int lx = ((x - 2) >> 2) - baseQx_, lz = ((z - 2) >> 2) - baseQz_, ly = ((y - 2) >> 2) - ChunkBiomes::kMinQuartY;
-            if (lx >= 0 && lx + 1 < kW && lz >= 0 && lz + 1 < kW && ly >= 0 && ly + 1 < kQ) {
-                const std::uint8_t* c = &cache_[static_cast<std::size_t>((lz * kW + lx) * kQ + ly)];
+            const bool inside = lx >= 0 && lx + 1 < kW && lz >= 0 && lz + 1 < kW && ly >= 0 && ly + 1 < kQ;
+            const int first = (lz * kW + lx) * kQ + ly;
+            if (inside) {
+                const std::uint8_t* c = &cache_[static_cast<std::size_t>(first)];
                 const std::uint8_t b = c[0];
                 if (b != 0xFF && b == c[1] && b == c[kQ] && b == c[kQ + 1] && b == c[kW * kQ] && b == c[kW * kQ + 1] && b == c[(kW + 1) * kQ] && b == c[(kW + 1) * kQ + 1]) return b;
             }
-            const BiomeSource::QuartPos q = src_->zoom(x, y, z);
+            BiomeSource::QuartPos q;
+            if (inside) {  // (where biomes meet: a cell's offsets are worked out once, not for each of the blocks round it)
+                std::uint32_t corners[8];
+                for (int i = 0; i < 8; ++i) {
+                    const int dx = i >> 2 & 1, dy = i >> 1 & 1, dz = i & 1;
+                    std::uint32_t& kept = corners_[static_cast<std::size_t>(first + (dz * kW + dx) * kQ + dy)];
+                    if (kept == 0) kept = src_->zoomCorner(baseQx_ + lx + dx, ChunkBiomes::kMinQuartY + ly + dy, baseQz_ + lz + dz);
+                    corners[i] = kept;
+                }
+                q = BiomeSource::zoomAmong(corners, x, y, z);
+            } else {
+                q = src_->zoom(x, y, z);
+            }
             const int qy = std::clamp(q.y, ChunkBiomes::kMinQuartY, ChunkBiomes::kMinQuartY + kQ - 1);
             const int rx = q.x - baseQx_, rz = q.z - baseQz_;
             if (rx < 0 || rx >= kW || rz < 0 || rz >= kW) return src_->noiseBiome(*ctx_, q.x, qy, q.z);
@@ -193,6 +208,7 @@ struct OverworldGenerator::Workspace {
         int baseQx_ = 0, baseQz_ = 0;
         std::array<std::uint64_t, 4> present_{};
         std::array<std::uint8_t, static_cast<std::size_t>(kW) * kW * kQ> cache_{};
+        std::array<std::uint32_t, static_cast<std::size_t>(kW) * kW * kQ> corners_{};  // zoomCorner of each cell, 0: not asked for yet
     };
 
     explicit Workspace(const OverworldGenerator& g)
@@ -352,15 +368,18 @@ void OverworldGenerator::runStages(Workspace& w, int cx, int cz, Stage upTo) con
     lap.to(0);
 
     // NoiseBasedChunkGenerator.doFill: z outermost, x, then y from the top; the aquifer decides everything that is not solid.
-    // Over skipSamplingAboveY the aquifer does not look at a density that is not above 0: the empty sky's need not be worked out (unless a structure adds to it).
+    // Nobody looks at how solid a solid block is, and over skipSamplingAboveY the aquifer does not look at how empty an empty one is (without aquifers, nowhere):
+    // there only the density's sign is worked out, but for the heights a structure adds to it at.
     w.aquifer.begin(cx, cz);
-    const bool adjust = densityAdjust_ && densityAdjust_(nullptr, cx, cz, minY, height);
-    const int skyFrom = adjust || w.aquifer.skipSamplingAboveY() == std::numeric_limits<int>::max() ? std::numeric_limits<int>::max() : w.aquifer.skipSamplingAboveY() + 1;
-    const float* density = router_->finalDensityVolumeScratch(cx, cz, skyFrom);
-    if (adjust) densityAdjust_(const_cast<float*>(density), cx, cz, minY, height);  // (the scratch volume is this thread's own)
+    const Heights adjusted = densityAdjust_ ? densityAdjust_(nullptr, cx, cz, minY, height) : Heights{};
+    const int skyFrom = w.aquifer.skipSamplingAboveY() == std::numeric_limits<int>::max() ? minY : w.aquifer.skipSamplingAboveY() + 1;
+    DensityCells cells;
+    const float* density = router_->finalDensityVolumeScratch(cx, cz, DensityWant{skyFrom, true, adjusted.from, adjusted.to, &cells});
+    if (!adjusted.none()) densityAdjust_(const_cast<float*>(density), cx, cz, minY, height);  // (the scratch volume is this thread's own)
     lap.to(1);
     w.fluidUpdates.clear();
     const bool track = options_.trackFluidUpdates;
+    const int sky = std::max(skyFrom, st.seaLevel);  // (no fluid from here up where it is empty)
     Block* blocks = w.blocks.data();
     for (int z = 0; z < 16; ++z) {
         for (int x = 0; x < 16; ++x) {
@@ -370,21 +389,45 @@ void OverworldGenerator::runStages(Workspace& w, int cx, int cz, Stage upTo) con
             const int wx = cx * 16 + x, wz = cz * 16 + z;
             int first = minY;  // first available y of WORLD_SURFACE_WG
             bool seen = false;
+            int sameFrom = std::numeric_limits<int>::max();  // down to here a block that is not solid is `same`
+            Aquifer::Substance same = Aquifer::Substance::Air;
+            const std::size_t cell = cells.known ? cells.column(x, z) : 0;
             for (int yi = height - 1; yi >= 0; --yi) {
                 const int y = minY + yi;
-                const float d = dcol[yi];
+                float d = -1.0f;
+                if (!cells.known) {
+                    d = dcol[yi];
+                } else {
+                    const int row = yi >> cells.shiftY, bottom = row << cells.shiftY;
+                    const std::uint64_t bit = std::uint64_t{1} << row;
+                    if ((cells.solid[cell] & bit) != 0) {  // (its blocks from here down, in one go)
+                        std::fill(col + bottom, col + yi + 1, stone_);
+                        if (!seen) first = y + 1, seen = true;
+                        yi = bottom;
+                        continue;
+                    }
+                    if ((cells.empty[cell] & bit) == 0) {
+                        d = dcol[yi];
+                    } else if (minY + bottom >= sky) {
+                        std::fill(col + bottom, col + yi + 1, air_);
+                        yi = bottom;
+                        continue;
+                    }
+                }
                 Block b;
                 if (d > 0.0f) {
                     b = stone_;
                 } else {
-                    switch (w.aquifer.computeSubstance(wx, y, wz, static_cast<double>(d))) {
+                    const bool known = y >= sameFrom || w.aquifer.sameDownTo(wx, y, wz, sameFrom, same);
+                    switch (known ? same : w.aquifer.computeSubstance(wx, y, wz, static_cast<double>(d))) {
                         case Aquifer::Substance::Default: b = stone_; break;
                         case Aquifer::Substance::Water: b = water_; break;
                         case Aquifer::Substance::Lava: b = lava_; break;
                         case Aquifer::Substance::Air: b = air_; break;
                         default: b = air_; break;
                     }
-                    if (track && b != air_ && w.aquifer.shouldScheduleFluidUpdate()) {
+                    if (!known) sameFrom = std::numeric_limits<int>::max();
+                    if (track && !known && b != air_ && w.aquifer.shouldScheduleFluidUpdate()) {
                         w.fluidUpdates.push_back(static_cast<std::uint32_t>(x) | (static_cast<std::uint32_t>(z) << 4) | (static_cast<std::uint32_t>(yi) << 8));
                     }
                 }

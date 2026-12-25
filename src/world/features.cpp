@@ -80,6 +80,11 @@ void WorldgenRandom::setFeatureSeed(std::int64_t decorationSeed, std::int32_t in
 
 void DecorationRegion::load(int chunkX, int chunkZ, const std::array<const Block*, 9>& chunks, const std::array<const std::int16_t*, 9>& worldSurface,
                             const std::array<const std::int16_t*, 9>& oceanFloor) {
+    begin(chunkX, chunkZ, chunks, worldSurface, oceanFloor, true);
+}
+
+void DecorationRegion::begin(int chunkX, int chunkZ, const std::array<const Block*, 9>& chunks, const std::array<const std::int16_t*, 9>& worldSurface,
+                             const std::array<const std::int16_t*, 9>& oceanFloor, bool clear) {
     chunkX_ = chunkX;
     chunkZ_ = chunkZ;
     regionRandom_.reset();  // (each chunk has its own)
@@ -89,7 +94,7 @@ void DecorationRegion::load(int chunkX, int chunkZ, const std::array<const Block
         own_.resize(kBlocks);
         blocks_ = own_.data();
     }
-    std::fill_n(blocks_, kBlocks, Block::Air);
+    if (clear) std::fill_n(blocks_, kBlocks, Block::Air);
     writes_.clear();
     loot_.clear();
     gateways_.clear();
@@ -119,17 +124,18 @@ void DecorationRegion::load(int chunkX, int chunkZ, const std::array<const Block
 
 void DecorationRegion::loadSections(int chunkX, int chunkZ, const std::array<const Chunk*, 9>& chunks, const std::array<const std::int16_t*, 9>& worldSurface,
                                     const std::array<const std::int16_t*, 9>& oceanFloor) {
-    load(chunkX, chunkZ, {}, worldSurface, oceanFloor);  // (all air, the heights)
+    begin(chunkX, chunkZ, {}, worldSurface, oceanFloor, false);  // (the heights; the blocks are all written below)
     for (int dz = 0; dz < 3; ++dz) {
         for (int dx = 0; dx < 3; ++dx) {
             const Chunk* chunk = chunks[static_cast<std::size_t>(dx + 3 * dz)];
-            if (chunk == nullptr) continue;
             for (int sy = 0; sy < kSectionCount; ++sy) {
-                const SectionPtr& s = chunk->sections[static_cast<std::size_t>(sy)];
-                if (!s) continue;
+                const SectionData* const s = chunk != nullptr ? chunk->sections[static_cast<std::size_t>(sy)].get() : nullptr;  // (null: air)
                 for (int y = 0; y < 16; ++y) {
-                    for (int z = 0; z < 16; ++z)
-                        s->copyRow(0, y, z, 16, &blocks_[(static_cast<std::size_t>(sy * 16 + y) * kSpan + static_cast<std::size_t>(dz * 16 + z)) * kSpan + static_cast<std::size_t>(dx * 16)]);
+                    for (int z = 0; z < 16; ++z) {
+                        Block* const to = &blocks_[(static_cast<std::size_t>(sy * 16 + y) * kSpan + static_cast<std::size_t>(dz * 16 + z)) * kSpan + static_cast<std::size_t>(dx * 16)];
+                        if (s != nullptr) s->copyRow(0, y, z, 16, to);
+                        else std::fill_n(to, 16, Block::Air);
+                    }
                 }
             }
         }
@@ -980,6 +986,7 @@ struct FeatureSet::Impl {
     const std::vector<bool>* sculkReplaceableWorldGen = nullptr;
     const std::vector<bool>* sculkInhibitors = nullptr;
     int sculkVeinBlock = -1;
+    SculkVeins sculkVeins;
     Block sculk = Block::Air, sculkVein = Block::Air, sculkSensor = Block::Air, sculkShrieker = Block::Air;
     bool placeSpeleothemCluster(const DripstoneConfig& c, DecorationRegion& region, WorldgenRandom& r, int x, int y, int z) const;
     bool placeCrevasse(const CrevasseConfig& c, DecorationRegion& region, WorldgenRandom& r, int x, int y, int z) const;
@@ -3782,7 +3789,8 @@ bool FeatureSet::Impl::placeSculkPatch(const Feature& f, DecorationRegion& regio
         bool fire(Block b) const { return impl.in(impl.fire, b); }
         void spread(const Pos&) {}
     } world{*this, region};
-    const SculkRules rules{50, 1, 5, 10, true, sculkBlock, sculkVeinBlock, sculkCatalystBlock, movingPistonBlock, waterBlock, sculk, sculkVein, sculkSensor, sculkShrieker, waterSource};
+    SculkRules rules{50, 1, 5, 10, true, sculkBlock, sculkVeinBlock, sculkCatalystBlock, movingPistonBlock, waterBlock, sculk, sculkVein, sculkSensor, sculkShrieker, waterSource};
+    rules.veins = &sculkVeins;
     const Pos origin{ox, oy, oz};
     const auto at = [&](const Pos& p) { return region.get(p[0], p[1], p[2]); };
     const auto step = [](Pos p, int d) { return Pos{p[0] + kDirs[d][0], p[1] + kDirs[d][1], p[2] + kDirs[d][2]}; };
@@ -5077,6 +5085,7 @@ std::unique_ptr<FeatureSet> FeatureSet::load(const std::filesystem::path& dataDi
     impl.sculkVeinBlock = registry.findBlock("sculk_vein").value_or(-1);
     impl.sculk = registry.parse("sculk").value_or(Block::Air);
     impl.sculkVein = registry.parse("sculk_vein").value_or(Block::Air);
+    if (impl.sculkVeinBlock >= 0) impl.sculkVeins = SculkVeins(registry, impl.sculkVeinBlock);
     impl.sculkSensor = registry.parse("sculk_sensor").value_or(Block::Air);
     impl.sculkShrieker = registry.with(registry.parse("sculk_shrieker").value_or(Block::Air), "can_summon", "true");
     impl.lavaBlock = registry.findBlock("lava").value_or(-1);

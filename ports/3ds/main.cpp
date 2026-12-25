@@ -310,13 +310,17 @@ int main() {
     const u64 started = svcGetSystemTick();
     onCores({0}, checkBlocksAndLight);
     timePipeline("core 0", {0});
-    timePipeline("core 1", {1});
-    if (isNew) timePipeline("core 2", {2});
-    timePipeline(isNew ? "cores 1+2" : "cores 0+1", isNew ? std::vector<int>{1, 2} : std::vector<int>{0, 1});
-    if (isNew) {
-        osSetSpeedupEnable(false);
-        timePipeline("core 0 at 268 MHz", {0});
-        osSetSpeedupEnable(true);
+    bool quick = false;  // (run_azahar.ps1 -Quick)
+    if (std::FILE* f = std::fopen("sdmc:/3ds/falcon/auto", "r")) quick = std::fgetc(f) == 'q', std::fclose(f);
+    if (!quick) {
+        timePipeline("core 1", {1});
+        if (isNew) timePipeline("core 2", {2});
+        timePipeline(isNew ? "cores 1+2" : "cores 0+1", isNew ? std::vector<int>{1, 2} : std::vector<int>{0, 1});
+        if (isNew) {
+            osSetSpeedupEnable(false);
+            timePipeline("core 0 at 268 MHz", {0});
+            osSetSpeedupEnable(true);
+        }
     }
     std::fclose(stderr);
     if (std::FILE* f = std::fopen("sdmc:/3ds/falcon/profile.txt", "r")) {  // (the last line covers every pass)

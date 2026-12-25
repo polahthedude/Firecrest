@@ -146,12 +146,12 @@ std::unique_ptr<MaterialSystem> MaterialSystem::create(const Params& p, std::str
         return nullptr;
     }
     // The evaluated y range of each ore volume: whole 16-block layers from the one containing the lowest vein block
-    // (see VolumeSlot) up to the highest vein block.
+    // (see VolumeSlot) up to the one with the highest vein block.
     for (VolumeSlot& s : m.volumeSlots) {
         s.yLo = std::max(s.yLo, m.minY);
         s.yHi = std::min(s.yHi, m.minY + m.height - 1);
         s.base = std::max(m.minY, floorDiv(s.yLo, 16) * 16);
-        s.size = std::max(0, s.yHi + 1 - s.base);
+        s.size = std::min(std::max(0, floorDiv(s.yHi + 16 - s.base, 16) * 16), m.minY + m.height - s.base);  // (whole cells: the volume is made cell by cell)
     }
     return sys;
 }
@@ -192,6 +192,7 @@ void MaterialSystem::buildSurface(Workspace& ws, const SurfaceTarget& t) const {
         ws.impl_ = std::make_shared<Workspace::Impl>();
         ws.impl_->systemId = m.id;
         ws.impl_->volumes.resize(m.volumeSlots.size());
+        ws.impl_->volumeCells.resize(m.volumeSlots.size());
         ws.impl_->condStamp.assign(m.conds.size(), 0);
         ws.impl_->condValue.assign(m.conds.size(), 0.0);
         ws.impl_->blockNoises.assign(m.conds.size(), {});
@@ -203,13 +204,27 @@ void MaterialSystem::buildSurface(Workspace& ws, const SurfaceTarget& t) const {
     for (std::size_t i = 0; i < m.conds.size(); ++i) {
         if (m.conds[i].kind == CondKind::Biome) w.condPossible[i] = t.biomes->mayContain(m.conds[i].biomes) ? 1 : 0;
     }
-    if (w.deep.empty() || w.deepFor != w.condPossible) {
-        w.deep.assign(static_cast<std::size_t>(m.height), DeepRule{});
-        for (int i = 0; i < m.height; ++i) {
-            DeepRule& d = w.deep[static_cast<std::size_t>(i)];
-            d.known = m.flattenDeep(m.rootRule, m.minY + i, w.condPossible, d) != Impl::Flat::Unknown;
+    if (w.deep.at.empty() || w.deepFor != w.condPossible) {
+        w.depths.clear();
+        for (DeepZone* const zone : {&w.deep, &w.buried}) {
+            zone->at.assign(static_cast<std::size_t>(m.height), DeepRule{});
+            for (int i = 0; i < m.height; ++i) {
+                DeepRule& d = zone->at[static_cast<std::size_t>(i)];
+                d.known = m.flattenDeep(m.rootRule, m.minY + i, w.condPossible, d, zone == &w.buried ? &w.depths : nullptr) != Impl::Flat::Unknown;
+            }
         }
         w.deepFor = w.condPossible;
+        for (DeepZone* const zone : {&w.deep, &w.buried}) {
+            zone->layers.assign(static_cast<std::size_t>(m.height / kLayer), DeepLayer{});
+            for (std::size_t i = 0; i < zone->layers.size(); ++i) {
+                const DeepRule* const first = &zone->at[i * static_cast<std::size_t>(kLayer)];
+                // (a block the loop below would treat as ground that is left as it is laid: no air, nor dirt, which may be laid again under a carved top)
+                bool same = first->known && first->block != kNone && !m.facts->isAir(first->block) && m.blocks->state(first->block).block != m.dirtType;
+                for (int k = 1; k < kLayer; ++k) same = same && first[k] == *first;
+                for (int k = 0; k < first->count; ++k) same = same && first->steps[static_cast<std::size_t>(k)].vein >= 0;
+                zone->layers[i] = {same, *first};
+            }
+        }
     }
 
     static const bool profile = std::getenv("FALCON_PROFILE_WORLDGEN") != nullptr;  // (the split of the surface rules' time, every 100 chunks)
@@ -230,7 +245,7 @@ void MaterialSystem::buildSurface(Workspace& ws, const SurfaceTarget& t) const {
             vol.minY = s.base;
             vol.minZ = t.chunkZ * 16;
             w.volumes[i].resize(vol.size());
-            s.fn.fillVolume(vol, w.volumes[i].data());
+            s.fn.fillVolume(vol, w.volumes[i].data(), DensityWant{.emptyFrom = s.base, .cells = &(w.volumeCells[i] = DensityCells{})});  // (a vein is where it is above 0)
         }
     }
 
@@ -266,6 +281,12 @@ void MaterialSystem::buildSurface(Workspace& ws, const SurfaceTarget& t) const {
             c.minSurface = javaFloorF(t.chunkSurfaceLevel[lx + 16 * lz]) + c.surfaceDepth - 8;
             c.secondaryValid = false;
             c.columnStamp = ++columnStamp;
+            int floorReach = 0, ceilingReach = 0;  // further than these from the open above and below: `buried`
+            for (const std::int32_t ci : w.depths) {
+                const CondNode& n = m.conds[static_cast<std::size_t>(ci)];
+                int& reach = n.flagB ? ceilingReach : floorReach;
+                reach = std::max(reach, m.depthOf(n, c));
+            }
 
             int stoneDepthAbove = 0;
             int waterHeight = std::numeric_limits<int>::min();
@@ -314,13 +335,47 @@ void MaterialSystem::buildSurface(Workspace& ws, const SurfaceTarget& t) const {
                     exposed = exposed && cut(y);
                     continue;
                 }
+                // A run of one block in a layer of eight whose rules come to one block, with no vein near and nothing carved: laid in one go.
+                if (const std::size_t row = static_cast<std::size_t>(y - m.minY) / kLayer; row < w.deep.layers.size()) {
+                    const bool deep = y < c.minSurface;
+                    if (const DeepLayer& layer = (deep ? w.deep : w.buried).layers[row]; layer.known) {
+                        // (stoneDepthBelow is worked out again below where it has been passed)
+                        const int layerBottom = m.minY + static_cast<int>(row) * kLayer;
+                        const int lowest = deep ? layerBottom : std::max({layerBottom, c.minSurface, stoneDepthBelow == std::numeric_limits<int>::max() ? stoneDepthBelow : stoneDepthBelow + ceilingReach});
+                        int bottom = y + 1;
+                        if (deep || stoneDepthAbove >= floorReach) {
+                            while (bottom > lowest && col[bottom - 1 - m.minY] == bs) --bottom;
+                        }
+                        bool plain = bottom <= y;
+                        for (int i = 0; i < layer.rule.count && plain; ++i) {
+                            const auto slot = static_cast<std::size_t>(m.veins[static_cast<std::size_t>(layer.rule.steps[static_cast<std::size_t>(i)].vein)].densitySlot);
+                            const DensityCells& cells = w.volumeCells[slot];
+                            plain = (1 << cells.shiftY) >= kLayer && Impl::noVein(cells, lx, y - m.volumeSlots[slot].base, lz);
+                        }
+                        for (int yy = bottom; anyCut && yy <= y && plain; ++yy) plain = !cut(yy);
+                        if (plain) {
+                            if (layer.rule.block != bs) std::fill(t.blocks + columnAt + static_cast<std::size_t>(bottom - m.minY), t.blocks + columnAt + static_cast<std::size_t>(y + 1 - m.minY), layer.rule.block);
+                            stoneDepthAbove += y + 1 - bottom;
+                            exposed = false;
+                            y = bottom;
+                            continue;
+                        }
+                    }
+                }
                 ++stoneDepthAbove;
-                if (const DeepRule& deep = w.deep[static_cast<std::size_t>(y - m.minY)]; deep.known && y < c.minSurface) {
+                const auto byHeight = [&](const DeepRule& deep) {
                     c.y = y;
                     Block r = kNone;
-                    for (int i = 0; i < deep.veinCount && r == kNone; ++i) r = m.applyOre(m.veins[deep.veins[static_cast<std::size_t>(i)]], c);
+                    for (int i = 0; i < deep.count && r == kNone; ++i) {
+                        const DeepStep& step = deep.steps[static_cast<std::size_t>(i)];
+                        if (step.vein >= 0) r = m.applyOre(m.veins[static_cast<std::size_t>(step.vein)], c);
+                        else if (m.test(step.gate, c) == step.when) r = step.block;
+                    }
                     if (r == kNone) r = deep.block;
                     finish(y, r, bs);
+                };
+                if (const DeepRule& deep = w.deep.at[static_cast<std::size_t>(y - m.minY)]; deep.known && y < c.minSurface) {
+                    byHeight(deep);
                     continue;
                 }
                 if (stoneDepthBelow >= y) {
@@ -331,6 +386,10 @@ void MaterialSystem::buildSurface(Workspace& ws, const SurfaceTarget& t) const {
                             break;
                         }
                     }
+                }
+                if (const DeepRule& rule = w.buried.at[static_cast<std::size_t>(y - m.minY)]; rule.known && y >= c.minSurface && stoneDepthAbove > floorReach && y - stoneDepthBelow + 1 > ceilingReach) {
+                    byHeight(rule);
+                    continue;
                 }
                 c.y = y;
                 c.above = stoneDepthAbove;

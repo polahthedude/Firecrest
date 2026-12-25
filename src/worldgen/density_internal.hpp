@@ -6,9 +6,18 @@
 #include "falcon/worldgen/legacy_noise.hpp"
 #include "falcon/worldgen/noise.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <vector>
+
+namespace falcon::worldgen {
+struct EvaluatorAccess {
+    static float eval(DensityEvaluator& e, int node) { return e.eval(node); }
+};
+}  // namespace falcon::worldgen
 
 namespace falcon::worldgen::detail {
 
@@ -62,6 +71,12 @@ struct SplinePoint {
     std::int32_t sub; // index of a nested SplineMulti, or -1
 };
 
+// What a node can come to, from what is known of the nodes under it. Every step is worked out with the float operation the node itself uses: rounding never
+// turns two results round, so the ends stay outside whatever the node gives.
+struct Range {
+    float lo = -std::numeric_limits<float>::infinity(), hi = std::numeric_limits<float>::infinity();
+};
+
 // How a function is evaluated over a volume: the nodes above the `interpolated` nodes (the "region") are computed
 // column by column in small buffers; everything below an `interpolated` node is evaluated at its corner points.
 struct RootPlan {
@@ -70,6 +85,8 @@ struct RootPlan {
     std::vector<std::int32_t> slotOf;   // node id -> buffer slot (-1: none)
     std::int32_t slotCount = 0;
     std::vector<std::int32_t> interps;  // Interpolated nodes of the region
+    bool cells = false;                 // it can be made cell by cell (density_cells.cpp)
+    bool groundRules = false;           // the root is above 0 only where interps[0] is, and does not hang on how far above 0 that is
 };
 
 struct GraphData {
@@ -85,6 +102,8 @@ struct GraphData {
     std::vector<std::int32_t> extra;  // interval_select functions, spline coordinate nodes
     std::vector<RootPlan> plans;
     std::vector<std::int32_t> planOfNode;  // node id -> index into plans (-1: not a root)
+    std::vector<Range> ranges;             // by node: what it can come to anywhere
+    std::vector<std::int32_t> costs;       // by node: the noise layers under it that hang on y (0: it costs next to nothing in a column)
 };
 
 // A node above an `interpolated` node whose value is combined elementwise from its children's columns. Everything
@@ -135,5 +154,83 @@ void forEachChild(const GraphData& g, const Node& n, F&& f) {
             break;
     }
 }
+
+constexpr float kInf = std::numeric_limits<float>::infinity();
+// The range of a node, given its children's (`of(child)`). An `interpolated` node's is its input's corners', whose signs it keeps (interpolatedRange).
+[[nodiscard]] Range interpolatedRange(Range corners);
+template <class F>
+[[nodiscard]] Range rangeOf(const GraphData& g, const Node& n, F&& of) {
+    const auto sane = [](float lo, float hi) { return lo <= hi ? Range{lo, hi} : Range{}; };  // (a NaN: nothing is known)
+    const auto either = [](Range a, Range b) { return Range{std::min(a.lo, b.lo), std::max(a.hi, b.hi)}; };
+    const auto square = [](Range a) {
+        const float l = a.lo * a.lo, h = a.hi * a.hi;
+        return Range{a.lo <= 0.0f && a.hi >= 0.0f ? 0.0f : std::min(l, h), std::max(l, h)};
+    };
+    switch (n.op) {
+        case Op::Constant: return {n.f0, n.f0};
+        case Op::Gradient: {
+            const float a = n.f0 + static_cast<float>(n.i2 - n.i1) * n.f1, b = n.f0 + static_cast<float>(n.i3 - n.i1) * n.f1;
+            return {std::min(a, b), std::max(a, b)};
+        }
+        case Op::Noise: {
+            const float b = g.noises[static_cast<std::size_t>(n.i0)]->bound();
+            return {-b, b};
+        }
+        case Op::BlendedNoise: {
+            const float b = g.blended[static_cast<std::size_t>(n.i0)]->bound();
+            return {-b, b};
+        }
+        case Op::Add: { const Range a = of(n.a), b = of(n.b); return sane(a.lo + b.lo, a.hi + b.hi); }
+        case Op::Sub: { const Range a = of(n.a), b = of(n.b); return sane(a.lo - b.hi, a.hi - b.lo); }
+        case Op::Mul: {
+            const Range a = of(n.a), b = of(n.b);
+            const float p[4] = {a.lo * b.lo, a.lo * b.hi, a.hi * b.lo, a.hi * b.hi};
+            for (const float x : p)
+                if (x != x) return {};
+            return {std::min(std::min(p[0], p[1]), std::min(p[2], p[3])), std::max(std::max(p[0], p[1]), std::max(p[2], p[3]))};
+        }
+        case Op::Min: { const Range a = of(n.a), b = of(n.b); return {std::min(a.lo, b.lo), std::min(a.hi, b.hi)}; }
+        case Op::Max: { const Range a = of(n.a), b = of(n.b); return {std::max(a.lo, b.lo), std::max(a.hi, b.hi)}; }
+        case Op::AddC: { const Range a = of(n.a); return sane(a.lo + n.f0, a.hi + n.f0); }
+        case Op::SubCL: { const Range a = of(n.a); return sane(n.f0 - a.hi, n.f0 - a.lo); }
+        case Op::MulC: { const Range a = of(n.a); return n.f0 >= 0.0f ? sane(a.lo * n.f0, a.hi * n.f0) : sane(a.hi * n.f0, a.lo * n.f0); }
+        case Op::MinC: { const Range a = of(n.a); return {std::min(a.lo, n.f0), std::min(a.hi, n.f0)}; }
+        case Op::MaxC: { const Range a = of(n.a); return {std::max(a.lo, n.f0), std::max(a.hi, n.f0)}; }
+        case Op::Abs: { const Range a = of(n.a); return {a.lo > 0.0f ? a.lo : a.hi < 0.0f ? -a.hi : 0.0f, std::max(-a.lo, a.hi)}; }
+        case Op::Square: return square(of(n.a));
+        case Op::Cube: { const Range a = of(n.a); return sane(a.lo * a.lo * a.lo, a.hi * a.hi * a.hi); }
+        case Op::HalfNegative: { const Range a = of(n.a); return {a.lo > 0.0f ? a.lo : a.lo * 0.5f, a.hi > 0.0f ? a.hi : a.hi * 0.5f}; }
+        case Op::QuarterNegative: { const Range a = of(n.a); return {a.lo > 0.0f ? a.lo : a.lo * 0.25f, a.hi > 0.0f ? a.hi : a.hi * 0.25f}; }
+        case Op::Squeeze: {  // c / 2 - c^3 / 24 with c in -1..1: between 0.45 and 0.5 of c, on its side of 0
+            const Range a = of(n.a);
+            const float lo = std::clamp(a.lo, -1.0f, 1.0f), hi = std::clamp(a.hi, -1.0f, 1.0f);
+            return {lo * (lo > 0.0f ? 0.45f : 0.5f), hi * (hi > 0.0f ? 0.5f : 0.45f)};
+        }
+        case Op::Negate: { const Range a = of(n.a); return {-a.hi, -a.lo}; }
+        case Op::Clamp: { const Range a = of(n.a); return {std::clamp(a.lo, n.f0, n.f1), std::clamp(a.hi, n.f0, n.f1)}; }
+        case Op::Lerp: {
+            const Range t = of(n.a), r = either(of(n.b), of(n.c));
+            const float most = std::max(std::fabs(r.lo), std::fabs(r.hi));
+            return t.lo >= 0.0f && t.hi <= 1.0f && most < kInf ? Range{r.lo - most * 1.0e-6f, r.hi + most * 1.0e-6f} : Range{};
+        }
+        case Op::RangeChoice: {
+            const Range x = of(n.a);
+            if (x.lo >= n.f0 && x.hi < n.f1) return of(n.b);
+            if (x.hi < n.f0 || x.lo >= n.f1) return of(n.c);
+            return either(of(n.b), of(n.c));
+        }
+        case Op::IntervalSelect: {
+            Range r = of(g.extra[static_cast<std::size_t>(n.i2)]);
+            for (int i = 1; i < n.i3; ++i) r = either(r, of(g.extra[static_cast<std::size_t>(n.i2 + i)]));
+            return r;
+        }
+        case Op::Interpolated: return interpolatedRange(of(n.a));
+        default: return {};
+    }
+}
+
+// The volume made cell by cell; false where it is not one for that (the caller has another way). density_cells.cpp
+[[nodiscard]] bool runCells(const GraphData& g, const RootPlan& plan, DensityEvaluator& ev, const DensityVolume& v, float* out, const DensityWant& want);
+void describeCells(GraphData& g, RootPlan& plan);  // (fills in RootPlan::cells and groundRules)
 
 }  // namespace falcon::worldgen::detail

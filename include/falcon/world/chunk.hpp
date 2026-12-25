@@ -61,6 +61,8 @@ struct SectionData {
     void copyRow(int x0, int y, int z, int count, Block* dst) const;
     // All 4096 blocks, in index() order.
     void decode(Block* dst) const;
+    // Every block's place in the palette, 4096 bytes (not Uniform, not Wide).
+    void decodeKinds(std::uint8_t* dst) const;
     [[nodiscard]] std::size_t memoryBytes() const;
 };
 using SectionPtr = std::shared_ptr<const SectionData>;  // null means all air

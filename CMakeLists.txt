@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(Falcon
-    VERSION 0.13.0
+    VERSION 0.14.0
     DESCRIPTION "Firecrest - a C++ block-world sandbox client"
     LANGUAGES CXX C
 )
@@ -395,6 +395,7 @@ add_library(falcon_core
     src/worldgen/random_state.cpp
     src/worldgen/density.cpp
     src/worldgen/density_build.cpp
+    src/worldgen/density_cells.cpp
     src/worldgen/noise_router.cpp
     src/worldgen/biome.cpp
     src/worldgen/aquifer.cpp
@@ -550,12 +551,12 @@ endif()
 # Terrain generation is bit-exact with the game's float arithmetic: never fuse a multiply and an add (GCC contracts
 # by default), never use -ffast-math.
 if(MSVC)
-    set_source_files_properties(src/worldgen/noise.cpp src/worldgen/density.cpp src/worldgen/density_build.cpp src/worldgen/noise_router.cpp
+    set_source_files_properties(src/worldgen/noise.cpp src/worldgen/density.cpp src/worldgen/density_build.cpp src/worldgen/density_cells.cpp src/worldgen/noise_router.cpp
                                 src/worldgen/biome.cpp src/worldgen/aquifer.cpp src/worldgen/legacy_noise.cpp src/worldgen/material.cpp
                                 src/worldgen/overworld_generator.cpp
                                 PROPERTIES COMPILE_OPTIONS "/fp:strict")
 else()
-    set_source_files_properties(src/worldgen/noise.cpp src/worldgen/density.cpp src/worldgen/density_build.cpp src/worldgen/noise_router.cpp
+    set_source_files_properties(src/worldgen/noise.cpp src/worldgen/density.cpp src/worldgen/density_build.cpp src/worldgen/density_cells.cpp src/worldgen/noise_router.cpp
                                 src/worldgen/biome.cpp src/worldgen/aquifer.cpp src/worldgen/legacy_noise.cpp src/worldgen/material.cpp
                                 src/worldgen/overworld_generator.cpp
                                 PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")

@@ -18,6 +18,7 @@
 #include "falcon/worldgen/noise.hpp"
 #include "falcon/worldgen/random_state.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -53,6 +54,23 @@ struct DensityVolume {
     [[nodiscard]] int maxZ() const { return minZ + sizeZ * stepZ - 1; }
 };
 
+// Which of a volume's cells of interpolation are all solid (above 0) or all empty (below 0): a bit each from the bottom, by the cell's column x + nX * z.
+struct DensityCells {
+    bool known = false;           // (false: every value was written)
+    int shiftXz = 0, shiftY = 0;  // a cell's size in blocks, as a power of two (the ARM11 has no divide)
+    int nX = 0;
+    [[nodiscard]] std::size_t column(int x, int z) const { return static_cast<std::size_t>((x >> shiftXz) + nX * (z >> shiftXz)); }  // (blocks from the volume's corner)
+    std::array<std::uint64_t, 36> solid{}, empty{};
+};
+
+// What of a volume matters to who asks for it. The less, the less is worked out.
+struct DensityWant {
+    int emptyFrom = std::numeric_limits<int>::max();  // from this block y up a value below 0 may be any other (-1)
+    bool solidSigns = false;                          // a value above 0 may be any other (1), everywhere
+    int exactFrom = 0, exactTo = -1;                  // but from the one of these y to the other every value is wanted (something is added to it)
+    DensityCells* cells = nullptr;                    // set: takes the cells that are all solid or all empty, whose values are then not written
+};
+
 class DensityGraph;
 class DensityFunction;
 
@@ -76,8 +94,6 @@ private:
     friend struct EvaluatorAccess;
     [[nodiscard]] float eval(int node);
     [[nodiscard]] float compute(const detail::Node& n);
-    // The most the node can be at the current position, without sampling the noises that depend on y (their bound instead); infinity where that does not say.
-    [[nodiscard]] float upper(int node);
     [[nodiscard]] float evalAt(int node, int x, int y, int z);
     void bumpAll();
     void bumpXZ();
@@ -127,7 +143,10 @@ public:
     // game's cell interpolation. Thread-safe.
     // From `signOnlyFrom` (a block y) up only the sign is wanted: where the cell corners show that everything above is below 0 (the sky, more than
     // half of a chunk), it is not worked out but filled with -1.
-    void fillVolume(const DensityVolume& v, float* out, int signOnlyFrom = std::numeric_limits<int>::max()) const;
+    void fillVolume(const DensityVolume& v, float* out, int signOnlyFrom = std::numeric_limits<int>::max()) const { fillVolume(v, out, DensityWant{.emptyFrom = signOnlyFrom}); }
+    void fillVolume(const DensityVolume& v, float* out, const DensityWant& want) const;
+    // Every value, worked out the plain way: what the others are checked against.
+    void fillVolumePlainly(const DensityVolume& v, float* out) const;
 
     // Which of x/y/z the function depends on (DensityAxis bits; the game's domainAxes, conservative).
     [[nodiscard]] unsigned axes() const;

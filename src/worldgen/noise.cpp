@@ -121,6 +121,61 @@ float PerlinNoise::get(const Column& c, const Height& h) const {
 
 float PerlinNoise::get(double x, double y, double z) const { return get(column(x, z), height(y)); }
 
+namespace {
+// kPick split for addRows: the place of what does not hang on y (12: nothing, 0), twice, and which of the corner's distances up and down goes on top (4: none).
+struct RowPick {
+    std::uint8_t a, b, y;
+};
+constexpr auto kRowPick = [] {
+    std::array<std::array<RowPick, 16>, 8> out{};
+    for (std::size_t corner = 0; corner < 8; ++corner) {
+        for (std::size_t h = 0; h < 16; ++h) {
+            RowPick p{12, 12, 4};
+            for (const std::uint8_t at : kPick[corner][h]) {
+                if (at >= 4 && at < 8) p.y = static_cast<std::uint8_t>(at - 4);
+                else (p.a == 12 ? p.a : p.b) = at;
+            }
+            out[corner][h] = p;
+        }
+    }
+    return out;
+}();
+}  // namespace
+
+// The arithmetic of get(), in its order: a corner's product is one sum of two distances, and a sum does not depend on which comes first. (With one of them
+// 0 for "none" it is the other, but for the sign of a zero, which the first addition of the layers' sum drops.)
+void PerlinNoise::addRows(const Column& c, const Height* heights, std::uint64_t rows, float amplitude, float* sum) const {
+    const float xf = c.x, zf = c.z, xf1 = xf - 1.0f, zf1 = zf - 1.0f;
+    const float d[13] = {xf, -xf, xf1, -xf1, 0.0f, 0.0f, 0.0f, 0.0f, zf, -zf, zf1, -zf1, 0.0f};
+    const float sx = c.sx, sz = c.sz;
+    const std::uint32_t uz = c.iz;
+    float flat[8] = {};
+    std::uint8_t up[8] = {};
+    std::uint32_t cell = 256;
+    for (int r = 0; rows != 0; ++r, rows >>= 1) {
+        if ((rows & 1u) == 0) continue;
+        const Height& h = heights[r];
+        if (h.iy != cell) {
+            cell = h.iy;
+            const std::uint32_t p00 = perm_[(c.px0 + cell) & 255u] + uz, p01 = perm_[(c.px0 + cell + 1u) & 255u] + uz;
+            const std::uint32_t p10 = perm_[(c.px1 + cell) & 255u] + uz, p11 = perm_[(c.px1 + cell + 1u) & 255u] + uz;
+            const std::uint32_t at[8] = {p00, p10, p01, p11, p00 + 1u, p10 + 1u, p01 + 1u, p11 + 1u};
+            for (std::size_t k = 0; k < 8; ++k) {
+                const RowPick& p = kRowPick[k][perm_[at[k] & 255u] & 15u];
+                flat[k] = d[p.a] + d[p.b];
+                up[k] = p.y;
+            }
+        }
+        const float y1 = h.y - 1.0f;
+        const float y[5] = {h.y, -h.y, y1, -y1, 0.0f};
+        const float d000 = flat[0] + y[up[0]], d100 = flat[1] + y[up[1]], d010 = flat[2] + y[up[2]], d110 = flat[3] + y[up[3]];
+        const float d001 = flat[4] + y[up[4]], d101 = flat[5] + y[up[5]], d011 = flat[6] + y[up[6]], d111 = flat[7] + y[up[7]];
+        const float l0 = lerpf(h.sy, lerpf(sx, d000, d100), lerpf(sx, d010, d110));
+        const float l1 = lerpf(h.sy, lerpf(sx, d001, d101), lerpf(sx, d011, d111));
+        sum[r] = sum[r] + amplitude * lerpf(sz, l0, l1);
+    }
+}
+
 PerlinNoise::Height SmearedPerlinNoise::height(double y) const {
     const double dy = wrapCoord(y) + oy_;
     const std::int32_t iy = javaFloor(dy);
@@ -489,6 +544,48 @@ float BlendedNoise::sample(std::int32_t x, std::int32_t y, std::int32_t z, Memo&
     const float lo = stackGet(minLimit_, memo.min, x, y, z, xzMult_, yMult_);
     const float hi = stackGet(maxLimit_, memo.max, x, y, z, xzMult_, yMult_);
     return lerpf(t, lo, hi);
+}
+
+void BlendedNoise::sampleRows(std::int32_t x, std::int32_t z, std::int32_t bottom, std::int32_t step, std::uint64_t rows, float* out, RowMemo& memo) const {
+    const Stack* const stacks[3] = {&main_, &minLimit_, &maxLimit_};
+    if (memo.columns.empty() || memo.bottom != bottom || memo.step != step) {  // (the heights are one for every column of every chunk)
+        memo.columns.resize(layerCount());
+        memo.heights.resize(layerCount() * kMostRows);
+        memo.bottom = bottom, memo.step = step;
+        PerlinNoise::Height* h = memo.heights.data();
+        for (int k = 0; k < 3; ++k) {
+            for (const Layer& l : *stacks[k]) {
+                for (std::size_t r = 0; r < kMostRows; ++r) *h++ = l.noise.height(static_cast<double>(bottom + static_cast<std::int32_t>(r) * step) * (k == 0 ? yMainMult_ : yMult_) * l.frequency);
+            }
+        }
+    }
+    const auto sum = [&](int k, std::uint64_t which, float* to) {
+        std::size_t first = 0;
+        for (int i = 0; i < k; ++i) first += stacks[i]->size();
+        const Stack& s = *stacks[k];
+        const double scale = k == 0 ? xzMainMult_ : xzMult_;
+        for (std::size_t r = 0; r < kMostRows; ++r) to[r] = 0.0f;
+        for (std::size_t i = 0; i < s.size(); ++i) {
+            PerlinNoise::Column& c = memo.columns[first + i];
+            if (!memo.known[static_cast<std::size_t>(k)]) c = s[i].noise.column(static_cast<double>(x) * scale * s[i].frequency, static_cast<double>(z) * scale * s[i].frequency);
+            s[i].noise.addRows(c, &memo.heights[(first + i) * kMostRows], which, s[i].amplitude, to);
+        }
+        memo.known[static_cast<std::size_t>(k)] = true;
+    };
+    float t[kMostRows], lo[kMostRows], hi[kMostRows];
+    sum(0, rows, t);
+    std::uint64_t needLo = 0, needHi = 0;
+    for (std::size_t r = 0; r < kMostRows; ++r) {
+        if ((rows >> r & 1u) == 0) continue;
+        t[r] = clampf(t[r] + 0.5f, 0.0f, 1.0f);
+        if (t[r] != 1.0f) needLo |= std::uint64_t{1} << r;
+        if (t[r] != 0.0f) needHi |= std::uint64_t{1} << r;
+    }
+    if (needLo != 0) sum(1, needLo, lo);
+    if (needHi != 0) sum(2, needHi, hi);
+    for (std::size_t r = 0; r < kMostRows; ++r) {
+        if ((rows >> r & 1u) != 0) out[r] = t[r] == 0.0f ? lo[r] : t[r] == 1.0f ? hi[r] : lerpf(t[r], lo[r], hi[r]);
+    }
 }
 
 }  // namespace falcon::worldgen
