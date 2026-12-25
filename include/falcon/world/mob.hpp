@@ -114,6 +114,25 @@ struct Mob;
 [[nodiscard]] int villagerFoodPoints(const Mob& m);
 [[nodiscard]] const std::vector<MobSpecies>& allMobSpecies();
 
+enum class SnowWalk : std::uint8_t { Never, Through, Over };  // how a mob's path takes powder snow: not at all, wading in, or on top
+[[nodiscard]] bool walksOnSnow(std::string_view id);              // #powder_snow_walkable_mobs that stay on top of it
+
+// An illusioner (Illusioner): the ages at which it may cast each spell again, whom it last blinded, and its four images: where each stands from
+// it, where it stood before they last moved, and the ticks left of that move.
+struct MirrorImages {
+    int nextMirror = 0, nextBlindness = 0, lastBlinded = 0;
+    int warmup = 0;         // ticks till the spell it raised its arms for works
+    bool blinding = false;  // and which one that is
+    int moving = 0;
+    std::array<std::array<float, 3>, 4> at{}, from{};
+    // Illusioner.getIllusionOffsets: where image i is drawn, `partial` into the tick.
+    [[nodiscard]] std::array<double, 3> offset(std::size_t i, float partial) const {
+        if (moving <= 0) return {at[i][0], at[i][1], at[i][2]};
+        const double old = std::pow(static_cast<double>(std::clamp((static_cast<float>(moving) - partial) / 3.0f, 0.0f, 1.0f)), 0.25);
+        return {at[i][0] * (1.0 - old) + from[i][0] * old, at[i][1] * (1.0 - old) + from[i][1] * old, at[i][2] * (1.0 - old) + from[i][2] * old};
+    }
+};
+
 struct Mob {
     int id = 0;
     const MobSpecies* species = nullptr;
@@ -156,6 +175,10 @@ struct Mob {
     std::optional<std::array<int, 3>> jobSite;
     std::optional<std::array<int, 3>> jobCandidate;  // POTENTIAL_JOB_SITE: a free site it walks to, claimed once within 2 (YieldJobSite aside)
     int jobCandidateTicks = 0;
+    // A villager's work at its site (WorkAtPoi, Villager.shouldRestock): ticks to its next look there, its visits that restocked today, and when the last did.
+    int workWait = 0, restocksToday = 0;
+    bool trading = false;  // the player has its offers open
+    long long lastRestock = 0;
     // Villager life (world/mob.cpp MobBrain::villager): what it has heard of the player (GossipContainer with one target, the player:
     // kGossip* values), when it last gossiped; its bed (HOME) and the village bell (MEETING_POINT); asleep in that bed; the food it
     // carries (bread, carrots, potatoes, beetroots) and has eaten (Villager.foodLevel); the villager it walks to or breeds with, and the
@@ -196,6 +219,8 @@ struct Mob {
     // An evoker casting (SpellcasterIllager.spellCastingTickCount, ticks left) and its spell's colour (0xRRGGBB, for the particles); a
     // vex's or fangs' evoker (Vex.owner, EvokerFangs.owner; 0: none); fangs: ticks before they snap (warmupDelayTicks), then their life.
     int casting = 0;
+    int armSwing = 0;  // LivingEntity.swing: ticks left of the arm's swing at a blow or a throw (6)
+    std::shared_ptr<struct MirrorImages> mirror;  // an illusioner's spells and images (null for every other kind)
     // A shulker: the face of the block it clings to (0 down, 1 up, 2 north, 3 south, 4 west, 5 east), how far its lid is open (0..1, and
     // the last tick's), where it is opening to (0..100) and for how long, and a teleport owed (Shulker.hurtServer).
     int attach = 0;
@@ -216,18 +241,29 @@ struct Mob {
     int owner = 0;
     int fangWarmup = 0, fangLife = 22;
     int wololoTarget = 0;  // the blue sheep an evoker is turning red (EvokerWololoSpellGoal)  // a creeper struck by lightning (Creeper.isPowered: twice the blast, the energy swirl)
-    std::string heldBefore;  // what an admiring piglin held before the gold
     int despawnDelay = 0;  // a wandering trader and its llamas: ticks until it leaves (0: never)
     // What it wears and holds (item names; empty: nothing): helmet, chestplate, leggings, boots, and the main hand.
     std::array<std::string, 4> armor;
     std::string mainHand;
     // The components of what it wears and holds (armour, then the main hand), with the item they were given for: its enchantments, so the
     // glint shows and its drops keep them (gearComponentsOf: only while that item is still there; the many places that swap gear need not know).
-    std::array<std::pair<std::string, std::string>, 5> gearComponents;
-    std::string offHand;  // an armor stand's second hand (ArmorStand's offhand slot); a mob never holds one
+    // Slot 5 is the off hand; `damage` is the piece's wear.
+    struct GearParts {
+        std::string first, second;
+        int damage = 0;
+    };
+    std::array<GearParts, 6> gearComponents;
+    std::string offHand;  // an armor stand's second hand, a drowned's nautilus shell, the gold a piglin looks at, a shield picked up
     // A copper golem's transport (CopperGolemAi): the stack it carries (empty: none), the chest it goes to, and the ticks until it may go again.
     int weather = 0;  // a copper golem's oxidation, 0 unaffected .. 3 oxidized (WeatheringCopper.WeatherState)
     int weatherTicks = -1;  // ticks to its next stage; -1: not drawn yet, -2: waxed
+    long long weatherSeen = 0;  // the game time weatherTicks was last counted at (the copper goes on weathering while its chunk is away)
+    bool poppy = false;         // a copper golem with an iron golem's poppy on its antenna
+    bool camelSits = false;     // a camel sitting down or sat, and for how many ticks it has sat or stood
+    int poseTicks = 1000;
+    bool lying = false;         // a cat beside its sleeping owner; how far it lies, its tail and its head at ease (0..1), and the ticks it has been there
+    float lie = 0.0f, lieO = 0.0f, lieTail = 0.0f, lieTailO = 0.0f, relax = 0.0f, relaxO = 0.0f;
+    int bedTicks = 0;
     ItemStack carried;
     std::optional<std::array<int, 3>> chestTarget;
     int transportCooldown = 0, transportAt = 0;  // (ticks it has stood at its chest: 60 before it takes or puts)
@@ -258,7 +294,7 @@ struct Mob {
     int playDead = 0, huntWait = 0;  // an axolotl: ticks left of playing dead; ticks until it hunts fish again
     int giftWait = 600, giftTicks = 0;  // a villager: ticks until its next gift to a hero, and how long it has stood before them
     float speedScale = 1.0f, attackBonus = 0.0f;  // what /attribute made of its speed (a share) and its blow (more damage)
-    [[nodiscard]] float topHealth() const { return maxHealth > 0.0f ? maxHealth : species->health; }
+    [[nodiscard]] float topHealth() const { return std::max(1.0f, (maxHealth > 0.0f ? maxHealth : species->health) + gearHealth); }
     std::vector<std::string> tags;        // its command tags (/tag, Entity.getTags)
     std::uint64_t uuid = 0;               // its lasting name for scores (the game's UUID; saved), never 0 once spawned
     std::string customName;               // CustomName (a name tag's, /summon's): shown over it when looked at, or always with customNameVisible
@@ -273,6 +309,7 @@ struct Mob {
     int standCounter = 0;                 // a horse rearing (AbstractHorse.standCounter: 1..20, 0 not)
     float standAnim = 0.0f, standAnimO = 0.0f;  // and how far up it is (0..1), this tick and the last
     int vehicle = 0, passenger = 0;       // a jockey: the mob it rides (its AI steers that one) / the one riding it
+    int passenger2 = 0;                   // the one in the seat behind (a camel's, a boat's): see seatRider and leaveSeat
     int celebrating = 0;                  // a raider cheering a lost raid: ticks left (it jumps and cheers, and does nothing else)
     bool captain = false, inRaid = false;  // a patrol's or a raid's leader (Raider.isPatrolLeader); one of a raid's
     int bossInvul = 0;           // the wither's charging ticks after it is made (WitherBoss.invulnerableTicks)
@@ -294,7 +331,8 @@ struct Mob {
     bool hopperLocked = false;
     int offerFlower = 0, offerTo = 0;     // an iron golem holding out a poppy (OfferFlowerGoal): ticks left, and to which villager
     bool canPickUpLoot = false;          // Mob.canPickUpLoot (set at spawn by the difficulty)
-    std::array<bool, 5> keepsGear{};     // a piece it picked up: always dropped when it dies (armour slots, then the hand)
+    std::array<bool, 6> keepsGear{};     // a piece it picked up: always dropped when it dies (armour slots, then the hands)
+    float gearSpeed = 1.0f, gearHealth = 0.0f;  // what the attribute modifiers of its gear make of its speed (a share) and top health (more)
     bool lentGear = false;               // an ominous trial's: it never drops what it wears or holds
     StatusEffects effects;               // LivingEntity.activeEffects (Mobs::addEffect, ticked in tickMob)
 
@@ -406,10 +444,35 @@ struct Mob {
     [[nodiscard]] double eyeY() const { return y + static_cast<double>(height) * 0.85; }
 };
 
-// The components of mob gear slot g (0-3 the armour, 4 the main hand), when they were given for the item there now; "" otherwise.
+// Entity.startRiding and stopRiding for two mobs: the first free of the mount's two seats, and whoever is behind moves up. `seatRider` does not ask how
+// many the mount carries (Mobs::seatsOf).
+inline bool seatRider(Mob& mount, Mob& rider) {
+    int& seat = mount.passenger == 0 ? mount.passenger : mount.passenger2;
+    if (seat != 0) return false;
+    seat = rider.id;
+    rider.vehicle = mount.id;
+    return true;
+}
+inline void leaveSeat(Mob& mount, int rider) {
+    if (mount.passenger == rider) mount.passenger = std::exchange(mount.passenger2, 0);
+    else if (mount.passenger2 == rider) mount.passenger2 = 0;
+}
+
+// The item in mob gear slot g: 0-3 the armour, 4 the main hand, 5 the off hand.
+[[nodiscard]] inline const std::string& gearName(const Mob& m, std::size_t g) { return g < 4 ? m.armor[g] : g == 4 ? m.mainHand : m.offHand; }
+[[nodiscard]] inline std::string& gearName(Mob& m, std::size_t g) { return g < 4 ? m.armor[g] : g == 4 ? m.mainHand : m.offHand; }
+// Its stack (name, components and wear), and putting one there.
+[[nodiscard]] ItemStack gearStack(const Mob& m, std::size_t g);
+void setGear(Mob& m, std::size_t g, const ItemStack& stack);
+// Raid.getOminousBannerInstance: the banner a patrol's or a raid's captain wears; whether a stack is one; and giving it to a new captain.
+[[nodiscard]] const ItemStack& ominousBanner();
+[[nodiscard]] bool isOminousBanner(const ItemStack& stack);
+void makeCaptain(Mob& m);
+
+// The components of a gear slot, when they were given for the item there now; "" otherwise.
 [[nodiscard]] inline const std::string& gearComponentsOf(const Mob& m, std::size_t g) {
     static const std::string kNone;
-    const std::string& name = g < 4 ? m.armor[g] : m.mainHand;
+    const std::string& name = gearName(m, g);
     return !name.empty() && m.gearComponents[g].first == name ? m.gearComponents[g].second : kNone;
 }
 
@@ -502,9 +565,24 @@ inline bool inChestSearchBox(const std::array<int, 3>& pos, double x, double y, 
     return std::abs(pos[0] + 0.5 - x) <= 32.0 && std::abs(pos[1] + 0.5 - y) <= 8.0 && std::abs(pos[2] + 0.5 - z) <= 32.0;
 }
 
-struct CubeKind;  // (world/mob.cpp)
+// What a block inside makes of a sulfur cube (the game's sulfur_cube_archetype registry): how it takes a blow, bounces, slides and falls, whether
+// it floats, the power of a blow across and up, its sounds and its push sound's pause and least push, and what else it does.
+struct CubeKind {
+    std::vector<std::string> items;  // the items that make it: "dirt", or "#sulfur_cube_archetype/hot" for an item tag
+    float resistance = 0.0f, bounce = 0.0f, friction = 0.0f, drag = 0.0f;  // (knockback resistance; friction and air drag: what is added to a factor of 1)
+    bool floats = false;
+    float across = 0.4125f, up = 0.09f, quiet = 0.0f, least = 0.0f;
+    std::string hit, push;  // the sounds' events
+    float blast = 0.0f;     // it can be lit: how strong its explosion is, and its fuse. ponytail: a data pack's causes_fire starts no fire
+    int fuse = 120;
+    float burns = 0.0f;     // what touching it hurts
+    bool freezes = false;   // it turns the water round it to ice
+};
 
 struct MobsHost {
+    std::function<long long(double x, double z)> inhabited;  // how long players have been about there, in ticks (ChunkAccess.getInhabitedTime)
+    std::function<bool(int x, int y, int z, const char* tag)> biomeIn;  // whether the biome there is in a biome tag
+    std::function<std::vector<CubeKind>()> cubeKinds;  // the sulfur_cube_archetype registry, the world's data packs with it (none, or empty: the game's own, built in)
     std::function<bool()> tntExplodes;  // the tnt_explodes rule (an explosive sulfur cube is lit only with it)
     std::function<bool(int x, int y, int z)> powered;  // redstone power at the block (it lights one too)
     std::function<void(double x, double y, double z, double fell)> landed;  // a mob came down after more than three blocks: bits of the block fly
@@ -542,7 +620,6 @@ struct MobsHost {
     // the biome, a structure, the moon; the highest priority that holds, ties at random); empty: the default.
     std::function<std::string(const std::string& kind, int x, int y, int z)> pickVariant;
     std::function<std::string(int x, int y, int z)> villagerTypeAt;  // VillagerType.byBiome there ("plains", "snow", "taiga" ...)  // Level.isRainingAt (rain hurts endermen and snow golems)
-    std::function<bool(int x, int y, int z)> coldUnderground;  // the biome there has strays and frostbites under a roof too (#spawns_cold_variants_underground)
     std::function<void(const char* item, double x, double y, double z)> ballBits;  // eight bits of a thrown item that broke
     std::function<bool(int x, int y, int z)> meltsSnowGolems;  // the biome there is too warm for a snow golem (gameplay/snow_golem_melts)
     std::function<void(int ticks)> burnPlayer;
@@ -606,6 +683,8 @@ struct MobsHost {
     // state set (false when no bed is there any more).
     std::function<std::optional<std::array<int, 3>>(int x, int y, int z)> freeBed;
     std::function<bool(int x, int y, int z, bool occupied)> setBedOccupied;
+    std::function<void(Mob& villager)> villagerWorks;  // it is at its job site: the sound of its trade, and its offers restocked when they need it
+    std::function<void(int x, int y, int z, const std::string& name)> nameBlock;  // a block entity's custom name (a named copper golem's statue)
 };
 
 [[nodiscard]] int wolfArmorCrack(const ItemStack& armour);  // Crackiness.WOLF_ARMOR: 0 whole .. 3 nearly gone
@@ -620,12 +699,16 @@ struct MobTick {
     float playerWidth = 0.6f, playerHeight = 1.8f;
     bool playerTargetable = false;   // alive, in survival or adventure
     bool playerPushable = false;     // alive and not a spectator (mobs and the player push each other)
+    bool spectating = false;         // (nothing comes by itself round a spectator)
     float playerHealth = 20.0f;
     bool playerSneaking = false;
     bool playerSprinting = false;  // (an armadillo rolls up at a sprinting player)
     bool playerSwimming = false;   // (a dolphin swims along with a swimming player)
     bool thundering = false;       // (a worried panda cowers)
+    std::optional<std::array<double, 3>> worldSpawn;  // (nothing comes by itself within 24 of it)
     bool playerSleeping = false;   // (a cat comes to the bed)
+    std::array<int, 3> bedFoot{};  // (the foot of that bed)
+    long long gameTime = 0;
     bool playerHero = false;       // has the hero of the village effect (villagers give presents)
     // A tamed parrot may land on the player's shoulder (on the ground, not flying, not in water, riding nothing: LandOnOwnersShoulderGoal,
     // ServerPlayer.setEntityOnShoulder); those on it get off (ServerPlayer.handleShoulderEntities: falling, in water, flying, asleep; hurt;
@@ -696,7 +779,7 @@ public:
     // `breachLevel`: the Breach levels of the weapon, which thin the armour (armorEffectiveness).
     bool hurt(int id, float amount, double fromX, double fromZ, float knockback, bool byPlayer, bool bypassArmor = false, int byMob = 0, int breachLevel = 0, bool magic = false);
     bool hitStand(int id, bool creative, bool dropsStand = true);  // a player's blow on an armor stand: the first wobbles it, a second within five ticks breaks it
-    bool standHandSwap(int id, std::string& hand, int& count, bool creative);  // a stand's hands with its arms shown (ArmorStand.swapItem): see mob.cpp
+    bool standHandSwap(int id, ItemStack& hand, bool creative);  // a stand's hands with its arms shown (ArmorStand.swapItem): see mob.cpp
     // Whether a live mob or armor stand (not the player) has a box overlapping `box`: a stand cannot be placed there.
     [[nodiscard]] bool occupied(const Aabb& box) const;
     // LivingEntity.knockback on its own: a push of this strength away from the direction (towardX, towardZ) (the blow of a sprinting player pushes a second time, along where they look).
@@ -733,7 +816,7 @@ public:
     // Mob.pickUpItem / canReplaceCurrentItem: whether mob `m` takes one of `item` (armour into its slot when better, a weapon into the
     // hand when it hits harder, anything into an empty hand). True when it did; `swapped` is what it let go ("" for nothing). `components`: the
     // offered stack's; `swappedComponents` gets those of what it let go.
-    bool offerItem(Mob& m, const std::string& item, std::string& swapped, const std::string& components = {}, std::string* swappedComponents = nullptr);
+    bool offerItem(Mob& m, const ItemStack& item, ItemStack& swapped);
     [[nodiscard]] int count(MobKind kind) const;
     // OwnerHurtTargetGoal / OwnerHurtByTargetGoal: the player hit mob `id`, or it hit the player: tamed wolves that stand go for it.
     void ownerFight(int id);
@@ -793,12 +876,14 @@ public:
     int tieToFence(int x, int y, int z, const std::array<double, 3>& player);
     // ItemSteerable.boost: a carrot on a stick spurs the saddled pig being ridden; false if it is already running.
     bool boost(int id);
+    [[nodiscard]] static int seatsOf(const Mob& m);  // how many it carries (a camel and a boat two, a chest boat and the rest one)
     // The seat (EntityType passengerAttachments): how high over its feet the rider sits.
+    void camelPose(Mob& m, bool sit);  // a camel sits down or gets up, unless it already does
     [[nodiscard]] static double seatHeight(const Mob& m);
-    [[nodiscard]] float effectiveDifficulty() const;  // DifficultyInstance.getEffectiveDifficulty (no inhabited time)
+    [[nodiscard]] float effectiveDifficulty(double x, double z) const;  // DifficultyInstance.getEffectiveDifficulty at a place
 
     // CatRelaxOnOwnerGoal.stop: the player at (x, y, z) slept the night; a cat that kept them company leaves a present, 7 times in 10.
-    void morningGifts(double x, double y, double z);
+    void morningGifts(const Level& level);
 
     // Saving: the mobs as they are and the chunks that already had their animals.
     [[nodiscard]] NbtTag toNbt() const;
@@ -848,8 +933,6 @@ private:
     std::vector<Pending> pending_;  // mobs made during the tick (an evoker's vexes): they join after it
     void tickShots(const MobTick& in);
     void naturalSpawning(const MobTick& in);
-    void waterSpawning(const MobTick& in);
-    void batSpawning(const MobTick& in);
     void tickHived(Mob& m, const MobTick& in);
     // Parrot.imitateNearbyMobs: one time in two, the sound of a monster within 20 that a parrot can imitate; true when it made one.
     bool imitateNearby(const Mob& m);
@@ -865,11 +948,10 @@ public:
 
 private:
     bool pickFromTable(const char* category, int x, int y, int z, std::string& id, int& count);
-    void creatureSpawning(const MobTick& in);
     void populateChunks(const MobTick& in);
     void despawn(const MobTick& in);
     void die(Mob& m);
-    int spawnGroup(const std::string& id, int count, int x, int y, int z, const MobTick& in, bool monster);
+    int spawnGroup(const std::string& id, int count, int x, int y, int z, const MobTick& in, bool monster, bool exact = false);
 
     MobsHost host_;
     bool listened_ = false;
@@ -880,23 +962,27 @@ private:
     std::mt19937_64 rng_;
     std::uniform_real_distribution<float> uniform_{0.0f, 1.0f};
     int nextId_ = 1;
+    bool natural_ = false;  // (spawnGroup is at work: the mob comes by itself)
     bool loading_ = false;  // (fromNbt: what spawn would roll, a jockey or a baby, comes from the save instead)
     int pathBudget_ = 0;  // paths that may still be found this tick
     void breed(Mob& a, Mob& b);
     void equip(Mob& m);
     [[nodiscard]] const CubeKind* cubeKind(const Mob& m);  // of a sulfur cube with a block in it; null for any other mob
     bool primeCube(Mob& m, bool soon);
-    void knockCube(Mob& m, const CubeKind& kind, float amount, double fromX, double fromZ);
+    void knockCube(Mob& m, const CubeKind& kind, float amount, double fromX, double fromZ, bool byPlayer, int byMob);
     void rollCubes(const MobTick& in);
+    void tickMirror(Mob& m);
     void moveCube(Mob& m, const CubeKind& kind, const Level& level);
+    std::vector<CubeKind> kinds_;                       // the archetypes, read when first asked for
     std::map<std::string, const CubeKind*> cubeKinds_;  // by the item inside, each looked up once
+    std::optional<std::array<double, 7>> aim_;          // the player's eyes, the way they look, and their feet's height, as of the last tick
     std::array<double, 3> playerWas_{};  // the player's place a tick ago
     void sayAs(const Mob& m, const std::string& event, bool hostile);  // one of its voice's sounds, at its volume and pitch
     [[nodiscard]] std::string ambientOf(const Mob& m, const MobTick& in);
     void stepSound(const Mob& m, const Level& level);
     void setSlimeSize(Mob& m, int size);
     void setPhantomSize(Mob& m, int size);
-    [[nodiscard]] float specialMultiplier() const;
+    [[nodiscard]] float specialMultiplier(const Mob& m) const;
     void enchantSpawnGear(Mob& m, bool always = false);
     void tickTraps(const MobTick& in);
     std::vector<Mob> splits_;   // the small slimes a big one broke into this tick (added after the tick)
@@ -946,7 +1032,8 @@ struct RidingJump {
 // A path over the blocks (Falcon's own A*, not the game's PathNavigation): the cells a mob of this size can stand on from its feet to near `goal`, the nearest it could get if the goal is
 // out of reach. Empty when it is already there or nothing is walkable. `maxNodes` bounds the search.
 [[nodiscard]] std::vector<std::array<int, 3>> findMobPath(const Level& level, const std::array<int, 3>& from, const std::array<int, 3>& goal, float width, float height, int maxNodes,
-                                                          bool canSwim, bool opensDoors = false);  // (opensDoors: through closed wooden doors)
+                                                          bool canSwim, bool opensDoors = false,  // (opensDoors: through closed wooden doors)
+                                                          SnowWalk snow = SnowWalk::Never);
 // HappyGhast.getRiddenInput with travel's speed: what a tick of the rider's keys adds to a harnessed happy ghast's motion (it then moves and keeps 0.91 of it).
 [[nodiscard]] std::array<double, 3> happyGhastPush(float yawDegrees, float pitchDegrees, float forward, float strafe, bool jump);
 // A flyer's path through the air (open, dry, safe cells) to next to `goal`; the nearest it got if out of reach.

@@ -258,19 +258,18 @@ void GameSession::tickSculk() {
     if (gameTime_ % 20 == 0) {
         sculkSensors_.clear();
         shriekers_.clear();
-        creakingHearts_.clear();
         const int px = static_cast<int>(std::floor(player_.x)), py = static_cast<int>(std::floor(player_.y)), pz = static_cast<int>(std::floor(player_.z));
         const auto index = [this](std::string_view name) { return registry_->findBlock(name).value_or(-1); };
-        const int sensor = index("sculk_sensor"), calibrated = index("calibrated_sculk_sensor"), shrieker = index("sculk_shrieker"), heart = index("creaking_heart");
+        const int sensor = index("sculk_sensor"), calibrated = index("calibrated_sculk_sensor"), shrieker = index("sculk_shrieker");
         const auto kind = [&](Block b) { return static_cast<int>(registry_->state(b).block); };
         renderer_.level().find(px - 16, py - 16, pz - 16, px + 16, py + 16, pz + 16,
                                [&](Block b) {
                                    const int n = kind(b);
-                                   return n == sensor || n == calibrated || n == shrieker || n == heart;
+                                   return n == sensor || n == calibrated || n == shrieker;
                                },
                                [&](int x, int y, int z, Block b) {
                                    const int n = kind(b);
-                                   (n == shrieker ? shriekers_ : n == heart ? creakingHearts_ : sculkSensors_).push_back({x, y, z});
+                                   (n == shrieker ? shriekers_ : sculkSensors_).push_back({x, y, z});
                                });
         sculkEars_ = !sculkSensors_.empty();
         for (std::size_t i = 0; mobSim_ && !sculkEars_ && i < mobSim_->mobs().size(); ++i) sculkEars_ = std::string_view(mobSim_->mobs()[i].species->id) == "warden";
@@ -295,10 +294,17 @@ void GameSession::tickSculk() {
 
 // CreakingHeartBlock / CreakingHeartBlockEntity, once a second for the hearts round the player: uprooted unless a pale oak log of its axis
 // is at each end; awake at night, else dormant; an awake natural one with a survival player within 32 and no creaking of its own makes
-// one within 16 blocks, on something solid. ponytail: hearts further than 16 from the player are not seen; no resin, no particles.
+// one within 16 blocks, on something solid. ponytail: no resin, no particles.
 void GameSession::tickCreakingHearts() {
     if (remote_ || !mobSim_ || gameTime_ % 20 != 5) return;
     const Level& level = renderer_.level();
+    creakingHearts_.clear();
+    if (dimension_ == 0) {  // (as far as a heart sees a player, and what a creaking can walk from it)
+        const int px = static_cast<int>(std::floor(player_.x)), py = static_cast<int>(std::floor(player_.y)), pz = static_cast<int>(std::floor(player_.z));
+        const int heart = registry_->findBlock("creaking_heart").value_or(-1);
+        level.find(px - 34, py - 34, pz - 34, px + 34, py + 34, pz + 34, [&](Block b) { return static_cast<int>(registry_->state(b).block) == heart; },
+                   [&](int x, int y, int z, Block) { creakingHearts_.push_back({x, y, z}); });
+    }
     const float dark = (timeline_ ? timeline_->sky(static_cast<double>(dayTime_)) : daycycle::sky(static_cast<double>(dayTime_))).darkSteps;
     const bool night = dimension_ == 0 && dark >= 4.0f;
     for (const auto& h : creakingHearts_) {
@@ -317,8 +323,11 @@ void GameSession::tickCreakingHearts() {
         const double dx = player_.x - (h[0] + 0.5), dz = player_.z - (h[2] + 0.5);
         if (dx * dx + dz * dz > 32.0 * 32.0) continue;
         bool has = false;
-        for (const Mob& m : mobSim_->mobs()) {
-            has = has || (!m.dead() && m.anchored && std::string_view(m.species->id) == "creaking" && static_cast<int>(m.anchorX) == h[0] && static_cast<int>(m.anchorY) == h[1] && static_cast<int>(m.anchorZ) == h[2]);
+        for (Mob& m : mobSim_->mobs()) {
+            const bool own = !m.dead() && m.anchored && std::string_view(m.species->id) == "creaking" && static_cast<int>(m.anchorX) == h[0] && static_cast<int>(m.anchorY) == h[1] && static_cast<int>(m.anchorZ) == h[2];
+            if (!own) continue;
+            has = true;  // (one that got more than 34 blocks away goes, and the heart makes another)
+            if (std::hypot(m.x - (h[0] + 0.5), m.y - (h[1] + 0.5), m.z - (h[2] + 0.5)) > 34.0) mobSim_->discard(m.id);
         }
         if (has) continue;
         for (int tries = 0; tries < 20; ++tries) {

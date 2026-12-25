@@ -296,6 +296,7 @@ std::string writeWorldSave(const std::filesystem::path& file, const WorldSave& s
     if (save.weather.type == NbtTag::Type::Compound) root.put("weather", save.weather);
     if (save.border.type == NbtTag::Type::Compound) root.put("border", save.border);
     if (save.raid.type == NbtTag::Type::Compound) root.put("raid", save.raid);
+    if (save.inhabited.type == NbtTag::Type::IntArray) root.put("inhabited", save.inhabited);
     if (save.storage.type == NbtTag::Type::Compound) root.put("storage", save.storage);
     if (save.effects.type == NbtTag::Type::List) root.put("effects", save.effects);
     {
@@ -440,6 +441,7 @@ bool readWorldSave(const std::filesystem::path& file, WorldSave& save, WorldEdit
         if (const NbtTag* w = root->get("weather"); w != nullptr && w->type == NbtTag::Type::Compound) loaded.weather = *w;
         if (const NbtTag* w = root->get("border"); w != nullptr && w->type == NbtTag::Type::Compound) loaded.border = *w;
         if (const NbtTag* r = root->get("raid"); r != nullptr && r->type == NbtTag::Type::Compound) loaded.raid = *r;
+        if (const NbtTag* r = root->get("inhabited"); r != nullptr && r->type == NbtTag::Type::IntArray) loaded.inhabited = *r;
         if (const NbtTag* st = root->get("storage"); st != nullptr && st->type == NbtTag::Type::Compound) loaded.storage = *st;
         if (const NbtTag* w = root->get("effects"); w != nullptr && w->type == NbtTag::Type::List) loaded.effects = *w;
         if (const NbtTag* ender = root->get("enderChest"); ender != nullptr) {

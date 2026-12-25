@@ -115,6 +115,10 @@ void GameSession::blockEntityPlaced(const std::array<int, 3>& at, Block placed, 
         }
         return;
     }
+    if (name.ends_with("copper_golem_statue")) {
+        if (!from.customName.empty()) storages_.ensure(at, StorageKind::Statue).data.put("CustomName", NbtTag::ofString(from.customName));
+        return;
+    }
     if (isSignBlock(name)) {
         storages_.ensure(at, StorageKind::Sign);
         signEdit_ = SignEditRequest{at, true, SignSideText{}, isHangingSign(name), signWood(name), name.find("_wall_") != std::string::npos};
@@ -155,8 +159,11 @@ void GameSession::blockEntityReplaced(Block old, Block now, int x, int y, int z)
     if (registry_->state(old).block == registry_->state(now).block) return;
     BlockStorage* s = storages_.find({x, y, z});
     if (s != nullptr && remote_) return storages_.take({x, y, z}), void();  // (the server sends what the new block holds)
-    if (s == nullptr || (s->kind != StorageKind::Sign && s->kind != StorageKind::Banner && s->kind != StorageKind::Pot)) return;
-    if (s->kind != StorageKind::Sign) brokenBanner_ = std::make_pair(std::array<int, 3>{x, y, z}, s->data);
+    if (s == nullptr || (s->kind != StorageKind::Sign && s->kind != StorageKind::Banner && s->kind != StorageKind::Pot && s->kind != StorageKind::Statue)) return;
+    if (s->kind == StorageKind::Statue) {  // (scraped, waxed or a stage older it is the same statue; its item keeps the name)
+        if (registry_->type(now).name.ends_with("copper_golem_statue")) return;
+        brokenStorage_ = {{x, y, z}, s->data.getString("CustomName"), {}};
+    } else if (s->kind != StorageKind::Sign) brokenBanner_ = std::make_pair(std::array<int, 3>{x, y, z}, s->data);
     storages_.take({x, y, z});
 }
 

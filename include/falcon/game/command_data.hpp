@@ -21,7 +21,7 @@
 namespace falcon {
 
 // The data packs of one world (<world>/datapacks/<name>/, folders with a pack.mcmeta). Falcon reads their functions, function tags and predicates.
-// ponytail: folders only (no .zip), and a pack's recipes, loot tables, tags and advancements change nothing.
+// ponytail: folders only (no .zip), and a pack's recipes, loot tables, tags and advancements change nothing (but a sulfur cube's kinds, and the item tags they name).
 class DataPacks {
 public:
     // Looks at the folder again; `off` are the packs the world has disabled. Later packs win over earlier ones, as `order` has them (the rest by name).
@@ -34,6 +34,7 @@ public:
     [[nodiscard]] std::vector<std::string> named(const std::string& name) const;
     [[nodiscard]] std::vector<std::string> functionNames() const;  // the functions, then the tags with their #
     [[nodiscard]] std::optional<std::filesystem::path> file(const std::string& kind, const std::string& id) const;  // kind "predicate": the file of the last pack that has it
+    [[nodiscard]] std::map<std::string, std::filesystem::path> all(const std::string& kind) const;  // every "ns:path" of a kind, with the file of the last pack that has it
 
 private:
     std::vector<std::string> found_, on_;

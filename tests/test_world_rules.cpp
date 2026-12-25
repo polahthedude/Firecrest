@@ -1887,7 +1887,10 @@ void test_mob_gaps(const BlockRegistry& blocks) {
     for (int i = 0; i < 40; ++i) {
         if (Mob* cat = pets.spawn("cat", 8.5, 61.0, 6.5, true)) cat->tamed = true;
     }
-    pets.morningGifts(8.5, 61.0, 8.5);
+    pets.morningGifts(*in.level);
+    CHECK(gifts.empty());  // (none of them lay on the bed)
+    for (Mob& m : pets.mobs()) m.bedTicks = std::string_view(m.species->id) == "cat" ? 100 : 0;
+    pets.morningGifts(*in.level);
     std::printf("  presents: %d of 40 cats\n", static_cast<int>(gifts.size()));
     CHECK(gifts.size() >= 18 && gifts.size() <= 38 && gifts[0] == "gameplay/cat_morning_gift");
 

@@ -627,12 +627,10 @@ NbtTag CommandRunner::entityNbt(bool isPlayer, const Mob* m) {
         uuid.numbers = {static_cast<std::int32_t>(m->uuid >> 32), static_cast<std::int32_t>(m->uuid & 0xFFFFFFFF), static_cast<std::int32_t>(0x80000000u), static_cast<std::int32_t>(m->uuid & 0xFFFF)};
         t.put("UUID", std::move(uuid));
         NbtTag equipment = NbtTag::compound();
-        static const char* const kArmor[4] = {"head", "chest", "legs", "feet"};
-        const auto add = [&](const char* slot, const std::string& name) {
-            if (const auto it = name.empty() ? std::nullopt : itemRegistry().find(name)) equipment.put(slot, item(ItemStack(*it, 1), -1));
-        };
-        add("mainhand", m->mainHand);
-        for (int k = 0; k < 4; ++k) add(kArmor[k], m->armor[static_cast<std::size_t>(k)]);
+        static const char* const kGear[6] = {"head", "chest", "legs", "feet", "mainhand", "offhand"};
+        for (std::size_t g = 0; g < 6; ++g) {
+            if (const ItemStack worn = gearStack(*m, g); !worn.isEmpty()) equipment.put(kGear[g], item(worn, -1));
+        }
         t.put("equipment", std::move(equipment));
     }
     t.put("Tags", list(std::move(tags)));
@@ -1576,7 +1574,7 @@ void CommandRunner::rideCommand() {
         if (has("dismount")) {
             Mob* under = rider->vehicle != 0 ? s.mobSim_->find(rider->vehicle) : nullptr;
             if (under == nullptr) return fail(tr("commands.ride.not_riding", {riderName}));
-            under->passenger = 0;
+            leaveSeat(*under, rider->id);
             rider->vehicle = 0;
             return say(tr("commands.ride.dismount.success", {riderName, tr("entity.minecraft." + std::string(under->species->id))}));
         }
@@ -1586,10 +1584,9 @@ void CommandRunner::rideCommand() {
         if (vs.kind == 's' || vs.kind == 'p' || vs.kind == 'a' || vs.kind == 'r') return fail(tr("commands.ride.mount.failure.cant_ride_players"));
         Mob* mount = first(vs, rider->id);
         if (mount == nullptr) return fail(tr("argument.entity.notfound.entity"));
-        if (mount->id == rider->passenger || mount->vehicle == rider->id) return fail(tr("commands.ride.mount.failure.loop"));
-        if (mount->passenger != 0 || s.mount_ == mount->id) return fail(tr("commands.ride.mount.failure.generic"));
-        rider->vehicle = mount->id;
-        mount->passenger = rider->id;
+        if (mount->id == rider->passenger || mount->id == rider->passenger2 || mount->vehicle == rider->id) return fail(tr("commands.ride.mount.failure.loop"));
+        if ((mount->passenger != 0) + (mount->passenger2 != 0) + (s.mount_ == mount->id) >= Mobs::seatsOf(*mount)) return fail(tr("commands.ride.mount.failure.generic"));
+        (void)seatRider(*mount, *rider);
         return say(tr("commands.ride.mount.success", {riderName, tr("entity.minecraft." + std::string(mount->species->id))}));
     }
     if (!picksPlayer(arg("target"))) return;
@@ -1971,10 +1968,8 @@ void CommandRunner::summon() {
                 const std::string riderId = stripNamespace(nbt.substr(b, e - b));
                 const int mountId = mob->id;
                 if (Mob* rider = mobSpecies(riderId) != nullptr ? s.mobSim_->spawn(riderId, at.x, at.y, at.z, true) : nullptr) {
-                    rider->vehicle = mountId;
-                    const int riderMobId = rider->id;
                     mob = s.mobSim_->find(mountId);  // (the list may have moved)
-                    mob->passenger = riderMobId;
+                    (void)seatRider(*mob, *rider);
                 }
                 nbt = nbt.substr(0, riders);  // (the rest is the rider's: not this mob's)
             }
@@ -1985,13 +1980,13 @@ void CommandRunner::summon() {
                 if (const std::size_t at = nbt.find("body:", eq); at != std::string::npos) {  // (a mount's armour, and its saddle)
                     if (const auto item = itemRegistry().find(value("id:", at))) mob->body = ItemStack(*item, 1);
                 }
-                if (nbt.find("saddle:", eq) != std::string::npos) mob->saddled = true;
-                static const char* const kSlots[5] = {"head:", "chest:", "legs:", "feet:", "mainhand:"};
-                for (int i = 0; i < 5; ++i) {
+                if (nbt.find("saddle:", eq) != std::string::npos && std::string_view(mob->species->id) != "copper_golem") mob->saddled = true;
+                static const char* const kSlots[6] = {"head:", "chest:", "legs:", "feet:", "mainhand:", "offhand:"};
+                for (std::size_t i = 0; i < 6; ++i) {
                     const std::size_t at = nbt.find(kSlots[i], eq);
                     if (at == std::string::npos) continue;
                     const std::string id = value("id:", at);
-                    (i < 4 ? mob->armor[static_cast<std::size_t>(i)] : mob->mainHand) = id;
+                    gearName(*mob, i) = id;
                     // its components:{...} (enchantments ...), kept as written: the braces that open after "components:", up to the one that closes them
                     const std::size_t open = nbt.find('{', at), parts = nbt.find("components:", at);
                     std::size_t close = open, depth = 0;
@@ -1999,7 +1994,7 @@ void CommandRunner::summon() {
                         if (nbt[close] == '{') ++depth;
                         else if (nbt[close] == '}' && --depth == 0) break;
                     }
-                    mob->gearComponents[static_cast<std::size_t>(i)] = {id, {}};  // (none given: not what spawning rolled for its default gear)
+                    mob->gearComponents[i] = {id, {}};  // (none given: not what spawning rolled for its default gear)
                     if (parts == std::string::npos || parts > close) continue;
                     const std::size_t from = nbt.find('{', parts);
                     std::size_t to = from;
@@ -2007,7 +2002,7 @@ void CommandRunner::summon() {
                         if (nbt[to] == '{') ++depth;
                         else if (nbt[to] == '}' && --depth == 0) break;
                     }
-                    mob->gearComponents[static_cast<std::size_t>(i)] = {id, nbt.substr(from, to + 1 - from)};
+                    mob->gearComponents[i] = {id, nbt.substr(from, to + 1 - from)};
                 }
             }
             if (const std::string stage = value("weather_state:"); !stage.empty()) {  // (a copper golem's {weather_state:"oxidized"})
@@ -2030,7 +2025,10 @@ void CommandRunner::summon() {
             }
             if (entity == "warden" && nbt.find("is_emerging") != std::string::npos) s.mobSim_->emerge(mob->id);  // (Brain:{memories:{"minecraft:is_emerging":{value:{}}}})
             if (const std::string pick = value("CanPickUpLoot:"); !pick.empty()) mob->canPickUpLoot = pick[0] == '1' || pick[0] == 't';
-            if (const std::string lead = value("PatrolLeader:"); !lead.empty()) mob->captain = lead[0] == '1' || lead[0] == 't';  // (PatrollingMonster: PatrolLeader)
+            if (const std::string lead = value("PatrolLeader:"); !lead.empty()) {
+                mob->captain = lead[0] == '1' || lead[0] == 't';  // (PatrollingMonster: PatrolLeader)
+                if (mob->captain && mob->armor[0].empty()) makeCaptain(*mob);
+            }
             if (const std::string health = value("Health:"); !health.empty()) mob->health = std::max(1.0f, static_cast<float>(std::atof(health.c_str())));  // (LivingEntity: Health)
             if (const std::string age = value("Age:"); !age.empty() && std::atoi(age.c_str()) < 0 && mob->growth == 0 && mob->size <= 0) {  // (AgeableMob: Age, below 0 a baby)
                 mob->growth = std::atoi(age.c_str());
@@ -2063,7 +2061,8 @@ void CommandRunner::summon() {
             if (const std::size_t b = nbt.find("body:"); b != std::string::npos && (horse || entity == "wolf")) {
                 if (const auto it = itemRegistry().find(value("id:", b))) mob->body = ItemStack(*it, 1);
             }
-            if (nbt.find("saddle:{") != std::string::npos || nbt.find("SaddleItem:") != std::string::npos) mob->saddled = true;  // (equipment:{saddle:{id:...}})
+            if (entity == "copper_golem") mob->poppy = nbt.find("saddle:{") != std::string::npos;  // (its antenna is its saddle slot)
+            else if (nbt.find("saddle:{") != std::string::npos || nbt.find("SaddleItem:") != std::string::npos) mob->saddled = true;  // (equipment:{saddle:{id:...}})
             if (horse && (nbt.find("Owner:") != std::string::npos || nbt.find("Tame:1") != std::string::npos)) {  // (a horse's own taming)
                 mob->horseTamed = mob->persistent = true;
             } else if (nbt.find("Owner:") != std::string::npos || nbt.find("Tame:1") != std::string::npos) {  // a pet of the player's (any owner counts as the player)
@@ -2196,7 +2195,7 @@ std::optional<std::vector<CommandRunner::Slots>> CommandRunner::slotsOf(const st
             else if (m != nullptr && m->cartItems && (group == "container" || group == "horse")) range(o, 0, m->cartItems->size());
             else if (group == "weapon") {
                 if (which.empty() || which == "mainhand" || which == "*") o.list.push_back(player ? s.inventory_.selected : -1);
-                if (player && (which == "offhand" || which == "*")) o.list.push_back(Inventory::kOffhand);  // (ponytail: Falcon's mobs hold nothing in the other hand)
+                if (which == "offhand" || which == "*") o.list.push_back(player ? Inventory::kOffhand : -2);
             } else if (group == "armor") {
                 static const char* const kArmor[4] = {"head", "chest", "legs", "feet"};
                 static const int kPlayer[4] = {Inventory::kHead, Inventory::kChest, Inventory::kLegs, Inventory::kFeet};
@@ -2214,15 +2213,16 @@ std::optional<std::vector<CommandRunner::Slots>> CommandRunner::slotsOf(const st
     return owners;
 }
 
+// (a mob's slots here: -1 its hand, -2 the other, -3 to -6 its armour from the head down)
+static std::size_t gearSlot(int slot) { return slot == -1 ? 4 : slot == -2 ? 5 : static_cast<std::size_t>(-3 - slot); }
+
 ItemStack CommandRunner::slotItem(const Slots& owner, int slot) {
     if (owner.mob == -1) return s.storages_.find(owner.pos) != nullptr ? s.storages_.find(owner.pos)->items.item(slot) : ItemStack();
     if (owner.mob == 0) return slot >= kEnder ? s.enderChest_.item(slot - kEnder) : s.inventory_.item(slot);
     const Mob* m = s.mobSim_ ? s.mobSim_->find(owner.mob) : nullptr;
     if (m == nullptr) return {};
     if (slot >= 0) return m->cartItems->item(slot);
-    const std::string& name = slot == -1 ? m->mainHand : m->armor[static_cast<std::size_t>(-3 - slot)];
-    const auto item = name.empty() ? std::nullopt : itemRegistry().find(name);
-    return item ? ItemStack(*item, 1) : ItemStack();
+    return gearStack(*m, gearSlot(slot));
 }
 
 bool CommandRunner::setSlot(const Slots& owner, int slot, const ItemStack& stack) {
@@ -2241,7 +2241,7 @@ bool CommandRunner::setSlot(const Slots& owner, int slot, const ItemStack& stack
     Mob* m = s.mobSim_ ? s.mobSim_->find(owner.mob) : nullptr;
     if (m == nullptr) return false;
     if (slot >= 0) m->cartItems->item(slot) = stack;
-    else (slot == -1 ? m->mainHand : m->armor[static_cast<std::size_t>(-3 - slot)]) = stack.isEmpty() ? std::string() : stack.type().name;  // (ponytail: a mob's gear is its item's name alone)
+    else setGear(*m, gearSlot(slot), stack);
     return true;
 }
 
@@ -2852,7 +2852,10 @@ void CommandRunner::execute(const CommandParse& parse, const std::string& text) 
                 else if (relation == "controller" && s.mount_ == m->id) become(0);  // (getControllingPassenger: the player riding it, or a mob on it)
                 else if (relation == "controller" && m->passenger != 0) become(m->passenger);
                 else if (relation == "vehicle" && m->vehicle != 0) become(m->vehicle);
-                else if (relation == "passengers" && m->passenger != 0) become(m->passenger);
+                else if (relation == "passengers" && m->passenger != 0) {
+                    become(m->passenger);
+                    if (m->passenger2 != 0) become(m->passenger2);
+                }
                 else if (relation == "passengers" && s.mount_ == m->id) become(0);
                 else if ((relation == "target" && m->target == 1) || (relation == "owner" && m->tamed) || (relation == "leasher" && m->leash == 1)) become(0);
             }
@@ -3098,8 +3101,7 @@ void GameSession::tellDeath() {
     if (by == nullptr && (hurtByMob_ || std::string_view(hurtCause_) == "mob")) key = "death.attack.generic";
     if (by != nullptr) {
         values.push_back(!by->customName.empty() ? by->customName : services_.language.get("entity.minecraft." + std::string(by->species->id)));
-        ItemStack weapon;
-        if (const auto item = itemRegistry().find(by->mainHand); item) weapon = ItemStack(*item, 1), weapon.components = gearComponentsOf(*by, 0);
+        const ItemStack weapon = gearStack(*by, 4);
         const bool named = !weapon.isEmpty() && weapon.components.find("custom_name") != std::string::npos;
         if (hurtByMob_ && named) values.push_back("[" + itemDisplayName(weapon, services_.language) + "]");
         if (hurtByMob_) key += named ? ".item" : "";

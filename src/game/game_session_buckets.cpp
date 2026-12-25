@@ -156,6 +156,24 @@ void GameSession::releaseFromBucket(const ItemStack& bucket, const std::array<in
     playWorldSound(std::string("item.bucket.empty_") + bucketSound(fish), SoundSource::Neutral, 1.0f, 1.0f, &at);
 }
 
+// SulfurCube.loadFromBucketTag: the cube that went into the bucket comes out, with its health, block and name.
+bool GameSession::pourCube(const ItemStack& bucket, double x, double y, double z) {
+    Mob* cube = mobSim_ ? mobSim_->spawn("sulfur_cube", x, y, z, true) : nullptr;
+    if (cube == nullptr) return false;
+    const auto after = [](const std::string& text, const std::string& key) {  // (what follows it, or nothing)
+        const std::size_t i = text.find(key);
+        return i == std::string::npos ? std::string() : text.substr(i + key.size());
+    };
+    const std::string data = componentValue(bucket.components, "bucket_entity_data"), content = after(componentValue(bucket.components, "sulfur_cube_content"), "id:\"");
+    if (const double health = std::atof(after(data, "Health:").c_str()); health > 0.0) cube->health = std::min(cube->topHealth(), static_cast<float>(health));
+    cube->ageLocked = after(data, "age_locked:").starts_with('1');
+    cube->noAi = after(data, "NoAI:").starts_with('1');
+    cube->customName = bucket.customName;
+    const std::string block = content.substr(0, content.find('"'));
+    if (const auto held = itemRegistry().find(block.starts_with("minecraft:") ? block.substr(10) : block); held && !content.empty()) cube->body = ItemStack(*held, 1);
+    return true;
+}
+
 // A bucket in use: what the ray from the eyes meets. An empty bucket stops at a source of fluid (and at any block); a full one passes through fluid and stops at a block.
 bool GameSession::useBucket(const std::array<double, 3>& eye, const std::array<double, 3>& look) {
     const std::string name = inventory_.selectedItem().type().name;
@@ -241,10 +259,9 @@ bool GameSession::useBucket(const std::array<double, 3>& eye, const std::array<d
     }
     if (!found) return false;
     if (name == "sulfur_cube_bucket") {  // SulfurCubeBucket.use: the cube comes out in the air in front of the block, and the bucket is empty again.
-        // ponytail: a fresh cube, not the one that went in (its health and kept block are lost).
         if (!mobSim_ || !registry_->isAir(level.block(before[0], before[1], before[2]))) return false;
         const std::array<double, 3> at = {before[0] + 0.5, before[1] + 0.5, before[2] + 0.5};
-        if (!mobSim_->spawn("sulfur_cube", at[0], at[1] - 0.5, at[2], true)) return false;
+        if (!pourCube(inventory_.selectedItem(), at[0], at[1] - 0.5, at[2])) return false;
         playWorldSound("item.bucket.empty_sulfur_cube", SoundSource::Neutral, 1.0f, 1.0f, &at);
         if (const auto empty = itemRegistry().find("bucket")) {
             ItemStack& held = inventory_.selectedItem();

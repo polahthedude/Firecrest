@@ -660,7 +660,11 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
                 }
                 return "plains";
             };
-            mobHost.coldUnderground = [this](int x, int y, int z) { return biomeNameAt(x, y, z) == "ice_caves"; };  // (#spawns_cold_variants_underground)
+            mobHost.biomeIn = [this](int x, int y, int z, const char* tag) { return biomeInTag(std::string(biomeNameAt(x, y, z)), tag); };
+            mobHost.inhabited = [this](double x, double z) -> long long {
+                const auto it = inhabited_.find({dimension_, static_cast<int>(std::floor(x / 64.0)), static_cast<int>(std::floor(z / 64.0))});
+                return it != inhabited_.end() ? it->second : 0;
+            };
             mobHost.ballBits = [this](const char* item, double x, double y, double z) {
                 for (int i = 0; i < 8; ++i) particles_.itemBit(std::string("item/") + item, x, y, z, 0.0, 0.0, 0.0);
             };
@@ -723,6 +727,7 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
                 return std::binary_search(members.begin(), members.end(), itemId(*id));
             };
             mobHost.itemInTag = inTag;
+            mobHost.cubeKinds = [this] { return readCubeKinds(); };
             mobHost.blockInTag = [tags = std::make_shared<BlockTags>(dataRoot_ / "data" / "minecraft" / "tags" / "block", *registry_), this](const char* tag, Block b) {
                 return tags->contains(tag, static_cast<std::size_t>(registry_->state(b).block));
             };
@@ -731,7 +736,7 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
                 double bestD = r * r;
                 for (const ItemEntity& e : itemEntities_.items()) {
                     if (e.stack.isEmpty() || e.pickupDelay > 0) continue;
-                    if (!item.empty() && (item[0] == '#' ? !inTag(item.substr(1), e.stack.type().name) : e.stack.type().name != item)) continue;
+                    if (!item.empty() && (item == "ominous_banner" ? !isOminousBanner(e.stack) : item[0] == '#' ? !inTag(item.substr(1), e.stack.type().name) : e.stack.type().name != item)) continue;
                     const double d = (e.x - x) * (e.x - x) + (e.y - y) * (e.y - y) + (e.z - z) * (e.z - z);
                     if (d < bestD) bestD = d, best = std::array<double, 4>{e.x, e.y, e.z, static_cast<double>(e.id)};
                 }
@@ -828,6 +833,8 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
                 playWorldSound("entity.player.teleport", SoundSource::Players, 1.0f, 1.0f);
                 if (!creative()) hurt(5.0f, false, false, DamageKind::Fall);
             };
+            mobHost.villagerWorks = [this](Mob& m) { villagerWorks(m); };
+            mobHost.nameBlock = [this](int x, int y, int z, const std::string& name) { storages_.ensure({x, y, z}, StorageKind::Statue).data.put("CustomName", NbtTag::ofString(name)); };
             mobHost.villagerFarm = [this](int x, int y, int z, const char* block) {  // (Level.destroyBlock with drops, or the seeds' crop put down)
                 if (block != nullptr) {
                     if (const auto b = registry_->find(block)) setBlock(x, y, z, *b);
@@ -1139,6 +1146,11 @@ void GameSession::loadSave() {
     }
     border_.fromNbt(saved.border);
     raidFromNbt(saved.raid);
+    inhabited_.clear();
+    for (std::size_t i = 0; i + 3 < saved.inhabited.numbers.size(); i += 4) {
+        const auto& n = saved.inhabited.numbers;
+        inhabited_[{static_cast<int>(n[i]), static_cast<int>(n[i + 1]), static_cast<int>(n[i + 2])}] = static_cast<int>(n[i + 3]);
+    }
     if (saved.storage.type == NbtTag::Type::Compound) commandStorage_ = saved.storage;
     effects_.fromNbt(saved.effects);
     refreshMaxHealth();
@@ -1261,6 +1273,8 @@ bool GameSession::save() try {
     }
     out.border = border_.toNbt();
     out.raid = raidToNbt();
+    if (!inhabited_.empty()) out.inhabited.type = NbtTag::Type::IntArray;
+    for (const auto& [at, ticks] : inhabited_) out.inhabited.numbers.insert(out.inhabited.numbers.end(), {at[0], at[1], at[2], ticks});
     out.storage = commandStorage_;
     out.effects = effects_.toNbt();
     out.mobs = dims_[0].mobs;
@@ -1940,7 +1954,8 @@ void GameSession::drawMountPreview(GuiGraphics& g, int x0, int y0, int x1, int y
     static const char* const kCoats[7] = {"white", "creamy", "chestnut", "brown", "black", "gray", "darkbrown"};
     static const char* const kMarks[5] = {"", "white", "whitefield", "whitedots", "blackdots"};
     static const char* const kLlamas[4] = {"creamy", "white", "brown", "gray"};
-    const std::string modelName = isLlama(kind) ? "llama" : kind;
+    const bool nautilus = kind.ends_with("nautilus");
+    const std::string modelName = isLlama(kind) ? "llama" : kind == "zombie_nautilus" && m->variant == "warm" ? "zombie_nautilus_coral" : kind;
     const EntityPart* body = model(modelName + "#main");
     if (body == nullptr) return;
     EntityPart shown = *body;
@@ -1954,19 +1969,20 @@ void GameSession::drawMountPreview(GuiGraphics& g, int x0, int y0, int x1, int y
     std::vector<PlayerPreview::Layer> layers;
     const std::string coat = kind == "horse" ? std::string("horse/horse_") + kCoats[std::clamp(m->coat & 0xFF, 0, 6)]
                              : isLlama(kind) ? std::string("llama/llama_") + kLlamas[std::clamp(m->coat, 0, 3)]
-                             : (kind == "camel" || kind == "camel_husk") ? std::string("camel/camel") : "horse/" + kind;
+                             : (kind == "camel" || kind == "camel_husk") ? "camel/" + kind
+                             : nautilus ? "nautilus/" + modelName : "horse/" + kind;
     layers.push_back({&shown, picture(coat)});
     if (kind == "horse") {
         if (const int marks = std::clamp(m->coat >> 8, 0, 4); marks > 0) layers.push_back({&shown, picture(std::string("horse/horse_markings_") + kMarks[marks])});
     }
-    if (m->saddled && !isLlama(kind)) layers.push_back({model(modelName + "#saddle"), picture("equipment/" + kind + "_saddle/saddle")});
+    if (m->saddled && !isLlama(kind)) layers.push_back({model((nautilus ? "nautilus" : modelName) + "#saddle"), picture("equipment/" + (nautilus ? "nautilus" : kind) + "_saddle/saddle")});
     const std::string worn = !m->body.isEmpty() ? m->body.type().name : kind == "trader_llama" ? std::string("trader_llama_carpet") : std::string();
     if (!worn.empty()) {  // horse armour (leather dyed) or a llama's carpet / the trader's decor
         const bool horse = kind == "horse";
-        std::string material = worn.substr(0, worn.size() - (horse ? 12 : 7));
+        std::string material = worn.substr(0, worn.size() - (nautilus ? 15 : horse ? 12 : 7));
         if (material == "golden") material = "gold";
         const std::uint32_t tint = horse && material == "leather" ? static_cast<std::uint32_t>(m->body.tintColor >= 0 ? m->body.tintColor : 0xA06540) : 0xFFFFFFu;
-        layers.push_back({model(horse ? "horse_armor#main" : "llama#decor"), picture(std::string("equipment/") + (horse ? "horse_body/" : "llama_body/") + material), tint});
+        layers.push_back({model(nautilus ? "nautilus_armor#main" : horse ? "horse_armor#main" : "llama#decor"), picture(std::string("equipment/") + (nautilus ? "nautilus_body/" : horse ? "horse_body/" : "llama_body/") + material), tint});
         if (horse && material == "leather") layers.push_back({model("horse_armor#main"), picture("equipment/horse_body/leather_overlay")});
     }
     PlayerPreview::View view;

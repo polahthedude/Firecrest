@@ -2,6 +2,7 @@
 #include "falcon/world/attributes.hpp"
 #include "falcon/world/block_containers.hpp"
 #include "falcon/world/enchantments.hpp"
+#include "falcon/world/mob.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -44,6 +45,7 @@ std::string formatTooltipNumber(double value) {
 std::string itemDisplayName(const ItemStack& stack, const Language& language) {
     if (!stack.customName.empty()) return stack.customName;
     if (!stack.variantName.empty()) return stack.variantName;
+    if (stack.components.find("banner_patterns") != std::string::npos && isOminousBanner(stack)) return language.get("block.minecraft.ominous_banner");  // (its item_name)
     const ItemType& type = stack.type();
     return language.get(type.translationKey.empty() ? "item.minecraft." + type.name : type.translationKey);
 }

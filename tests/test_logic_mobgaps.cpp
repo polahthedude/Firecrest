@@ -89,11 +89,12 @@ void testHuskParchedJockey() {
     Mobs mobs(host, 31);
     bool jockey = false;
     for (int t = 0; t < 4000 && !jockey; ++t) {
+        if (t % 40 == 0) mobs.clear();  // (or the first few fill the cap)
         mobs.tick(in);
         for (const Mob& c : mobs.mobs()) {
             if (c.dead() || std::string_view(c.species->id) != "camel_husk" || c.passenger == 0) continue;
-            const Mob* p = mobs.find(c.passenger);
-            jockey = p != nullptr && std::string_view(p->species->id) == "parched" && p->vehicle == c.id;
+            const Mob *h = mobs.find(c.passenger), *p = mobs.find(c.passenger2);  // (the husk in front, the parched behind it)
+            jockey = h != nullptr && std::string_view(h->species->id) == "husk" && p != nullptr && std::string_view(p->species->id) == "parched" && p->vehicle == c.id;
         }
     }
     LCHECK(jockey);
@@ -254,34 +255,32 @@ void standFire() {
 // An armor stand's hands with its arms shown (ArmorStand.swapItem): a held item goes into the main hand and a full main hand swaps back; a
 // shield goes to the off hand; a stack of two is refused for a full hand; a creative copy keeps the stack; without arms nothing moves.
 void standSwap() {
+    if (!itemRegistry().find("shield")) return;  // (no assets)
     MobsHost host;
     Mobs mobs(host, 23);
     Mob* s = mobs.spawn("armor_stand", 0.5, 0.0, 0.5, true);
     LCHECK(s != nullptr);
     if (s == nullptr) return;
     const int id = s->id;
-    std::string hand = "iron_sword";
-    int count = 1;
-    LCHECK(!mobs.standHandSwap(id, hand, count, false) && hand == "iron_sword");  // (no arms: nothing moves)
+    const auto stack = [](const char* name, int count = 1) { return ItemStack(*itemRegistry().find(name), count); };
+    const auto is = [](const ItemStack& s, const char* name, int count) { return !s.isEmpty() && s.type().name == name && s.count == count; };
+    ItemStack hand = stack("iron_sword");
+    hand.damage = 7;
+    LCHECK(!mobs.standHandSwap(id, hand, false) && is(hand, "iron_sword", 1));  // (no arms: nothing moves)
     s->showArms = true;
     s->mainHand = "gold_ingot";
-    LCHECK(mobs.standHandSwap(id, hand, count, false) && hand == "gold_ingot" && count == 1 && mobs.find(id)->mainHand == "iron_sword");
-    hand = "apple";
-    count = 2;
-    LCHECK(!mobs.standHandSwap(id, hand, count, false) && hand == "apple" && count == 2 && mobs.find(id)->mainHand == "iron_sword");  // (refused: a stack of two into a full hand)
-    hand = "shield";
-    count = 1;
-    LCHECK(mobs.standHandSwap(id, hand, count, false) && mobs.find(id)->offHand == "shield" && hand.empty() && count == 0);
-    mobs.find(id)->mainHand.clear();
-    hand = "bread";
-    count = 4;
-    LCHECK(mobs.standHandSwap(id, hand, count, true) && mobs.find(id)->mainHand == "bread" && hand == "bread" && count == 4);  // (a creative copy: the stack stays)
-    hand.clear();
-    count = 0;
-    LCHECK(mobs.standHandSwap(id, hand, count, false) && hand == "bread" && count == 1 && mobs.find(id)->mainHand.empty());  // (empty-handed takes the main hand's item)
-    hand.clear();
-    count = 0;
-    LCHECK(mobs.standHandSwap(id, hand, count, false) && hand == "shield" && mobs.find(id)->offHand.empty());  // (then the off hand's)
+    LCHECK(mobs.standHandSwap(id, hand, false) && is(hand, "gold_ingot", 1) && mobs.find(id)->mainHand == "iron_sword");
+    hand = stack("apple", 2);
+    LCHECK(!mobs.standHandSwap(id, hand, false) && is(hand, "apple", 2) && mobs.find(id)->mainHand == "iron_sword");  // (refused: a stack of two into a full hand)
+    hand = stack("shield");
+    LCHECK(mobs.standHandSwap(id, hand, false) && mobs.find(id)->offHand == "shield" && hand.isEmpty());
+    LCHECK(mobs.standHandSwap(id, hand, false) && is(hand, "iron_sword", 1) && hand.damage == 7);  // (it comes back as worn as it went)
+    hand = stack("bread", 4);
+    LCHECK(mobs.standHandSwap(id, hand, true) && mobs.find(id)->mainHand == "bread" && is(hand, "bread", 4));  // (a creative copy: the stack stays)
+    hand = ItemStack();
+    LCHECK(mobs.standHandSwap(id, hand, false) && is(hand, "bread", 1) && mobs.find(id)->mainHand.empty());  // (empty-handed takes the main hand's item)
+    hand = ItemStack();
+    LCHECK(mobs.standHandSwap(id, hand, false) && is(hand, "shield", 1) && mobs.find(id)->offHand.empty());  // (then the off hand's)
 }
 
 // A stand that burns out drops its gear and hands, not the armor stand item; a blast or a hit drops the stand too.
@@ -504,9 +503,8 @@ void sulfurCubeBucket() {
     mobs.find(id)->growth = 0;
     const auto dirt = itemRegistry().find("dirt");
     if (dirt) mobs.find(id)->body = ItemStack(*dirt, 1);
-    LCHECK(mobs.interact(id, "bucket") == 0);  // holding a block
-    mobs.find(id)->body = ItemStack();
     LCHECK(mobs.interact(id, "bucket") == 9);
+    if (dirt && itemRegistry().find("sulfur_cube_bucket")) LCHECK(componentValue(mobs.find(id)->carried.components, "sulfur_cube_content").find("minecraft:dirt") != std::string::npos);  // (the bucket keeps its block)
     const Mob* gone = mobs.find(id);
     LCHECK(gone == nullptr || gone->dead());
 }
@@ -598,7 +596,13 @@ void sulfurCubeRolls() {
         if (cube == nullptr) return -1.0;
         const int id = cube->id;
         cube->body = ItemStack(*dirt, 1);
-        mobs.tick(in);
+        MobTick aimed = in;  // (hit in its middle from two blocks off)
+        aimed.playerPushable = false;
+        aimed.player = {-1.5, 0.0, 0.5};
+        aimed.playerEyeY = 1.62;
+        const double down = cube->height * 0.5 - 1.62, length = std::hypot(2.0, down);
+        aimed.playerLook = {2.0 / length, down / length, 0.0};
+        mobs.tick(aimed);
         LCHECK(mobs.hurt(id, 4.0f, -1.5, 0.5, 0.4f, true) && mobs.find(id)->health == 8.0f);
         for (int t = 0; t < 60; ++t) mobs.tick(in);
         return mobs.find(id)->x - 0.5;
@@ -915,6 +919,144 @@ void smallRules012() {
     LCHECK(mobs.find(left) != nullptr && !mobs.find(left)->patrolTo);
 }
 
+// What a mob wears and holds: both hands, wear, attribute modifiers, a captain's banner, and a hat in the sun.
+void mobGear() {
+    if (!itemRegistry().find("iron_helmet") || !itemRegistry().find("white_banner")) return;  // (no assets)
+    Level level = floorLevel();
+    MobTick in;
+    setFloorTick(in, level);
+    in.spawnMobs = in.spawnMonsters = in.playerTargetable = false;
+    MobsHost host;
+    std::vector<ItemStack> dropped;
+    host.dropItem = [&](ItemStack s, double, double, double) { dropped.push_back(std::move(s)); };
+    Mobs mobs(host, 90);
+    const auto stack = [](const char* name, int damage = 0, const char* components = "") {
+        ItemStack s(*itemRegistry().find(name), 1);
+        s.damage = damage, s.components = components;
+        return s;
+    };
+    Mob* z = mobs.spawn("zombie", 0.5, 0.0, 0.5, true);
+    const int id = z->id;
+    z->armor = {}, z->mainHand.clear(), z->growth = 0;
+    setGear(*z, 0, stack("iron_helmet", 33));
+    setGear(*z, 5, stack("shield", 5));
+    z->keepsGear[0] = z->keepsGear[5] = true;
+    Mobs again(host, 91);
+    again.fromNbt(mobs.toNbt());
+    LCHECK(again.mobs().size() == 1 && gearStack(again.mobs().front(), 0).damage == 33 && gearStack(again.mobs().front(), 5).damage == 5 && again.mobs().front().offHand == "shield" && again.mobs().front().keepsGear[5]);
+    (void)mobs.hurt(id, 1000.0f, 5.0, 5.0, 0.0f, false);  // (what it picked up falls whoever killed it, as worn as it was)
+    LCHECK(std::count_if(dropped.begin(), dropped.end(), [](const ItemStack& s) { return (s.type().name == "iron_helmet" && s.damage == 33) || (s.type().name == "shield" && s.damage == 5); }) == 2);
+
+    mobs.clear();
+    z = mobs.spawn("zombie", 0.5, 0.0, 0.5, true);
+    z->armor = {}, z->growth = 0;
+    setGear(*z, 2, stack("iron_leggings", 0, "[attribute_modifiers=[{type:max_health,id:a,amount:10,operation:add_value,slot:legs},{type:movement_speed,id:b,amount:0.5,operation:add_multiplied_total,slot:legs}]]"));
+    mobs.tick(in);
+    LCHECK(std::abs(mobs.mobs().front().topHealth() - 30.0f) < 0.01f && std::abs(mobs.mobs().front().gearSpeed - 1.5f) < 0.01f);
+    mobs.mobs().front().armor[2].clear();
+    setGear(mobs.mobs().front(), 2, {});
+    mobs.tick(in);
+    LCHECK(mobs.mobs().front().topHealth() == 20.0f && mobs.mobs().front().gearSpeed == 1.0f);
+
+    // A raid without a captain: one of it takes up the banner lying there and leads.
+    mobs.clear();
+    LCHECK(isOminousBanner(ominousBanner()) && !isOminousBanner(stack("white_banner")));
+    MobsHost raid;
+    bool lies = true;
+    raid.findItem = [&](const std::string& item, double, double, double, double) -> std::optional<std::array<double, 4>> {
+        return lies && item == "ominous_banner" ? std::optional<std::array<double, 4>>({3.5, 0.0, 0.5, 7.0}) : std::nullopt;
+    };
+    raid.grabItem = [&](int) { return lies = false, ominousBanner(); };
+    Mobs raiders(raid, 92);
+    Mob* p = raiders.spawn("vindicator", 0.5, 0.0, 0.5, true);
+    p->inRaid = true;
+    in.raidCentre = std::array<double, 3>{0.5, 0.0, 0.5};
+    for (int t = 0; t < 200 && lies; ++t) raiders.tick(in);
+    LCHECK(!lies && raiders.mobs().front().captain && isOminousBanner(gearStack(raiders.mobs().front(), 0)));
+}
+
+// Local difficulty: an old base is harder; and a nautilus opens its own window, a camel sits down.
+void smallRules090() {
+    Level level = floorLevel();
+    MobTick in;
+    setFloorTick(in, level);
+    in.spawnMobs = in.spawnMonsters = in.playerTargetable = false;
+    MobsHost host;
+    long long stayed = 0;
+    host.inhabited = [&](double x, double) { return x < 0.0 ? stayed : 0LL; };
+    Mobs mobs(host, 93);
+    in.difficulty = 3;
+    mobs.tick(in);
+    const float fresh = mobs.effectiveDifficulty(-5.0, 0.0);
+    stayed = 3600000;
+    LCHECK(std::abs(mobs.effectiveDifficulty(-5.0, 0.0) - (fresh + 3.0f)) < 0.001f && std::abs(mobs.effectiveDifficulty(5.0, 0.0) - fresh) < 0.001f);
+
+    const int n = mobs.spawn("nautilus", 0.5, 0.0, 0.5, true)->id;
+    mobs.find(n)->tamed = true;
+    LCHECK(mobs.interact(n, "", true) == 8 && mobs.interact(n, "", false) == 6);
+    mobs.clear();
+
+    const int c = mobs.spawn("camel", 0.5, 0.0, 0.5, true)->id;
+    mobs.find(c)->growth = 0;
+    mobs.camelPose(*mobs.find(c), true);
+    for (int t = 0; t < 60; ++t) mobs.tick(in);
+    LCHECK(mobs.find(c)->camelSits && std::abs(mobs.find(c)->height - 0.945f) < 0.01f);
+    mobs.camelPose(*mobs.find(c), false);
+    for (int t = 0; t < 60; ++t) mobs.tick(in);
+    LCHECK(!mobs.find(c)->camelSits && std::abs(mobs.find(c)->height - 2.375f) < 0.01f);
+    mobs.clear();
+
+    // A copper golem left alone for longer than its stage lasts has weathered when it is seen again.
+    const int g = mobs.spawn("copper_golem", 0.5, 0.0, 0.5, true)->id;
+    in.gameTime = 1000;
+    mobs.tick(in);
+    LCHECK(mobs.find(g)->weather == 0);
+    in.gameTime = 1000 + 560000;
+    mobs.tick(in);
+    LCHECK(mobs.find(g)->weather == 1);
+}
+
+// NaturalSpawner: animals on any ground with light on it, not only a column's top; and the caps are reached in seconds, not minutes.
+void naturalSpawnRates() {
+    static const std::vector<MobSpawnChoice> cows = {{"cow", 1, 4, 4}}, zombies = {{"zombie", 1, 4, 4}}, bears = {{"polar_bear", 1, 1, 2}};
+    Level level = floorLevel();
+    for (int x = -32; x < 48; ++x)
+        for (int z = -32; z < 48; ++z) level.setBlock(x, 6, z, *blockRegistry().find("stone"));  // (a roof: the ground at 0 is not the top)
+    MobTick in;
+    setFloorTick(in, level);
+    in.renderDistance = 2;
+    in.player = {0.5, 27.0, 0.5};
+    in.playerTargetable = false;  // (in creative)
+    for (int kind = 0; kind < 4; ++kind) {
+        MobsHost host;
+        host.spawnTable = [kind](const char* category, int, int, int) -> const std::vector<MobSpawnChoice>* {
+            const std::string_view c = category;
+            return kind == 0 ? (c == "creature" ? &cows : nullptr) : kind == 1 ? (c == "monster" ? &zombies : nullptr) : c == "creature" ? &bears : nullptr;
+        };
+        host.surfaceY = [](int, int) { return 6; };
+        host.light = [kind](int, int y, int, int& sky, int& block) { sky = 0, block = kind == 1 || y > 5 ? 0 : 12; };  // (dark on the roof)
+        host.blockInTag = [kind](const char* tag, Block) { return std::string_view(tag) == (kind == 0 ? "animals_spawnable_on" : "polar_bears_spawnable_on_alternate"); };
+        host.biomeIn = [kind](int, int, int, const char* tag) { return kind == 3 && std::string_view(tag) == "polar_bears_spawn_on_alternate_blocks"; };
+        Mobs mobs(host, 95 + static_cast<std::uint64_t>(kind));
+        in.spawnMonsters = kind == 1;
+        bool under = false;
+        for (int t = 0; t < (kind == 1 ? 400 : 24000); ++t) {
+            mobs.tick(in);
+            for (const Mob& m : mobs.mobs()) under |= m.y < 5.0;
+        }
+        if (kind == 0) LCHECK(under);
+        if (kind == 1) LCHECK(countOf(mobs, "zombie") >= 70 * 25 / 289 - 1);
+        if (kind == 1) {
+            Mobs none(host, 5);
+            MobTick away = in;
+            away.spectating = true;
+            for (int t = 0; t < 200; ++t) none.tick(away);
+            LCHECK(countOf(none, "zombie") == 0);
+        }
+        if (kind >= 2) LCHECK((countOf(mobs, "polar_bear") > 0) == (kind == 3));  // (ice in a biome that is not theirs is no ground for them)
+    }
+}
+
 void testMobGaps() {
     installBlockRegistry(BlockRegistry::makeMinimal());
     const auto stone = blockRegistry().find("stone");
@@ -931,6 +1073,9 @@ void testMobGaps() {
     in.dimension = 1;  // (the Nether: no zombifying)
     in.spawnMobs = in.spawnMonsters = false;
     in.daylightBurns = false;
+    mobGear();
+    smallRules090();
+    naturalSpawnRates();
     testDesertParchedNeedsSky();
     testHuskParchedJockey();
     testBatBiomeGroup();
@@ -970,11 +1115,11 @@ void testMobGaps() {
         MobTick calm = in;
         calm.playerWearsGold = true;
         LCHECK(mobs.interact(id, "gold_ingot") == 1);
-        LCHECK(mobs.find(id)->admire == 119 && mobs.find(id)->mainHand == "gold_ingot");
+        LCHECK(mobs.find(id)->admire == 119 && mobs.find(id)->offHand == "gold_ingot");
         LCHECK(mobs.interact(id, "gold_ingot") != 1);  // (one at a time)
         for (int t = 0; t < 119; ++t) mobs.tick(calm);
         LCHECK(rolled == "gameplay/piglin_bartering");
-        LCHECK(mobs.find(id)->mainHand == "golden_sword");
+        LCHECK(mobs.find(id)->mainHand == "golden_sword" && mobs.find(id)->offHand.empty());
     }
     {  // out of the Nether: a piglin and a hoglin turn after 300 ticks
         MobsHost host;
@@ -1108,17 +1253,41 @@ void testMobGaps() {
     }
     {  // a drowned with a trident now and then comes on a zombie nautilus, and each knows of the other
         MobsHost riders;
+        static const std::vector<MobSpawnChoice> drowned = {{"drowned", 1, 1, 1}};
+        riders.spawnTable = [](const char* category, int, int, int) -> const std::vector<MobSpawnChoice>* { return std::string_view(category) == "monster" ? &drowned : nullptr; };
+        riders.light = [](int, int, int, int& sky, int& block) { sky = block = 0; };
+        bool river = false;
+        riders.biomeIn = [&](int, int, int, const char* tag) { return river && std::string_view(tag) == "more_frequent_drowned_spawns"; };
+        installBlockRegistry(BlockRegistry::makeMinimal());
+        Level sea = openFloor(*blockRegistry().find("stone"));
+        for (int x = -32; x < 48; ++x)
+            for (int y = 0; y <= 8; ++y)
+                for (int z = -32; z < 48; ++z) sea.setBlock(x, y, z, *blockRegistry().find("water"));
+        MobTick deep;
+        setFloorTick(deep, sea);
+        deep.renderDistance = 2;
+        deep.player = {0.5, 120.0, 0.5};
         Mobs mobs(riders, 77);
-        int mounted = 0;
-        for (int i = 0; i < 400; ++i) {
-            mobs.clear();
-            const Mob* d = mobs.spawn("drowned", 0.5, 2.0, 0.5, true);
-            if (d->vehicle == 0) continue;
-            const Mob* under = mobs.find(d->vehicle);
-            LCHECK(under != nullptr && under->passenger == d->id && std::string_view(under->species->id) == "zombie_nautilus");
-            ++mounted;
+        for (const bool inRiver : {false, true}) {  // (only one that comes by itself, and not in a river)
+            river = inRiver;
+            int mounted = 0, all = 0;
+            for (int i = 0; i < 3000 && all < 500; ++i) {
+                mobs.clear();
+                mobs.tick(deep);
+                for (const Mob& d : mobs.mobs()) {
+                    if (std::string_view(d.species->id) != "drowned") continue;
+                    ++all;
+                    LCHECK(d.y >= 0.0 && d.y < 9.0);  // (in the water)
+                    if (d.vehicle == 0) continue;
+                    const Mob* under = mobs.find(d.vehicle);
+                    LCHECK(under != nullptr && under->passenger == d.id && std::string_view(under->species->id) == "zombie_nautilus");
+                    ++mounted;
+                }
+            }
+            LCHECK(all >= 200 && (inRiver ? mounted == 0 : mounted > 0 && mounted < 60));
         }
-        LCHECK(mounted > 0 && mounted < 60);
+        mobs.clear();
+        for (int i = 0; i < 200; ++i) LCHECK(mobs.spawn("drowned", 0.5, 2.0, 0.5, true)->vehicle == 0);
     }
     {  // a nautilus charges whoever hurt it, is tamed with pufferfish, then saddled, ridden and dashed
         installBlockRegistry(BlockRegistry::makeMinimal());

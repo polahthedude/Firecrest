@@ -79,7 +79,7 @@ void GameSession::tickWeather() {
                 if (isRainingAt(at[0], at[1], at[2])) {
                     // ServerLevel.tickThunder: now and then the bolt leaves a skeleton horse, a trap, and harms nothing
                     const bool rod = registry_->type(renderer_.level().block(at[0], at[1] - 1, at[2])).name.ends_with("lightning_rod");
-                    bool trap = mobSim_ && !rod && gameRuleOn("spawn_mobs") && randomFloat() < mobSim_->effectiveDifficulty() * 0.01f;
+                    bool trap = mobSim_ && !rod && gameRuleOn("spawn_mobs") && randomFloat() < mobSim_->effectiveDifficulty(at[0], at[2]) * 0.01f;
                     if (trap) {
                         Mob* horse = mobSim_->spawn("skeleton_horse", at[0] + 0.5, at[1], at[2] + 0.5, false);
                         trap = horse != nullptr;

@@ -652,14 +652,15 @@ bool CommandRunner::entityMatches(const json& predicate, int mob) {
         } else if (key == "vehicle" || key == "passenger") {
             int other = m ? (key == "vehicle" ? m->vehicle : m->passenger) : key == "vehicle" ? s.mount_ : 0;
             if (m && key == "passenger" && s.mount_ == m->id) return entityMatches(value, 0);
-            if (other == 0 || !entityMatches(value, other)) return false;
+            const bool behind = m && key == "passenger" && m->passenger2 != 0 && entityMatches(value, m->passenger2);
+            if (!behind && (other == 0 || !entityMatches(value, other))) return false;
         } else if (key == "equipment") {
             for (const auto& [slot, wanted] : value.items()) {
                 static const std::map<std::string, int> kPlayer = {{"head", Inventory::kHead}, {"chest", Inventory::kChest}, {"legs", Inventory::kLegs}, {"feet", Inventory::kFeet}, {"offhand", Inventory::kOffhand}};
-                static const std::map<std::string, std::size_t> kMob = {{"head", 0}, {"chest", 1}, {"legs", 2}, {"feet", 3}};
+                static const std::map<std::string, std::size_t> kMob = {{"head", 0}, {"chest", 1}, {"legs", 2}, {"feet", 3}, {"mainhand", 4}, {"offhand", 5}};
                 std::string have;
                 if (!m) have = slot == "mainhand" ? s.inventory_.selectedItem().type().name : kPlayer.count(slot) != 0 && !s.inventory_.item(kPlayer.at(slot)).isEmpty() ? s.inventory_.item(kPlayer.at(slot)).type().name : "";
-                else have = slot == "mainhand" ? m->mainHand : kMob.count(slot) != 0 ? m->armor[kMob.at(slot)] : "";
+                else have = kMob.count(slot) != 0 ? gearName(*m, kMob.at(slot)) : "";
                 const json items = wanted.value("items", json());
                 const auto is = [&](const json& i) { return !have.empty() && bareId(i) == have; };
                 if (!(items.is_array() ? std::any_of(items.begin(), items.end(), is) : is(items))) return false;

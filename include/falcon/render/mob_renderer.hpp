@@ -81,6 +81,7 @@ struct MobPose {
     bool outlineOnly = false;  // invisible but glowing: only the outline is drawn
     bool bodyHidden = false;   // invisible: the body model is not drawn, its armour and other layers are (LivingEntityRenderer)
     bool casting = false;
+    float swing = 0.0f;      // a humanoid's arm at a blow or a throw: how far through it is (0..1; 0: not swinging)
     bool dancing = false;
     bool holding = false;    // something in hand (an allay's arms come forward)    // an allay to a jukebox (AllayModel.setupAnim: it sways and spins)    // an illager casting (IllagerModel SPELLCASTING: both arms up and waving)
     float fangs = -1.0f;     // evoker fangs: EvokerFangs.getAnimationProgress (0 to 1 as they snap; below 0 still hidden)
@@ -92,6 +93,8 @@ struct MobPose {
     std::string overlay;     // a second picture on the same model, untinted ("iron_golem/iron_golem_crackiness_low"); empty: none
     float attack = 0.0f;     // an iron golem, ravager, hoglin (10 down to 0) or creaking (15 down to 0): ticks left of its blow
     int offerFlower = 0;     // an iron golem: ticks left of holding out a poppy (0: none)
+    bool poppy = false;      // a copper golem with one on its antenna
+    float lie = 0.0f, lieTail = 0.0f, relax = 0.0f;  // a cat lying down beside its owner (0..1: itself, its tail, its head at ease)
     // A second keyframed animation over the first (a frog's tongue), and a walk cycle (KeyframeAnimation.applyWalk: seconds in, and how much).
     const struct KeyframeAnimation* animation2 = nullptr;
     float animation2Seconds = 0.0f;

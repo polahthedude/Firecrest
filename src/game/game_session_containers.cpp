@@ -1405,6 +1405,7 @@ bool GameSession::useBlockContainer(int x, int y, int z) {
         case StorageKind::Spawner:
         case StorageKind::PotentSulfur:
         case StorageKind::Skull:
+        case StorageKind::Statue:
         case StorageKind::Shelf: break;  // (a chiseled bookshelf and a shelf are used by useSlotBlock)
     }
     return false;
@@ -1947,16 +1948,17 @@ void GameSession::openCartMenu(int mobId) {
 // mob by its id on every change: the mobs move in memory.
 void GameSession::openHorseMenu(int mobId) {
     const Mob* m = mobSim_ ? mobSim_->find(mobId) : nullptr;
-    if (m == nullptr || m->dead() || !m->horseTamed || m->growth < 0) return;
-    const std::string kind = m->species->id;
+    const std::string kind = m != nullptr ? m->species->id : "";
+    const bool nautilus = kind.ends_with("nautilus");  // (NautilusInventoryMenu: a saddle and its armour)
+    if (m == nullptr || m->dead() || !(nautilus ? m->tamed : m->horseTamed) || m->growth < 0) return;
     auto items = std::make_shared<SimpleContainer>(17);
     if (m->saddled) {
         if (const auto saddle = itemRegistry().find("saddle")) items->item(0) = ItemStack(*saddle, 1);
     }
     items->item(1) = m->body;
     for (int i = 0; m->cartItems && i < std::min(15, m->cartItems->size()); ++i) items->item(2 + i) = m->cartItems->item(i);
-    const int flags = horseColumns(*m) | (!isLlama(kind) ? 8 : 0) | (kind == "horse" ? 16 : 0) | (isLlama(kind) ? 32 : 0);
-    openLocalMenu(RemoteMenuKind::Horse, flags, items.get(), false, services_.language.get("entity.minecraft." + kind), StorageKind::None, nullptr);
+    const int flags = horseColumns(*m) | (!isLlama(kind) ? 8 : 0) | (kind == "horse" ? 16 : 0) | (isLlama(kind) ? 32 : 0) | (nautilus ? 64 : 0);
+    openLocalMenu(RemoteMenuKind::Horse, flags, items.get(), false, !m->customName.empty() ? m->customName : services_.language.get("entity.minecraft." + kind), StorageKind::None, nullptr);
     const auto writeBack = [this, mobId, items] {
         Mob* h = mobSim_ ? mobSim_->find(mobId) : nullptr;
         if (h == nullptr) return;
@@ -1983,7 +1985,7 @@ bool GameSession::openMountInventory() {
         return true;
     }
     const Mob* m = mount_ != 0 && mobSim_ ? mobSim_->find(mount_) : nullptr;
-    if (m == nullptr || !horseFamily(m->species->id)) return false;
+    if (m == nullptr || !(horseFamily(m->species->id) || std::string_view(m->species->id).ends_with("nautilus"))) return false;
     openHorseMenu(mount_);
     return true;  // (an untamed one opens nothing, and neither does the player's own inventory)
 }
@@ -2273,7 +2275,7 @@ int GameSession::dispenseSpecial(int x, int y, int z, int facing, ItemStack& slo
         const auto block = registry_->find("powder_snow");
         if (!registry_->isAir(ahead) || (snow && !block)) return 0;  // (thrown out, as every bucket that cannot be emptied)
         if (snow) setBlock(front[0], front[1], front[2], *block);
-        else if (!mobSim_ || mobSim_->spawn("sulfur_cube", front[0] + 0.5, front[1], front[2] + 0.5, true) == nullptr) return 2;
+        else if (!pourCube(slot, front[0] + 0.5, front[1], front[2] + 0.5)) return 2;
         playWorldSound(snow ? "item.bucket.empty_powder_snow" : "item.bucket.empty_sulfur_cube", SoundSource::Blocks, 1.0f, 1.0f, &frontAt);
         becomes("bucket");
         return 1;
@@ -2415,8 +2417,7 @@ int GameSession::dispenseSpecial(int x, int y, int z, int facing, ItemStack& slo
                 const int piece = wear == EquipSlot::Head ? 0 : wear == EquipSlot::Chest ? 1 : wear == EquipSlot::Legs ? 2 : wear == EquipSlot::Feet ? 3 : -1;
                 if (piece < 0 || std::none_of(std::begin(kWearers), std::end(kWearers), [&](const char* w) { return sid == w; })) continue;
                 if (!m.armor[static_cast<std::size_t>(piece)].empty() || (!m.canPickUpLoot && sid != "armor_stand")) continue;  // (Mob.canDispenserEquipIntoSlot)
-                m.armor[static_cast<std::size_t>(piece)] = item;
-                m.gearComponents[static_cast<std::size_t>(piece)] = {item, slot.components};
+                setGear(m, static_cast<std::size_t>(piece), slot);
                 m.keepsGear[static_cast<std::size_t>(piece)] = true;
                 m.persistent = true;
                 useOne();

@@ -138,6 +138,12 @@ std::optional<fs::path> DataPacks::file(const std::string& kind, const std::stri
     return std::nullopt;
 }
 
+std::map<std::string, fs::path> DataPacks::all(const std::string& kind) const {
+    std::map<std::string, fs::path> out;
+    for (const std::string& pack : on_) eachFile(folder_ / pack.substr(5), kind.c_str(), ".json", [&](const std::string& id, const fs::path& file) { out[id] = file; });
+    return out;
+}
+
 std::optional<std::string> fillMacro(const std::string& line, const NbtTag& arguments, std::string& missing) {
     std::string out;
     for (std::size_t i = line.starts_with('$') ? 1 : 0; i < line.size(); ++i) {

@@ -63,32 +63,67 @@ void GameSession::tickPatrols() {
     const int sign1 = rng_() % 2u == 0 ? -1 : 1, sign2 = rng_() % 2u == 0 ? -1 : 1;
     const int x = static_cast<int>(std::floor(player_.x)) + sign1 * (24 + static_cast<int>(rng_() % 24u));
     const int z = static_cast<int>(std::floor(player_.z)) + sign2 * (24 + static_cast<int>(rng_() % 24u));
-    const int n = static_cast<int>(std::ceil(mobSim_->effectiveDifficulty())) + 1;
+    const int n = static_cast<int>(std::ceil(mobSim_->effectiveDifficulty(x, z))) + 1;
     const std::array<int, 2> to = {x - 500 + static_cast<int>(rng_() % 1000u), z - 500 + static_cast<int>(rng_() % 1000u)};
     for (int i = 0; i < n; ++i) {
         std::array<int, 3> at;
         if (!groundNear(x, z, 4, at)) continue;
         if (biomeNameAt(at[0], at[1], at[2]) == "minecraft:mushroom_fields") return;  // (gameplay/can_pillager_patrol_spawn)
-        if (Mob* p = mobSim_->spawn("pillager", at[0] + 0.5, at[1], at[2] + 0.5, true)) p->captain = i == 0, p->patrolTo = to;
+        if (Mob* p = mobSim_->spawn("pillager", at[0] + 0.5, at[1], at[2] + 0.5, true)) {
+            if (i == 0) makeCaptain(*p);
+            p->patrolTo = to;
+        }
     }
 }
 
+void GameSession::tickInhabited() {
+    if (gameTime_ % 20 != 0 || info_.gameType == 3) return;
+    const auto square = [](double v) { return static_cast<int>(std::floor(v / 64.0)); };
+    for (int x = square(player_.x - 128.0); x <= square(player_.x + 128.0); ++x) {
+        for (int z = square(player_.z - 128.0); z <= square(player_.z + 128.0); ++z) {
+            if (std::hypot(x * 64.0 + 32.0 - player_.x, z * 64.0 + 32.0 - player_.z) < 128.0) inhabited_[{dimension_, x, z}] += 20;
+        }
+    }
+    if (inhabited_.size() > 2048) std::erase_if(inhabited_, [](const auto& square) { return square.second < 6000; });
+}
+
+// ServerLevel.isVillage: within a chunk section of a bed, a work site or a bell that a villager has.
+static bool inVillage(const Mobs& mobs, double x, double y, double z) {
+    const auto section = [](double v) { return static_cast<int>(std::floor(v / 16.0)); };
+    const auto near = [&](const std::optional<std::array<int, 3>>& at) {
+        return at && std::abs(section((*at)[0]) - section(x)) <= 1 && std::abs(section((*at)[1]) - section(y)) <= 1 && std::abs(section((*at)[2]) - section(z)) <= 1;
+    };
+    return std::any_of(mobs.mobs().begin(), mobs.mobs().end(), [&](const Mob& m) {
+        return !m.dead() && std::string_view(m.species->id) == "villager" && (near(m.home) || near(m.jobSite) || near(m.meetingPoint));
+    });
+}
+
 // VillageSiege: at midnight, one night in ten, twenty zombies gather 32 blocks from a player who is in a village and come one every other
-// tick, wherever the light is. ponytail: a village is villagers within 48 blocks; not saved, so leaving the world ends it.
+// tick, where the village and no block's light is. (The game does not save it either: leaving the world ends it.)
 void GameSession::tickSiege() {
     if (dimension_ != 0 || dead_ || difficulty_ == 0) return;
-    if (dayTime_ % 24000 == 18000 && siege_.left == 0 && rng_() % 10u == 0 && gameRuleOn("spawn_mobs") && gameRuleOn("spawn_monsters") && villagerNear(*mobSim_, player_.x, player_.z, 48.0)) {
+    const auto place = [this](std::array<int, 3>& at) {
+        for (int tries = 0; tries < 10; ++tries) {
+            int sky = 0, block = 0;
+            if (!groundNear(siege_.x, siege_.z, 8, at) || !inVillage(*mobSim_, at[0], at[1], at[2])) continue;
+            renderer_.lightAt(at[0], at[1], at[2], sky, block);
+            if (block == 0) return true;
+        }
+        return false;
+    };
+    std::array<int, 3> at{};
+    if (dayTime_ % 24000 == 18000 && siege_.left == 0 && rng_() % 10u == 0 && gameRuleOn("spawn_mobs") && gameRuleOn("spawn_monsters") && info_.gameType != 3 &&
+        inVillage(*mobSim_, player_.x, player_.y, player_.z) &&
+        !biomeInTag(std::string(biomeNameAt(static_cast<int>(std::floor(player_.x)), static_cast<int>(std::floor(player_.y)), static_cast<int>(std::floor(player_.z)))), "without_zombie_sieges")) {
         for (int tries = 0; tries < 10 && siege_.left == 0; ++tries) {
             const double a = static_cast<double>(randomFloat()) * 6.28318530718;
-            std::array<int, 3> at{};
             siege_.x = static_cast<int>(std::floor(player_.x + std::cos(a) * 32.0)), siege_.z = static_cast<int>(std::floor(player_.z + std::sin(a) * 32.0));
-            if (groundNear(siege_.x, siege_.z, 8, at)) siege_.left = 20;
+            if (place(at)) siege_.left = 20;
         }
     }
     if (siege_.left == 0 || gameTime_ % 2 != 0) return;
     --siege_.left;
-    std::array<int, 3> at{};
-    if (groundNear(siege_.x, siege_.z, 8, at)) (void)mobSim_->spawn("zombie", at[0] + 0.5, at[1], at[2] + 0.5, false);
+    if (place(at)) (void)mobSim_->spawn("zombie", at[0] + 0.5, at[1], at[2] + 0.5, false);
 }
 
 // Bad omen in a village (a villager within 32 blocks) turns into raid omen; when that runs out the raid begins there. Raid: as many waves
@@ -96,7 +131,7 @@ void GameSession::tickSiege() {
 // horn; 15 seconds between waves; the red bar shows what is left; when the last wave is gone the player is a hero of the village. It is
 // lost when no villager is left near (the raiders then cheer for 30 seconds), and stops when the player goes more than 128 blocks off.
 // The raid is saved (raidToNbt) and its raiders found again by their inRaid. They go for a player they see, else the villagers, else to the
-// raid's middle and from bed to bed (MobBrain::raidMove). ponytail: no ominous banners.
+// raid's middle and from bed to bed (MobBrain::raidMove).
 void GameSession::tickRaid() {
     if (remote_ || !mobSim_ || dimension_ != 0) return;
     if (!raid_.active) {
@@ -171,16 +206,14 @@ void GameSession::tickRaid() {
             std::array<int, 3> at;
             if (!groundNear(sx, sz, 5, at)) continue;
             if (Mob* m = mobSim_->spawn(r.id, at[0] + 0.5, at[1], at[2] + 0.5, true)) {
-                m->captain = leader && std::string_view(r.id) != "ravager" && std::string_view(r.id) != "witch";
-                if (m->captain) leader = false;
+                if (leader && std::string_view(r.id) != "ravager" && std::string_view(r.id) != "witch") makeCaptain(*m), leader = false;
                 joins(*m);
                 const char* rider = std::string_view(r.id) != "ravager" ? nullptr : raid_.wave == 5 ? "pillager" : raid_.wave >= 7 ? (i == 0 ? "evoker" : "vindicator") : nullptr;
                 if (rider == nullptr) continue;
                 const int mount = m->id;
                 if (Mob* up = mobSim_->spawn(rider, at[0] + 0.5, at[1], at[2] + 0.5, true)) {
                     joins(*up);
-                    up->vehicle = mount;
-                    if (Mob* under = mobSim_->find(mount)) under->passenger = up->id;  // (the list may have moved)
+                    if (Mob* under = mobSim_->find(mount)) (void)seatRider(*under, *up);  // (the list may have moved)
                 }
             }
         }

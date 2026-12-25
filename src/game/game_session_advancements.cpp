@@ -104,7 +104,7 @@ void GameSession::mobFacts(AdvancementContext& c, const Mob& m) const {
     c.is("entity.entity_type", id).is("entity.flags.is_baby", m.growth < 0).is("entity.location.dimension", dimensionPath(dimension_));
     if (!m.variant.empty()) c.is("entity.components." + id + "/variant", m.variant);
     if (!m.armor[0].empty()) c.is("entity.equipment.head.items", m.armor[0]);
-    if (m.captain) c.is("entity.equipment.head.items", "white_banner").is("entity.equipment.head.components.banner_patterns", "ominous");
+    if (isOminousBanner(gearStack(m, 0))) c.is("entity.equipment.head.items", "white_banner").is("entity.equipment.head.components.banner_patterns", "ominous");
     if (!m.body.isEmpty()) c.is("entity.equipment.body.items", m.body.type().name).number("entity.equipment.body.components.damage", m.body.damage);
     const double flat = std::hypot(m.x - player_.x, m.z - player_.z);
     c.number("entity.distance.horizontal", flat).number("entity.distance.absolute", std::hypot(flat, m.y - player_.y));

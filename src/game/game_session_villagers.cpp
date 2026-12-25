@@ -83,6 +83,7 @@ void GameSession::openTrades(int mobId) {
     if (v == nullptr) return;
     closeTrades();
     tradingWith_ = mobId;
+    v->trading = true;
     selectedTrade_ = tradeOffer_ = -1;
     for (int i = 0; i < 3; ++i) tradeSlots_.item(i) = ItemStack();
     tradeSlots_.onChanged = [this] { updateTradeResult(); };
@@ -190,6 +191,7 @@ void GameSession::closeTrades() {
     tradeSlots_.item(2) = ItemStack();
     tradeSlots_.onChanged = nullptr;
     if (Mob* v = mobSim_ ? mobSim_->find(tradingWith_) : nullptr) {
+        v->trading = false;
         for (net::TradeOffer& o : v->trades) o.specialPriceDiff = 0;  // (Villager.resetSpecialPrices)
         while (v->villagerLevel < 5 && v->villagerXp >= VillagerTrades::xpToLevelUp(v->villagerLevel)) {
             ++v->villagerLevel;
@@ -203,20 +205,34 @@ void GameSession::closeTrades() {
     tradingWith_ = 0;
 }
 
-// The job site (AcquirePoi / ValidateNearbyPoi, simplified: a look around every five seconds) and restocking (ponytail: every villager
-// restocks at the start of the work day, without walking to its site).
+// Villager.playWorkSound, shouldRestock and restock: at its site a villager whose offers were used fills them up again, twice a day at most and
+// two minutes apart.
+void GameSession::villagerWorks(Mob& m) {
+    if (!m.profession.empty()) {
+        const std::array<double, 3> at = {m.x, m.eyeY(), m.z};
+        playWorldSound("entity.villager.work_" + m.profession, SoundSource::Neutral, 1.0f, 1.0f, &at);
+    }
+    if (m.lastRestock > 0 && (gameTime_ > m.lastRestock + 12000 || (dayTime_ - (gameTime_ - m.lastRestock)) / 24000 < dayTime_ / 24000)) m.restocksToday = 0;
+    if (m.restocksToday > 0 && (m.restocksToday >= 2 || gameTime_ <= m.lastRestock + 2400)) return;
+    if (std::none_of(m.trades.begin(), m.trades.end(), [](const net::TradeOffer& o) { return o.uses > 0; })) return;
+    for (net::TradeOffer& o : m.trades) restockOffer(o);
+    m.lastRestock = gameTime_;
+    ++m.restocksToday;
+}
+
+// The job site (AcquirePoi / ValidateNearbyPoi, simplified: a look around every five seconds).
 void GameSession::tickVillagers() {
     if (!mobSim_) return;
     tickWanderingTrader();
     tickCats();
     tickPhantoms();
+    tickInhabited();
     tickPatrols();
     tickSiege();
     tickRaid();
     ++villagerTicks_;
     const bool look = villagerTicks_ % 100 == 0;
-    const bool restock = dayTime_ % 24000 == 2000;
-    if (!look && !restock) return;
+    if (!look) return;
     const Level& level = renderer_.level();
     std::set<std::array<int, 3>> taken;
     for (const Mob& m : mobSim_->mobs()) {
@@ -225,10 +241,6 @@ void GameSession::tickVillagers() {
     }
     for (Mob& m : mobSim_->mobs()) {
         if (m.dead() || m.species->id != std::string("villager")) continue;
-        if (restock) {
-            for (net::TradeOffer& o : m.trades) restockOffer(o);
-        }
-        if (!look) continue;
         // Its bed (AcquirePoi HOME: one no other villager has) and the bell (MEETING_POINT); a bed broken is forgotten (ValidateNearbyPoi).
         const int vx = static_cast<int>(std::floor(m.x)), vy = static_cast<int>(std::floor(m.y)), vz = static_cast<int>(std::floor(m.z));
         if (m.home && level.isLoaded((*m.home)[0], (*m.home)[2]) && !registry_->type(level.block((*m.home)[0], (*m.home)[1], (*m.home)[2])).name.ends_with("_bed")) {
@@ -366,7 +378,7 @@ void GameSession::tickPhantoms() {
     if (dark < 5.0f) return;
     const int px = static_cast<int>(std::floor(player_.x)), py = static_cast<int>(std::floor(player_.y)), pz = static_cast<int>(std::floor(player_.z));
     if (py < 63 || renderer_.surfaceHeight(px, pz) > py) return;
-    if (!(mobSim_->effectiveDifficulty() > randomFloat() * 3.0f)) return;
+    if (!(mobSim_->effectiveDifficulty(player_.x, player_.z) > randomFloat() * 3.0f)) return;
     if (static_cast<int>(rng_() % static_cast<unsigned>(std::max(1, ticksSinceRest_))) < 72000) return;
     const int y = py + 20 + static_cast<int>(rng_() % 15u);
     const int x = px - 10 + static_cast<int>(rng_() % 21u), z = pz - 10 + static_cast<int>(rng_() % 21u);
@@ -468,6 +480,69 @@ const std::vector<GameSession::MobVariant>& GameSession::mobVariants(const std::
     }
     std::sort(out.begin(), out.end(), [](const MobVariant& a, const MobVariant& b) { return a.name < b.name; });
     return mobVariants_.emplace(kind, std::move(out)).first->second;
+}
+
+// SulfurCubeArchetype: the game's files, then those of the world's data packs (one of the same id takes the game's place).
+std::vector<CubeKind> GameSession::readCubeKinds() {
+    std::map<std::string, std::filesystem::path> files;
+    std::error_code ec;
+    for (const auto& entry : std::filesystem::directory_iterator(dataRoot_ / "data" / "minecraft" / "sulfur_cube_archetype", ec)) {
+        if (entry.path().extension() == ".json") files["minecraft:" + entry.path().stem().string()] = entry.path();
+    }
+    DataPacks packs;
+    packs.read(savePath_.parent_path() / "datapacks", cmd_.packsOff, cmd_.packOrder);
+    for (const auto& [id, file] : packs.all("sulfur_cube_archetype")) files[id] = file;
+    const auto read = [](const std::filesystem::path& file) {
+        std::ifstream in(file, std::ios::binary);
+        return nlohmann::json::parse(in, nullptr, false);
+    };
+    const auto bare = [](const std::string& id) { return id.starts_with("minecraft:") ? id.substr(10) : id; };
+    std::vector<CubeKind> out;
+    for (const auto& [id, file] : files) {
+        const nlohmann::json j = read(file);
+        if (!j.is_object()) continue;
+        CubeKind kind;
+        const std::function<void(const nlohmann::json&, int)> add = [&](const nlohmann::json& items, int depth) {
+            if (items.is_array()) {
+                for (const nlohmann::json& i : items) add(i, depth);
+            } else if (items.is_object()) {
+                add(items.value("id", nlohmann::json()), depth);
+            } else if (items.is_string()) {
+                const std::string name = items.get<std::string>();
+                if (!name.starts_with('#')) return kind.items.push_back(bare(name));
+                const std::string tag = bare(name.substr(1));
+                kind.items.push_back("#" + tag);
+                if (const auto own = packs.file("tags/item", tag); own && depth < 8) {
+                    if (const nlohmann::json t = read(*own); t.is_object()) add(t.value("values", nlohmann::json()), depth + 1);
+                }
+            }
+        };
+        add(j.value("items", nlohmann::json()), 0);
+        for (const nlohmann::json& a : j.value("attribute_modifiers", nlohmann::json::array())) {
+            const std::string attribute = bare(a.value("attribute", std::string()));
+            const float amount = a.value("amount", 0.0f);
+            if (attribute == "knockback_resistance") kind.resistance += amount;
+            else if (attribute == "bounciness") kind.bounce += amount;
+            else if (attribute == "friction_modifier") kind.friction += amount;
+            else if (attribute == "air_drag_modifier") kind.drag += amount;
+        }
+        kind.floats = j.value("buoyant", false);
+        if (const nlohmann::json k = j.value("knockback_modifiers", nlohmann::json()); k.is_object()) kind.across = k.value("horizontal_power", kind.across), kind.up = k.value("vertical_power", kind.up);
+        if (const nlohmann::json s = j.value("sound_settings", nlohmann::json()); s.is_object()) {
+            const auto event = [&](const char* key) {  // (a sound event by its id, or written out)
+                const nlohmann::json e = s.value(key, nlohmann::json());
+                return bare(e.is_string() ? e.get<std::string>() : e.is_object() ? e.value("sound_id", std::string()) : std::string());
+            };
+            kind.hit = event("hit_sound"), kind.push = event("push_sound");
+            kind.quiet = s.value("push_sound_cooldown", 0.0f), kind.least = s.value("push_sound_impulse_threshold", 0.0f);
+        }
+        if (const nlohmann::json e = j.value("explosion", nlohmann::json()); e.is_object()) kind.blast = e.value("power", 0.0f), kind.fuse = e.value("fuse", 120);
+        if (const nlohmann::json c = j.value("contact_damage", nlohmann::json()); c.is_object()) kind.burns = c.value("amount", 0.0f);
+        // ponytail: of the enchantment effects a kind may have where it stands, only the game's own one, the ice
+        kind.freezes = j.contains("location_based_effects") && j["location_based_effects"].dump().find("frosted_ice") != std::string::npos;
+        out.push_back(std::move(kind));
+    }
+    return out;
 }
 
 bool GameSession::biomeInTag(const std::string& biome, const std::string& tag, int depth) {

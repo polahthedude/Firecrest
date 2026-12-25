@@ -101,10 +101,10 @@ public:
     [[nodiscard]] bool mayPlace(const ItemStack& stack) const override {
         if (stack.isEmpty()) return false;
         const std::string& name = stack.type().name;
-        return role_ == 0 ? name == "saddle" : role_ == 1 ? name.ends_with("_horse_armor") || name.ends_with("_nautilus_armor") : role_ == 2 && name.ends_with("_carpet");
+        return role_ == 0 ? name == "saddle" : role_ == 1 ? name.ends_with("_horse_armor") : role_ == 4 ? name.ends_with("_nautilus_armor") : role_ == 2 && name.ends_with("_carpet");
     }
     [[nodiscard]] int maxStackSize() const override { return 1; }
-    [[nodiscard]] std::string noItemIcon() const override { return role_ == 0 ? "container/slot/saddle" : role_ == 1 ? "container/slot/horse_armor" : "container/slot/llama_armor"; }
+    [[nodiscard]] std::string noItemIcon() const override { return role_ == 0 ? "container/slot/saddle" : role_ == 1 ? "container/slot/horse_armor" : role_ == 4 ? "container/slot/nautilus_armor_inventory" : "container/slot/llama_armor"; }
 
 private:
     int role_;
@@ -324,14 +324,14 @@ RemoteMenu::RemoteMenu(MenuPlayer player, RemoteMenuKind kind, int rows, int con
             addSlot(std::make_unique<StationSlot>(stationIn_, 1, 15, 52, *this, 1));
             addSlot(std::make_unique<StationSlot>(resultSlots_, 0, 145, 39, *this, -1));
             break;
-        case RemoteMenuKind::Horse:  // HorseInventoryMenu: `rows` holds the chest's columns (bits 0-2), a saddle slot (8), an armour (16) or carpet (32) slot
+        case RemoteMenuKind::Horse:  // HorseInventoryMenu: `rows` holds the chest's columns (bits 0-2), a saddle slot (8), an armour (16), carpet (32) or nautilus armour (64) slot
             bindContainer(storage);
             // (a server's window has both slots always: one the mount has no use for is there, out of sight, so that the numbers fit)
             if (storage == nullptr) owned_ = SimpleContainer(17);
             if ((rows & 8) != 0) addSlot(std::make_unique<HorseSlot>(*store_, 0, 8, 18, 0));
             else if (storage == nullptr) addSlot(std::make_unique<HorseSlot>(*store_, 0, -9000, -9000, 3));
-            if ((rows & 48) == 0 && storage == nullptr) addSlot(std::make_unique<HorseSlot>(*store_, 1, -9000, -9000, 3));
-            if ((rows & 48) != 0) addSlot(std::make_unique<HorseSlot>(*store_, 1, 8, 36, (rows & 16) != 0 ? 1 : 2));
+            if ((rows & 112) == 0 && storage == nullptr) addSlot(std::make_unique<HorseSlot>(*store_, 1, -9000, -9000, 3));
+            if ((rows & 112) != 0) addSlot(std::make_unique<HorseSlot>(*store_, 1, 8, 36, (rows & 16) != 0 ? 1 : (rows & 64) != 0 ? 4 : 2));
             for (int r = 0; r < 3; ++r) {
                 for (int c = 0; c < (rows & 7); ++c) addSlot(std::make_unique<Slot>(*store_, 2 + r * (rows & 7) + c, 80 + c * 18, 18 + r * 18));
             }

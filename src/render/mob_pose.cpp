@@ -275,14 +275,16 @@ void poseMob(EntityPart& model, std::string_view type, bool baby, const MobPose&
         head.rotation[0] = down * kRad;
         head.rotation[1] = std::clamp(pose.headYaw, -30.0f, 30.0f) * kRad;
         walkBy(kCamelWalk, walk, speed, 2.0f, 2.5f);
-        if (m.clip == MobClip::Sit) play(kCamelSitPose, clipTicks);
+        if (m.clip == MobClip::Sit) play(baby ? kCamelBabySitPose : kCamelSitPose, clipTicks);
+        else if (m.clip == MobClip::SitDown) play(baby ? kCamelBabySit : kCamelSit, clipTicks);
+        else if (m.clip == MobClip::StandUp) play(baby ? kCamelBabyStandup : kCamelStandup, clipTicks);
         else if (m.clip == MobClip::Dash) play(kCamelDash, clipTicks);
         else if (m.clip == MobClip::Idle) play(kCamelIdle, clipTicks);
     } else if (type == "rabbit") {  // ponytail: a baby hops by the grown one's keyframes
         if (m.clip != MobClip::HeadTilt) look("head");
         if (m.clip == MobClip::Hop) play(kRabbitHop, clipTicks);
         else if (m.clip == MobClip::HeadTilt) play(kRabbitIdleHeadTilt, clipTicks);
-    } else if (type == "nautilus" || type == "zombie_nautilus") {
+    } else if (type.find("nautilus") != std::string::npos) {
         part("body").rotation = {std::clamp(pose.headPitch, -10.0f, 10.0f) * kRad, std::clamp(pose.headYaw, -10.0f, 10.0f) * kRad, 0.0f};
         walkBy(kNautilusSwimming, walk + age / 5.0f, speed + 0.2f, 2.0f, 3.0f);
     } else if (type == "enderman") {

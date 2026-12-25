@@ -88,7 +88,7 @@ constexpr MobSpec kMobs[] = {
     {"shulker", "shulker", "shulker/shulker", 's', 1.0f, 1.0f, 1.0f},
     {"ravager", "ravager", "illager/ravager", 'q', 1.0f, 1.95f, 2.2f},
     {"camel", "camel", "camel/camel", 's', 1.0f, 1.7f, 2.375f},
-    {"camel_husk", "camel", "camel/camel", 's', 1.0f, 1.7f, 2.375f},  // (no husk texture yet: the camel's)
+    {"camel_husk", "camel", "camel/camel_husk", 's', 1.0f, 1.7f, 2.375f},
     {"leash_knot", "leash_knot", "lead_knot/lead_knot", 's', 1.0f, 0.375f, 0.5f},
     {"chicken", "chicken", "chicken/chicken_temperate", 'b', 1.0f, 0.4f, 0.7f},
     {"rabbit", "rabbit", "rabbit/rabbit_brown", 's', 1.0f, 0.49f, 0.6f},
@@ -120,7 +120,8 @@ constexpr MobSpec kMobs[] = {
     {"sniffer", "sniffer", "sniffer/sniffer", 's', 1.0f, 1.9f, 1.75f},
     {"dolphin", "dolphin", "dolphin/dolphin", 's', 1.0f, 0.9f, 0.6f},
     {"nautilus", "nautilus", "nautilus/nautilus", 's', 1.0f, 0.875f, 0.95f},
-    {"zombie_nautilus", "zombie_nautilus", "nautilus/zombie_nautilus", 's', 1.0f, 0.875f, 0.95f},  // ponytail: not the warm ocean's coral one
+    {"zombie_nautilus", "zombie_nautilus", "nautilus/zombie_nautilus", 's', 1.0f, 0.875f, 0.95f},
+    {"zombie_nautilus_coral", "zombie_nautilus_coral", "nautilus/zombie_nautilus_coral", 's', 1.0f, 0.875f, 0.95f},  // (the warm oceans')
     {"cod", "cod", "fish/cod", 's', 1.0f, 0.5f, 0.3f},
     {"salmon", "salmon", "fish/salmon", 's', 1.0f, 0.7f, 0.4f},
     {"pufferfish", "pufferfish_big", "fish/pufferfish", 's', 1.0f, 0.7f, 0.7f},
@@ -389,9 +390,9 @@ MobRenderer::Loaded& MobRenderer::load(const std::string& type) {
         std::string layerError;
         if (auto layer = loadEntityModel(dataDir_, "minecraft:" + modelName + kLayers[i], layerError)) entry.armor[i] = std::move(*layer);
     }
-    if (!baby && (type == "horse" || type == "donkey" || type == "mule" || type == "pig" || type == "strider" || type == "camel" || type == "camel_husk" || type == "nautilus" || type == "zombie_nautilus")) {
+    if (!baby && (type == "horse" || type == "donkey" || type == "mule" || type == "pig" || type == "strider" || type == "camel" || type == "camel_husk" || type.find("nautilus") != std::string::npos)) {
         std::string saddleError;
-        if (auto saddle = loadEntityModel(dataDir_, std::string("minecraft:") + spec->model + "#saddle", saddleError)) entry.saddle = std::move(*saddle);
+        if (auto saddle = loadEntityModel(dataDir_, std::string("minecraft:") + (type == "zombie_nautilus_coral" ? "zombie_nautilus" : spec->model) + "#saddle", saddleError)) entry.saddle = std::move(*saddle);
     }
     if (base == "horse" || base.ends_with("llama")) {  // HorseArmorLayer / LlamaDecorLayer (a baby llama's decor on its own model)
         std::string bodyError;
@@ -400,7 +401,7 @@ MobRenderer::Loaded& MobRenderer::load(const std::string& type) {
             if (auto layer = loadEntityModel(dataDir_, layerModel, bodyError)) entry.bodyLayer = std::move(*layer);
         }
     }
-    if (!baby && (type == "nautilus" || type == "zombie_nautilus")) {  // the NAUTILUS_BODY equipment layer
+    if (!baby && (type.find("nautilus") != std::string::npos)) {  // the NAUTILUS_BODY equipment layer
         std::string bodyError;
         if (auto layer = loadEntityModel(dataDir_, "minecraft:nautilus_armor#main", bodyError)) entry.bodyLayer = std::move(*layer);
     }
@@ -612,9 +613,20 @@ void MobRenderer::render(const Matrix4f& viewProj, const std::array<double, 3>& 
                 leftArm->rotation[1] = 0.1f;
                 leftArm->rotation[2] = -(std::cos(age * 0.09f) * 0.05f + 0.05f);
             }
+            if (pose.swing > 0.0f) {  // (at a blow both come down and together)
+                const float in = std::sin(pose.swing * kPi), down = std::sin((1.0f - (1.0f - pose.swing) * (1.0f - pose.swing)) * kPi);
+                if (rightArm != nullptr) rightArm->rotation[0] += in * 1.2f - down * 0.4f, rightArm->rotation[1] += in * 0.6f;
+                if (leftArm != nullptr) leftArm->rotation[0] += in * 1.2f - down * 0.4f, leftArm->rotation[1] -= in * 0.6f;
+            }
         } else {
             if (rightArm != nullptr) rightArm->rotation[0] = std::cos(p + kPi) * 2.0f * s * 0.5f;
             if (leftArm != nullptr) leftArm->rotation[0] = std::cos(p) * 2.0f * s * 0.5f;
+            if (pose.swing > 0.0f && rightArm != nullptr) {  // HumanoidModel.setupAttackAnimation (ponytail: the arm alone, the body does not turn with it)
+                const float left = 1.0f - pose.swing, down = std::sin((1.0f - left * left * left * left) * kPi), in = std::sin(pose.swing * kPi);
+                rightArm->rotation[0] -= down * 1.2f - in * (pose.headPitch * kDegrees - 0.7f) * 0.75f;
+                rightArm->rotation[1] += std::sin(std::sqrt(pose.swing) * 2.0f * kPi) * 0.4f;
+                rightArm->rotation[2] -= in * 0.4f;
+            }
         }
         if (pose.casting) {  // IllagerModel.setupAnim, SPELLCASTING: both arms raised to the sides, waving
             for (EntityPart* arm : {rightArm, leftArm}) {
@@ -739,6 +751,21 @@ void MobRenderer::render(const Matrix4f& viewProj, const std::array<double, 3>& 
                 part->offset[2] = 1.0f;
             }
         }
+    }
+    if (type == "cat" && (pose.lie > 0.0f || pose.lieTail > 0.0f || pose.relax > 0.0f)) {  // AbstractFelineModel.setupAnim: on its side, its paws out
+        const auto to = [](float& v, float goal, float k) { v += (goal - v) * k; };
+        const auto turn = [&](const char* name, int axis, float goal, float k) {
+            if (EntityPart* part = model.find(name)) to(part->rotation[static_cast<std::size_t>(axis)], goal, k);
+        };
+        if (pose.lie > 0.0f) {
+            turn("head", 2, -1.2707963f, pose.lie), turn("head", 1, 1.2707963f, pose.lie);
+            turn("left_front_leg", 0, -1.2707963f, 1.0f), turn("right_front_leg", 0, -0.47079635f, 1.0f), turn("right_front_leg", 2, -0.2f, 1.0f);
+            turn("left_hind_leg", 0, -0.4f, 1.0f), turn("right_hind_leg", 0, 0.5f, 1.0f), turn("right_hind_leg", 2, -0.5f, 1.0f);
+            if (EntityPart* part = model.find("right_front_leg")) part->offset[0] += 1.0f;
+            if (EntityPart* part = model.find("right_hind_leg")) part->offset[0] += 0.8f, part->offset[1] += 2.0f;
+        }
+        turn("tail1", 0, 0.8f, pose.lieTail), turn("tail2", 0, -0.4f, pose.lieTail);
+        turn("head", 0, -0.58177644f, pose.relax);
     }
     // The poses the game gives these animals (ArmadilloModel, SnifferModel, GoatModel, FoxModel / AdultFoxModel, PandaModel).
     const std::function<EntityPart*(EntityPart&, const char*)> deep = [&](EntityPart& at, const char* name) -> EntityPart* {
@@ -929,6 +956,11 @@ void MobRenderer::render(const Matrix4f& viewProj, const std::array<double, 3>& 
         }
         if (type.starts_with("pufferfish")) entity = mul(translation({0.0, std::cos(pose.ageTicks * 0.05) * 0.08, 0.0}), entity);
         if (pose.upsideDown > 0.0f) entity = mul(translation({0.0, static_cast<double>(pose.upsideDown) + 0.1, 0.0}), mul(rotZ(static_cast<double>(kPi)), entity));  // (LivingEntityRenderer.isEntityUpsideDown)
+        if (type == "cat" && pose.lie > 0.0f) {  // CatRenderer.setupRotations: over onto its side, up against whoever sleeps there
+            const double f = static_cast<double>(pose.lie);
+            entity = mul(translation({0.15 * f, 0.0, 0.0}), entity);
+            entity = mul(translation({0.4 * f, 0.15 * f, 0.1 * f}), mul(rotZ(f * 90.0 * static_cast<double>(kDegrees)), entity));
+        }
         if (type == "panda") {  // PandaRenderer.setupRotations: sitting it rocks back onto its rump, lying it turns onto its back, rolling it tumbles over
             if (pose.sit > 0.0f) {
                 const double f = static_cast<double>(pose.sit);
@@ -1152,6 +1184,27 @@ void MobRenderer::render(const Matrix4f& viewProj, const std::array<double, 3>& 
             draw(list, *poppy, 1.0f, 1.0f, 1.0f);
         }
     }
+    if (type == "copper_golem" && pose.poppy) {  // CopperGolemRenderer's BlockDecorationLayer: the poppy stands on its antenna
+        Xf root = partTransform(model);
+        EntityPart* at = &model;
+        for (const char* name : {"root", "body"}) {
+            if (EntityPart* next = at->find(name)) root = mul(root, partTransform(*next)), at = next;
+        }
+        if (const Texture2D* poppy = entityTexture("block/poppy"); at->find("head") != nullptr && poppy != nullptr) {
+            const auto p = [](float x, float y, float z, float u, float v) { return std::array<float, 5>{8.0f - 16.0f * x, -12.0f - 16.0f * y, 16.0f * z - 8.0f, u, v}; };
+            constexpr float a = 0.8f / 16.0f, b = 15.2f / 16.0f;
+            EntityPart flower = *at->find("head");
+            flower.children.clear();
+            EntityPolygon q1, q2;
+            q1.vertex = {p(a, 1, a, 0, 0), p(b, 1, b, 1, 0), p(b, 0, b, 1, 1), p(a, 0, a, 0, 1)};
+            q2.vertex = {p(a, 1, b, 0, 0), p(b, 1, a, 1, 0), p(b, 0, a, 1, 1), p(a, 0, b, 0, 1)};
+            q1.normal = q2.normal = {0.0f, -1.0f, 0.0f};
+            flower.polygons = {q1, q2};
+            std::vector<Vertex> list;
+            collect(flower, root, entity, all, list);
+            draw(list, *poppy, 1.0f, 1.0f, 1.0f);
+        }
+    }
     if (type == "snow_golem" && !pose.sheared) {  // SnowGolemHeadLayer: a carved pumpkin of 10/16 on the head, 5.5/16 up from its pivot, its face forward
         const EntityPart* head = model.find("head");
         const Texture2D* side = entityTexture("block/pumpkin_side");
@@ -1233,7 +1286,7 @@ void MobRenderer::render(const Matrix4f& viewProj, const std::array<double, 3>& 
         }
     }
     if (pose.saddle && loaded.saddle) {
-        if (const Texture2D* texture = entityTexture("equipment/" + (type == "zombie_nautilus" ? std::string("nautilus") : type) + "_saddle/saddle")) {
+        if (const Texture2D* texture = entityTexture("equipment/" + (type.find("nautilus") != std::string::npos ? std::string("nautilus") : type) + "_saddle/saddle")) {
             EntityPart saddle = *loaded.saddle;
             copyPose(saddle, model);
             std::vector<Vertex> list;

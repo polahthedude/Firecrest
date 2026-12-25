@@ -393,8 +393,10 @@ bool GameSession::useGolemStatue(int x, int y, int z) {
         const std::string_view f = registry_->get(b, "facing");
         const float yaw = f == "west" ? 90.0f : f == "north" ? 180.0f : f == "east" ? 270.0f : 0.0f;
         const auto water = registry_->find("water");
+        const BlockStorage* named = storages_.find({x, y, z});
+        const std::string golem = named != nullptr ? named->data.getString("CustomName") : std::string();
         setBlock(x, y, z, registry_->get(b, "waterlogged") == "true" && water ? *water : Block::Air);
-        if (Mob* g = mobSim_->spawn("copper_golem", x + 0.5, y, z + 0.5, true)) g->yaw = g->yawo = yaw;
+        if (Mob* g = mobSim_->spawn("copper_golem", x + 0.5, y, z + 0.5, true)) g->yaw = g->yawo = yaw, g->customName = golem;
         if (!creative()) damageHeldTool(1);
         playWorldSound("entity.copper_golem.spawn", SoundSource::Blocks, 1.0f, 1.0f, &at);
         return true;

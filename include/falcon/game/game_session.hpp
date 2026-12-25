@@ -543,6 +543,7 @@ private:
     void updateTradeResult();
     void takeTrade();
     void closeTrades();
+    void villagerWorks(Mob& m);
     void tickVillagers();
     // VillagerData set from outside (a structure's template, /summon): the offers of each level up to `level`.
     void setUpVillager(Mob& m, std::string profession, int level, const std::string& variant);
@@ -970,6 +971,7 @@ private:
     };
     const std::vector<MobVariant>& mobVariants(const std::string& kind);
     std::string pickMobVariant(const std::string& kind, int x, int y, int z);
+    std::vector<CubeKind> readCubeKinds();  // the sulfur_cube_archetype registry, with the world's data packs
     bool biomeInTag(const std::string& biome, const std::string& tag, int depth = 0);
     std::map<std::string, std::vector<MobVariant>> mobVariants_;
     std::map<std::string, std::vector<std::string>> biomeTags_;
@@ -1030,6 +1032,7 @@ private:
     bool useBucket(const std::array<double, 3>& eye, const std::array<double, 3>& look);
     static bool isMobBucket(const std::string& item);  // a bucket with a fish, an axolotl or a tadpole in it
     void releaseFromBucket(const ItemStack& bucket, const std::array<int, 3>& put);
+    bool pourCube(const ItemStack& bucket, double x, double y, double z);
     bool teleportDragonEgg(int x, int y, int z);  // DragonEggBlock.teleport: hit or used, it is somewhere near
     int bubbleColumnIn_ = 0;                      // BubbleColumnAmbientSoundHandler: the column the player was in last tick (1 up, 2 down)
     void fluidReact(int x, int y, int z);
@@ -1146,6 +1149,10 @@ private:
     void tickSiege();
     struct { int left = 0, x = 0, z = 0; } siege_;  // a village siege: the zombies still to come, and where they gather
     void tickRaid();
+    // How long the player has been within 128 blocks, in ticks, by dimension and 64 block square (ChunkAccess.getInhabitedTime; saved).
+    // ponytail: a square of 4x4 chunks for each chunk, for the memory; past 2048 squares those under five minutes are forgotten.
+    std::map<std::array<int, 3>, int> inhabited_;
+    void tickInhabited();
     [[nodiscard]] NbtTag raidToNbt() const;
     void raidFromNbt(const NbtTag& t);
     bool drawRaidBar(GuiGraphics& g, int guiWidth);

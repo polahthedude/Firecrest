@@ -98,6 +98,7 @@ struct WorldSave {
     NbtTag border;
     NbtTag storage;                                // the command storage (/data ... storage): id -> its compound
     NbtTag raid;                                   // the raid going on (GameSession::raidToNbt); type End: none
+    NbtTag inhabited;                              // GameSession::inhabited_: dimension, x, z, ticks for each square; type End: none
     NbtTag effects;                                // the player's status effects (StatusEffects::toNbt); type End: none stored                                 // the world border (WorldBorder::toNbt); type End: none stored
 };
 

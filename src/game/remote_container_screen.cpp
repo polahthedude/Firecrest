@@ -559,13 +559,13 @@ void RemoteContainerScreen::drawBackground(GuiGraphics& g, int mouseX, int mouse
         }
         case RemoteMenuKind::Shulker: picture("gui/container/shulker_box.png"); break;
         case RemoteMenuKind::Horse: {  // HorseInventoryScreen: the chest's columns of slots, the frames of the saddle and body slots, the mount in its box
-            picture("gui/container/horse.png");
+            picture((menu_.rows() & 64) != 0 ? "gui/container/nautilus.png" : "gui/container/horse.png");
             session().drawMountPreview(g, leftPos_ + 26, topPos_ + 18, leftPos_ + 78, topPos_ + 70, static_cast<float>(mouseX), static_cast<float>(mouseY),
                                        menu_.slot(0).getItem(), menu_.slot(1).getItem());
             if (const int columns = menu_.rows() & 7; columns > 0)
                 g.blit(g.textures().get("gui/sprites/container/horse/chest_slots.png"), leftPos_ + 79, topPos_ + 17, 0.0f, 0.0f, columns * 18, 54, 90, 54);
             if ((menu_.rows() & 8) != 0) g.blitSprite("container/slot", leftPos_ + 7, topPos_ + 17, 18, 18);
-            if ((menu_.rows() & 48) != 0) g.blitSprite("container/slot", leftPos_ + 7, topPos_ + 35, 18, 18);
+            if ((menu_.rows() & 112) != 0) g.blitSprite("container/slot", leftPos_ + 7, topPos_ + 35, 18, 18);
             break;
         }
         case RemoteMenuKind::Dispenser: picture("gui/container/dispenser.png"); break;

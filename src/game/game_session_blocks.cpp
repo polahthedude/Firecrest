@@ -1204,35 +1204,19 @@ void GameSession::interactPass(double dt, bool active) {
             bool changed = false;
             if (index >= 0) {
                 const std::size_t i = static_cast<std::size_t>(index);
-                const std::string was = stand->armor[i], wasComponents = gearComponentsOf(*stand, i);
-                stand->armor[i] = hand.type().name;
-                stand->gearComponents[i] = {stand->armor[i], hand.components};
-                hand = ItemStack();
-                if (const auto item = itemRegistry().find(was); item && !was.empty()) hand = ItemStack(*item, 1), hand.components = wasComponents;
+                const ItemStack was = gearStack(*stand, i);
+                setGear(*stand, i, hand);
+                hand = was;
                 changed = true;
             } else if (hand.isEmpty()) {
-                for (std::string& worn : stand->armor) {
-                    if (worn.empty()) continue;
-                    if (const auto item = itemRegistry().find(worn)) hand = ItemStack(*item, 1), hand.components = gearComponentsOf(*stand, static_cast<std::size_t>(&worn - stand->armor.data()));
-                    worn.clear();
-                    changed = true;
-                    break;
-                }
-            }
-            if (!changed && index < 0 && stand->showArms) {  // its hands (ArmorStand.swapItem): see Mobs::standHandSwap
-                const std::string before = hand.isEmpty() ? std::string() : hand.type().name;
-                std::string name = before;
-                int count = hand.isEmpty() ? 0 : hand.count;
-                if (mobSim_->standHandSwap(mob, name, count, creative())) {
-                    if (name.empty() || count == 0) hand = ItemStack();
-                    else if (name != before) {
-                        if (const auto item = itemRegistry().find(name)) hand = ItemStack(*item, count);
-                    } else {
-                        hand.count = count;
-                    }
+                for (std::size_t i = 0; i < 4 && !changed; ++i) {
+                    if (stand->armor[i].empty()) continue;
+                    hand = gearStack(*stand, i);
+                    setGear(*stand, i, {});
                     changed = true;
                 }
             }
+            if (!changed && index < 0 && stand->showArms) changed = mobSim_->standHandSwap(mob, hand, creative());  // its hands (ArmorStand.swapItem)
             if (changed) {
                 placeCooldown_ = kRepeatDelay;
                 swingArm();
@@ -1272,7 +1256,7 @@ void GameSession::interactPass(double dt, bool active) {
             } else if (done == 12) {  // (Armadillo.mobInteract: brushing it wears the brush 16)
                 if (!creative()) damageHeldTool(16);
             } else if (done == 2 || done == 9 || done == 10 || done == 11 || done == 13) {  // a bucket of milk, a sulfur cube in its bucket, or the water a fed fish leaves (ItemUtils.createFilledResult)
-                Mob* fed = done == 13 ? mobSim_->find(mob) : nullptr;  // (a mooshroom's suspicious stew, with its flower's effect)
+                Mob* fed = done == 13 || done == 9 ? mobSim_->find(mob) : nullptr;  // (a mooshroom's suspicious stew, with its flower's effect; the bucket with its cube)
                 const ItemStack stew = fed != nullptr ? std::exchange(fed->carried, ItemStack()) : ItemStack();
                 const auto milk = itemRegistry().find(done == 13 ? "suspicious_stew" : done == 9 ? "sulfur_cube_bucket" : done == 10 ? "water_bucket" : done == 11 ? "mushroom_stew" : "milk_bucket");
                 if (milk && !creative()) {

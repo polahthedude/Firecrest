@@ -277,11 +277,11 @@ void testMobBreeding() {
     if (Mob* p = flock.spawn("pillager", 8.5, 0.0, 8.5, true)) LCHECK(p->mainHand == "crossbow" && p->health == 24.0f);
     if (Mob* v = flock.spawn("vindicator", 8.5, 0.0, 8.5, true)) LCHECK(v->mainHand == "iron_axe");
     if (Mob* b = flock.spawn("piglin_brute", 8.5, 0.0, 8.5, true)) LCHECK(b->mainHand == "golden_axe" && b->health == 50.0f);
-    if (Mob* g = flock.spawn("piglin", 8.5, 0.0, 8.5, true)) LCHECK(g->mainHand == "crossbow" || g->mainHand == "golden_sword");
+    if (Mob* g = flock.spawn("piglin", 8.5, 0.0, 8.5, true)) LCHECK(g->mainHand == "crossbow" || g->mainHand == "golden_sword" || g->mainHand == "golden_spear");
     LCHECK(flock.spawn("zoglin", 8.5, 0.0, 8.5, true) != nullptr);
 
     // Gear: a skeleton holds a bow; armour takes its share of a blow (diamond chestplate, 8 defence: 10 becomes 8.4), a fall goes through.
-    if (Mob* skel = flock.spawn("skeleton", 4.5, 0.0, 4.5, true)) {
+    if (Mob* skel = flock.spawn("skeleton", 4.5, 0.0, 4.5, true); skel != nullptr && itemRegistry().find("diamond_chestplate")) {
         LCHECK(skel->mainHand == "bow");
         const int ik = skel->id;
         skel->armor[1] = "diamond_chestplate";
@@ -292,22 +292,32 @@ void testMobBreeding() {
         LCHECK(std::abs(flock.find(ik)->health - (20.0f - 8.4f - 5.0f)) < 0.01f);
         // Picking up: better armour replaces worse, a weaker weapon is left lying, anything fills an empty hand.
         Mob& k = *flock.find(ik);
-        std::string swapped;
-        LCHECK(flock.offerItem(k, "iron_chestplate", swapped) == false);
-        LCHECK(flock.offerItem(k, "leather_helmet", swapped) && swapped.empty() && k.armor[0] == "leather_helmet" && k.keepsGear[0] && k.persistent);
+        const auto stack = [](const char* name, const char* components = "") {
+            ItemStack s(*itemRegistry().find(name), 1);
+            s.components = components;
+            return s;
+        };
+        ItemStack swapped;
+        LCHECK(flock.offerItem(k, stack("iron_chestplate"), swapped) == false);
+        LCHECK(flock.offerItem(k, stack("leather_helmet"), swapped) && swapped.isEmpty() && k.armor[0] == "leather_helmet" && k.keepsGear[0] && k.persistent);
         // An enchanted piece keeps its components (the glint, and the drop), and gives them back when swapped out; they go with that item only.
-        std::string swappedParts;
-        LCHECK(flock.offerItem(k, "iron_helmet", swapped, "[enchantments={protection:1}]", &swappedParts) && swapped == "leather_helmet" && swappedParts.empty());
-        LCHECK(gearComponentsOf(k, 0) == "[enchantments={protection:1}]");
-        LCHECK(flock.offerItem(k, "diamond_helmet", swapped, {}, &swappedParts) && swappedParts == "[enchantments={protection:1}]" && gearComponentsOf(k, 0).empty());
+        LCHECK(flock.offerItem(k, stack("iron_helmet", "[enchantments={protection:1}]"), swapped) && swapped.type().name == "leather_helmet" && swapped.components.empty());
+        LCHECK(gearComponentsOf(k, 0) == "[enchantments={protection:1}]" && !flock.offerItem(k, stack("iron_helmet"), swapped));  // (a plain one of the same kind is no better)
+        LCHECK(flock.offerItem(k, stack("diamond_helmet"), swapped) && swapped.components == "[enchantments={protection:1}]" && gearComponentsOf(k, 0).empty());
         k.gearComponents[0] = {"diamond_helmet", "[enchantments={protection:2}]"};
         k.armor[0] = "iron_helmet";  // (gear swapped by code that does not know of components)
         LCHECK(gearComponentsOf(k, 0).empty());
-        LCHECK(flock.offerItem(k, "iron_sword", swapped) && swapped == "bow" && !flock.offerItem(k, "golden_sword", swapped));
+        LCHECK(flock.offerItem(k, stack("iron_sword"), swapped) && swapped.type().name == "bow" && !flock.offerItem(k, stack("golden_sword"), swapped));
+        ItemStack old = stack("iron_sword");  // (of two alike the less worn is taken, and it keeps its wear)
+        old.damage = 40;
+        LCHECK(!flock.offerItem(k, old, swapped));
+        setGear(k, 4, old);
+        LCHECK(flock.offerItem(k, stack("iron_sword"), swapped) && swapped.damage == 40 && gearStack(k, 4).damage == 0);
+        LCHECK(flock.offerItem(k, stack("shield"), swapped) && k.offHand == "shield" && k.mainHand == "iron_sword");
         k.mainHand.clear();
-        LCHECK(flock.offerItem(k, "dirt", swapped) && k.mainHand == "dirt");
+        LCHECK(flock.offerItem(k, stack("dirt"), swapped) && k.mainHand == "dirt");
     } else {
-        LCHECK(false);
+        LCHECK(skel != nullptr);  // (no assets)
     }
 
     // Taming: bones tame a wolf one time in three (it sits); a click makes it stand; the owner's fights become its own; its owner's

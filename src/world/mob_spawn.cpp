@@ -66,8 +66,7 @@ bool findFloor(const Level& level, int x, int& y, int z, int rows) {
     return false;
 }
 
-// SpawnPlacements for the animals of the land: the tag of the blocks each can start on. ponytail: a polar bear takes the frozen oceans' ice in any
-// biome, a parrot not the air it may start in.
+// SpawnPlacements for the animals of the land: the tag of the blocks each can start on. ponytail: a parrot does not take the air it may start in.
 const char* groundTag(std::string_view id) {
     static constexpr std::pair<std::string_view, const char*> kGround[] = {
         {"armadillo", "armadillo_spawnable_on"}, {"camel", "camels_spawnable_on"}, {"fox", "foxes_spawnable_on"}, {"frog", "frogs_spawnable_on"},
@@ -114,8 +113,9 @@ bool airAround(const Level& level, int x, int y, int z, int halfWidth, int rows)
 }  // namespace
 
 // Places up to `count` mobs of a species round a point, each on a spot of its own within five blocks. `monster`: the rules for the dark (not near the player, dark enough); otherwise an
-// animal's (on grass, in daylight). Returns how many were placed.
-int Mobs::spawnGroup(const std::string& id, int count, int x, int y, int z, const MobTick& in, bool monster) {
+// animal's (on grass, in daylight). `exact`: as NaturalSpawner has it, one try for each, at this very height, a step on from the last. Returns how
+// many were placed.
+int Mobs::spawnGroup(const std::string& id, int count, int x, int y, int z, const MobTick& in, bool monster, bool exact) {
     const MobSpecies* species = mobSpecies(id);
     if (species == nullptr) return 0;
     float w = 0.6f, h = 1.8f;
@@ -124,11 +124,22 @@ int Mobs::spawnGroup(const std::string& id, int count, int x, int y, int z, cons
     const bool flies = (species->traits & kMobFlies) != 0;
     const Level& level = *in.level;
     int placed = 0, school = 0;
-    for (int i = 0; i < count * 2 && placed < count; ++i) {
-        const int gx = x + (i == 0 ? 0 : randomInt(11) - 5), gz = z + (i == 0 ? 0 : randomInt(11) - 5);
+    natural_ = true;
+    struct Reset {
+        bool& flag;
+        ~Reset() { flag = false; }
+    } reset{natural_};
+    for (int i = 0; i < (exact ? count : count * 2) && placed < count; ++i) {
+        int gx = x + (i == 0 ? 0 : randomInt(11) - 5), gz = z;
+        if (i != 0) gz += randomInt(11) - 5;
+        if (exact) {
+            x += randomInt(6), x -= randomInt(6);
+            z += randomInt(6), z -= randomInt(6);
+            gx = x, gz = z;
+        }
         if (in.isChunkRendered && !in.isChunkRendered(chunkOf(gx), chunkOf(gz))) continue;
         int gy = y;
-        const bool swims = (species->traits & kMobSwims) != 0;
+        const bool swims = (species->traits & kMobSwims) != 0 || id == "drowned";
         const auto water = [&](int wy) { return blockRegistry().state(level.block(gx, wy, gz)).has(kStateWater); };
         if (swims) {  // (a guardian: in water, feet and head)
             if (!water(gy) || !water(gy + 1)) continue;
@@ -139,7 +150,7 @@ int Mobs::spawnGroup(const std::string& id, int count, int x, int y, int z, cons
             if (!lava(gy)) continue;
             while (lava(gy + 1)) ++gy;
             if (!blockRegistry().isAir(level.block(gx, ++gy, gz))) continue;
-        } else if (!findFloor(level, gx, gy, gz, rows)) {
+        } else if (!findFloor(level, gx, gy, gz, rows) || (exact && gy != y)) {
             continue;
         }
         const double dx = gx + 0.5 - in.player[0], dy = gy - in.player[1], dz = gz + 0.5 - in.player[2];
@@ -158,6 +169,10 @@ int Mobs::spawnGroup(const std::string& id, int count, int x, int y, int z, cons
                 // (MagmaCube.checkMagmaCubeSpawnRules: any light)
             } else if (id == "pillager") {  // PatrollingMonster.checkPatrollingMonsterSpawnRules: block light 8 or less, any sky (an outpost by day)
                 if (block > 8) continue;
+            } else if (id == "drowned") {  // Drowned.checkDrownedSpawnRules: in the dark, one try in 15 in a river, else one in 40 and well under the sea's surface
+                const bool river = host_.biomeIn && host_.biomeIn(gx, gy, gz, "more_frequent_drowned_spawns");
+                if (!water(gy - 1) || randomInt(river ? 15 : 40) != 0 || (!river && gy >= 63 - 5)) continue;
+                if (block > 0 || std::max(0, sky - static_cast<int>(std::lround(in.darkSteps))) > randomInt(8)) continue;
             } else if (swims) {  // Guardian.checkGuardianSpawnRules: any light; where the sky shows through the water, one time in twenty
                 if (sky >= 14 && randomInt(20) != 0) continue;
             } else if (in.dimension == 0) {  // Monster.isDarkEnoughToSpawnMonsters: no block light at all, and the sky's under what the night leaves
@@ -169,14 +184,14 @@ int Mobs::spawnGroup(const std::string& id, int count, int x, int y, int z, cons
             if ((id == "husk" || id == "parched" || id == "camel_husk") && sky < 15) continue;  // (Husk, Parched, CamelHusk: Monster rules and the sky seen from it)
             // Monster.checkColdVariantSpawnRules: the sky seen from it too, but in the biomes of #spawns_cold_variants_underground (the Ice Caves).
             // ponytail: under powder snow counts as under a roof.
-            if ((id == "stray" || id == "frostbite") && sky < 15 && !(host_.coldUnderground && host_.coldUnderground(gx, gy, gz))) continue;
+            if ((id == "stray" || id == "frostbite") && sky < 15 && !(host_.biomeIn && host_.biomeIn(gx, gy, gz, "spawns_cold_variants_underground"))) continue;
         } else if (swims) {  // SpawnPlacements for the water: checkSurfaceWaterAnimalSpawnRules (13 below sea level up to it, water above), a glow
                              // squid's (33 below sea level or deeper, no light at all), an axolotl's (on #axolotls_spawnable_on: clay)
             if (id == "glow_squid") {
                 if (gy > 63 - 33 || sky > 0 || block > 0) continue;
             } else if (id == "axolotl") {
                 if (blockRegistry().type(level.block(gx, gy - 1, gz)).name != "clay") continue;
-            } else if (gy < 63 - 13 || gy > 63) {
+            } else if (gy < 63 - 13 || gy > 63 || (id == "nautilus" && (gy < 63 - 25 || gy > 63 - 5))) {  // (Nautilus.checkNautilusSpawnRules: 5 to 25 below)
                 continue;
             }
         } else if (id == "bat") {  // Bat.checkBatSpawnRules (Horizon's spawn_rules.rs): under the surface, half the tries, and the light less the night at most a random 0..3
@@ -190,14 +205,15 @@ int Mobs::spawnGroup(const std::string& id, int count, int x, int y, int z, cons
         } else {
             if ((species->traits & kMobLavaWalker) == 0) {
                 const Block below = level.block(gx, gy - 1, gz);
-                const bool ground = flies || (host_.blockInTag ? host_.blockInTag(groundTag(id), below) || (id == "polar_bear" && host_.blockInTag("polar_bears_spawnable_on_alternate", below))
+                const bool ground = flies || (host_.blockInTag ? host_.blockInTag(groundTag(id), below) || (id == "polar_bear" && host_.blockInTag("polar_bears_spawnable_on_alternate", below) && host_.biomeIn &&
+                                                                                                                     host_.biomeIn(gx, gy, gz, "polar_bears_spawn_on_alternate_blocks"))
                                                               : blockRegistry().type(below).name == "grass_block");
                 if (std::max(sky, block) < 9 || !ground || (id == "turtle" && gy >= 63 + 4)) continue;
             }
             if (dx * dx + dz * dz < 8.0 * 8.0) continue;
         }
         if (Mob* s = spawn(id, gx + 0.5, gy, gz + 0.5)) {
-            if (const float chance = isCreature(id) || id == "axolotl" || id == "hoglin" ? babyChance(id, placed) : 0.0f; chance > 0.0f && random() <= chance) {
+            if (const float chance = isCreature(id) || id == "axolotl" || id == "hoglin" ? babyChance(id, placed) : 0.0f; s->passenger == 0 && chance > 0.0f && random() <= chance) {
                 s->growth = -24000;
                 s->width *= 0.5f;
                 s->height *= 0.5f;
@@ -209,15 +225,13 @@ int Mobs::spawnGroup(const std::string& id, int count, int x, int y, int z, cons
                 if (school == 0) school = sid;
                 else if (Mob* lead = find(school)) s->leader = school, ++lead->schoolSize, s->variant = lead->variant;  // (TropicalFishGroupData: one kind)
             }
-            if (id == "husk" && monster && airAround(level, gx, gy, gz, 1, 3) && random() < 0.1f) {  // Husk.finalizeSpawn: each husk tries where a camel husk fits, one in ten, a parched on it
+            if (id == "husk" && monster && airAround(level, gx, gy, gz, 1, 3) && random() < 0.1f) {  // Husk.finalizeSpawn: each husk tries where a camel husk fits, one in ten: it rides one, a parched behind it
                 s->mainHand = "iron_spear";
+                const int husk = s->id;
                 if (Mob* camel = spawn("camel_husk", gx + 0.5, gy, gz + 0.5)) {
                     const int camelId = camel->id;
-                    if (Mob* parched = spawn("parched", gx + 0.5, gy, gz + 0.5)) {
-                        const int rider = parched->id;
-                        find(rider)->vehicle = camelId;  // ponytail: the camel's one seat takes the parched; the husk stays on foot (Horizon seats both)
-                        find(camelId)->passenger = rider;
-                    }
+                    (void)seatRider(*camel, *find(husk));
+                    if (Mob* parched = spawn("parched", gx + 0.5, gy, gz + 0.5)) (void)seatRider(*find(camelId), *parched);  // (behind it)
                 }
             }
         }
@@ -275,130 +289,92 @@ bool Mobs::pickFromTable(const char* category, int x, int y, int z, std::string&
     return true;
 }
 
-// NaturalSpawner for the water categories (water_creature 5, underground_water_creature 5, water_ambient 20, axolotls 5), any difficulty:
-// a cap scaled by the chunks round the player (cap x chunks / 289, as the game's per-player cap), a category a go in turn, a spot in a chunk
-// in reach at a height its rules can take. ponytail: one try every 2 ticks, not one per chunk a tick; it fills the cap more slowly.
-void Mobs::waterSpawning(const MobTick& in) {
-    if (!in.spawnMobs || in.dimension != 0 || tickCount_ % 2 != 0) return;
-    static constexpr const char* kCategory[4] = {"water_creature", "underground_water_creature", "water_ambient", "axolotls"};
-    static constexpr int kCap[4] = {5, 5, 20, 5};
-    const int c = static_cast<int>(tickCount_ / 2 % 4);
-    const auto inCategory = [&](std::string_view id) {
-        if (c == 0) return id == "squid" || id == "dolphin" || id == "nautilus";
-        if (c == 1) return id == "glow_squid";
-        if (c == 2) return id == "cod" || id == "salmon" || id == "tropical_fish" || id == "pufferfish";
-        return id == "axolotl";
-    };
-    const int r = std::min(in.renderDistance > 0 ? in.renderDistance : 8, 8);
-    int count = 0;
-    for (const Mob& m : mobs_) count += !m.dead() && inCategory(m.species->id) ? 1 : 0;
-    if (count >= std::max(1, kCap[c] * (2 * r + 1) * (2 * r + 1) / 289)) return;
-    const int cx = chunkOf(fl(in.player[0])) + randomInt(2 * r + 1) - r, cz = chunkOf(fl(in.player[2])) + randomInt(2 * r + 1) - r;
-    if (in.isChunkRendered && !in.isChunkRendered(cx, cz)) return;
-    const int x = cx * 16 + randomInt(16), z = cz * 16 + randomInt(16);
-    if (!in.level->isLoaded(x, z)) return;
-    const double dx = x + 0.5 - in.player[0], dz = z + 0.5 - in.player[2];
-    if (dx * dx + dz * dz < 24.0 * 24.0) return;  // (NaturalSpawner.isRightDistanceToPlayerAndSpawnPoint)
-    const int y = c == 1 ? kMinY + 1 + randomInt(63 - 33 - kMinY) : c == 3 ? kMinY + 1 + randomInt(63 - kMinY) : 63 - 13 + randomInt(14);
-    std::string id;
-    int n = 0;
-    if (!pickFromTable(kCategory[c], x, y, z, id, n) || id.empty()) return;
-    if (id == "nautilus" && (y < 63 - 25 || y > 63 - 5)) return;  // (Nautilus.checkNautilusSpawnRules: 5 to 25 below the sea's surface)
-    spawnGroup(id, n, x, y, z, in, false);
-}
+namespace {
+// MobCategory, with how many of each there may be round a player.
+struct Category {
+    const char* name;
+    int cap;
+};
+constexpr Category kCategories[] = {{"monster", 70}, {"creature", 10}, {"ambient", 15}, {"axolotls", 5}, {"underground_water_creature", 5}, {"water_creature", 5}, {"water_ambient", 20}};
+constexpr std::size_t kCategoryCount = std::size(kCategories);
 
-// NaturalSpawner for the ambient category (bats): a cap of 15 (Horizon's mod-vocab: AMBIENT, 15 in vanilla) scaled by the chunks round the player,
-// as for the water. The group is the biome's ambient list (the game's data: bat, 8 in plains and desert). ponytail: one try every 2 ticks;
-// with no biome table, bats in groups of 8 wherever it lands.
-void Mobs::batSpawning(const MobTick& in) {
-    if (!in.spawnMobs || in.dimension != 0 || tickCount_ % 2 != 0) return;
-    const int r = std::min(in.renderDistance > 0 ? in.renderDistance : 8, 8);
-    int count = 0;
-    for (const Mob& m : mobs_) count += !m.dead() && std::string_view(m.species->id) == "bat" ? 1 : 0;
-    if (count >= std::max(1, 15 * (2 * r + 1) * (2 * r + 1) / 289)) return;
-    const int cx = chunkOf(fl(in.player[0])) + randomInt(2 * r + 1) - r;
-    const int cz = chunkOf(fl(in.player[2])) + randomInt(2 * r + 1) - r;
-    if (in.isChunkRendered && !in.isChunkRendered(cx, cz)) return;
-    const int x = cx * 16 + randomInt(16);
-    const int z = cz * 16 + randomInt(16);
-    const int top = host_.surfaceY ? host_.surfaceY(x, z) : 80;
-    const int y = kMinY + 1 + randomInt(std::max(2, top - kMinY - 1));  // (spawnGroup keeps it under the surface and on stone)
-    if (!in.level->isLoaded(x, z)) return;
-    const double dx = x + 0.5 - in.player[0], dz = z + 0.5 - in.player[2];
-    if (dx * dx + dz * dz < 24.0 * 24.0) return;  // (NaturalSpawner.isRightDistanceToPlayerAndSpawnPoint)
-    std::string id;
-    int n = 8;
-    if (!pickFromTable("ambient", x, y, z, id, n)) id = "bat";  // (no table: the plains' group)
-    if (id == "bat") spawnGroup("bat", n, x, y, z, in, false);
+std::size_t categoryOf(const MobSpecies& s) {  // (kCategoryCount: MISC, not counted)
+    const std::string_view id = s.id;
+    if (isCreature(id)) return 1;
+    if (id == "bat") return 2;
+    if (id == "axolotl") return 3;
+    if (id == "glow_squid") return 4;
+    if (id == "squid" || id == "dolphin" || id == "nautilus") return 5;
+    if (id == "cod" || id == "salmon" || id == "tropical_fish" || id == "pufferfish") return 6;
+    return s.kind != MobKind::Passive ? 0 : kCategoryCount;
 }
+}  // namespace
 
-// NaturalSpawner for the creature category: once in 400 ticks every chunk round the player has a go at one height of one column, while there
-// are fewer animals than 10 (scaled by the chunks, as for the water). A height is worth a try only on the ground, or in the Nether's lava, so
-// that is what is drawn. ponytail: only the top of a column, not ground under an overhang.
-void Mobs::creatureSpawning(const MobTick& in) {
-    if (!in.spawnMobs || in.dimension == 2 || tickCount_ % 400 != 0) return;
-    const int r = std::min(in.renderDistance > 0 ? in.renderDistance : 8, 8);
-    const int cap = std::max(1, 10 * (2 * r + 1) * (2 * r + 1) / 289);
-    int count = 0;
-    for (const Mob& m : mobs_) count += !m.dead() && !m.persistent && isCreature(m.species->id) ? 1 : 0;
-    const int pcx = chunkOf(fl(in.player[0])), pcz = chunkOf(fl(in.player[2]));
-    for (int cx = pcx - r; cx <= pcx + r; ++cx) {
-        for (int cz = pcz - r; cz <= pcz + r && count < cap; ++cz) {
-            if (in.isChunkRendered && !in.isChunkRendered(cx, cz)) continue;
-            const int x = cx * 16 + randomInt(16), z = cz * 16 + randomInt(16);
-            const int top = in.dimension == 1 ? 127 : host_.surfaceY ? host_.surfaceY(x, z) : 80;
-            const int y = (in.dimension == 1 ? 0 : kMinY) + randomInt(in.dimension == 1 ? 129 : top + 2 - kMinY + 1);
-            if ((in.dimension == 0 && y != top + 1) || !in.level->isLoaded(x, z)) continue;
-            const double dx = x + 0.5 - in.player[0], dz = z + 0.5 - in.player[2];
-            if (dx * dx + dz * dz < 24.0 * 24.0) continue;
-            std::string id;
-            int n = 0;
-            if (pickFromTable("creature", x, y, z, id, n) && !id.empty()) count += spawnGroup(id, n, x, y, z, in, false);
-        }
-    }
-}
-
+// NaturalSpawner.spawnForChunk: every tick each chunk round the player has a go for every category that is below its cap (animals only once
+// in 400 ticks), at one height of one of its columns: up to three packs that start there. Most heights are rock or air, so that is looked at first.
+// ponytail: the cap is the game's times the share of its 289 chunks that are there, so a short view has as many mobs to a chunk, not to a player.
 void Mobs::naturalSpawning(const MobTick& in) {
-    waterSpawning(in);
-    batSpawning(in);
-    creatureSpawning(in);
-    if (!in.spawnMobs || !in.spawnMonsters || in.difficulty == 0 || !in.playerTargetable) return;
-    if (tickCount_ % 2 != 0) return;
-    int hostile = 0;
+    if (!in.spawnMobs || in.spectating) return;  // (ChunkMap.playerIsCloseEnoughForSpawning: round a player in creative they do come)
+    const int r = std::min(in.renderDistance > 0 ? in.renderDistance : 8, 8), side = 2 * r + 1, chunks = side * side;
+    std::array<int, kCategoryCount + 1> count{};
     for (const Mob& m : mobs_) {
-        if (m.species->kind != MobKind::Passive && !isCreature(m.species->id) && !m.dead() && !m.persistent) ++hostile;
+        if (!m.dead() && !m.persistent) ++count[categoryOf(*m.species)];
     }
-    if (hostile >= 70) return;
+    std::array<bool, kCategoryCount> open{};
+    const auto below = [&](std::size_t c) { return count[c] < std::max(1, kCategories[c].cap * chunks / 289); };
+    for (std::size_t c = 0; c < kCategoryCount; ++c) {
+        const bool here = c == 0 ? in.spawnMonsters && in.difficulty != 0 : c == 1 ? in.dimension != 2 && tickCount_ % 400 == 0 : in.dimension == 0;
+        open[c] = here && below(c);
+    }
+    if (std::none_of(open.begin(), open.end(), [](bool o) { return o; })) return;
     const Level& level = *in.level;
-    const double maxRadius = in.renderDistance > 0 ? std::max(24.0, (static_cast<double>(in.renderDistance) - 0.5) * 16.0) : 100.0;
-    if (maxRadius <= 24.0) return;
-    for (int attempt = 0; attempt < 6; ++attempt) {
-        const double angle = static_cast<double>(random()) * 6.283185307179586;
-        const double radius = 24.0 + static_cast<double>(random()) * (maxRadius - 24.0);
-        const int x = fl(in.player[0] + std::cos(angle) * radius), z = fl(in.player[2] + std::sin(angle) * radius);
-        const int cx = chunkOf(x), cz = chunkOf(z);
+    const BlockRegistry& registry = blockRegistry();
+    const int pcx = chunkOf(fl(in.player[0])), pcz = chunkOf(fl(in.player[2]));
+    const int first = randomInt(chunks);  // (the chunks take their turns from a random one on, 101 apart: the last ones may find the cap reached)
+    for (int k = 0; k < chunks; ++k) {
+        const int n = (first + k * 101) % chunks, cx = pcx - r + n % side, cz = pcz - r + n / side;
         if (in.isChunkRendered && !in.isChunkRendered(cx, cz)) continue;
-        if (in.isChunkVisible && !in.isChunkVisible(cx, cz)) continue;
-        if (!level.isLoaded(x, z)) continue;
-        int y;
-        if (in.dimension == 0) {
+        const bool visible = !in.isChunkVisible || in.isChunkVisible(cx, cz);
+        for (std::size_t c = 0; c < kCategoryCount; ++c) {
+            if (!open[c] || (c == 0 && !visible)) continue;
+            const int x = cx * 16 + randomInt(16);
+            const int z = cz * 16 + randomInt(16);
+            if (!level.isLoaded(x, z)) break;
             // (WORLD_SURFACE counts water: over the sea the top is the sea's surface, so a monument's water is in reach)
-            const int top = std::max(host_.surfaceY ? host_.surfaceY(x, z) : 80, 62);
-            y = kMinY + 1 + randomInt(std::max(2, top + 2 - kMinY));
-        } else if (in.dimension == 1) {
-            y = 1 + randomInt(120);
-        } else {
-            y = 40 + randomInt(60);
+            const int top = in.dimension == 1 ? 126 : in.dimension == 2 ? 98 : std::max(host_.surfaceY ? host_.surfaceY(x, z) : 80, c == 1 ? kMinY : 62);
+            const int bottom = in.dimension == 0 ? kMinY : in.dimension == 1 ? 0 : 40;
+            const int y = bottom + randomInt(std::max(2, top + 2 - bottom));
+            if (y <= kMinY) continue;
+            const Block at = level.block(x, y, z);
+            if (mobBlocks(at)) continue;
+            const bool water = registry.state(at).has(kStateWater), lava = registry.state(at).has(kStateLava);
+            if (c >= 3 ? !water : !(water && c == 0) && !(lava && c == 1) && !mobBlocks(level.block(x, y - 1, z))) continue;
+            const auto far = [&](const std::array<double, 3>& p) {
+                const double dx = x + 0.5 - p[0], dy = y - p[1], dz = z + 0.5 - p[2];
+                return dx * dx + dy * dy + dz * dz >= 24.0 * 24.0;  // (isRightDistanceToPlayerAndSpawnPoint)
+            };
+            if (!far(in.player) || (in.worldSpawn && !far(*in.worldSpawn))) continue;
+            int cluster = 0;
+            for (int pack = 0; pack < 3; ++pack) {
+                std::string id;
+                int size = 0;
+                if (!pickFromTable(kCategories[c].name, x, y, z, id, size)) {  // (no biome table)
+                    if (c == 0) {
+                        const Choice& choice = pickChoice(monsters(in.dimension), random());
+                        id = choice.id;
+                        size = choice.minGroup + randomInt(choice.maxGroup - choice.minGroup + 1);
+                    } else if (c == 2) {
+                        id = "bat", size = 8;
+                    }
+                }
+                if (id.empty()) continue;  // (the biome has none, or one Falcon does not have)
+                const int placed = spawnGroup(id, size, x, y, z, in, c == 0, true);
+                cluster += placed;
+                count[c] += placed;
+                if (cluster >= (id == "ghast" ? 1 : id == "salmon" ? 5 : id == "wolf" || c == 6 ? 8 : 4)) break;  // (getMaxSpawnClusterSize)
+            }
+            open[c] = below(c);
         }
-        std::string id;
-        int count = 0;
-        if (!pickFromTable("monster", x, y, z, id, count)) {
-            const Choice& choice = pickChoice(monsters(in.dimension), random());
-            id = choice.id;
-            count = choice.minGroup + randomInt(choice.maxGroup - choice.minGroup + 1);
-        }
-        if (id.empty()) continue;  // (the biome spawns no monster, or one Falcon does not have)
-        if (spawnGroup(id, count, x, y, z, in, true) > 0) break;  // (one pack a go)
     }
 }
 

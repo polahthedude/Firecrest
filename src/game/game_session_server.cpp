@@ -932,7 +932,7 @@ void GameSession::setServerScreenHandlers() {
         const std::string* type = on != remote_->players().end() ? remote_->mobName(on->second.type) : nullptr;
         if (type == nullptr) return remote_->sendContainerClose(container);
         const bool llama = type->find("llama") != std::string::npos, nautilus = type->find("nautilus") != std::string::npos;
-        const int flags = (columns & 7) | (llama ? 32 : 8) | (*type == "horse" || nautilus ? 16 : 0);
+        const int flags = (columns & 7) | (llama ? 32 : 8) | (*type == "horse" ? 16 : 0) | (nautilus ? 64 : 0);
         serverMount_ = {*type, (columns & 7) > 0};
         openServerMenu(RemoteMenuKind::Horse, flags, container, services_.language.get("entity.minecraft." + *type));
     };

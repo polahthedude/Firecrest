@@ -10,7 +10,7 @@
 namespace falcon {
 namespace {
 
-// Hazard flags by block, found once: lava, fire, magma, cactus, berry bushes, campfires, wither roses.
+// Hazard flags by block, found once: 1 for lava, fire, magma, cactus, berry bushes, campfires, wither roses; 2 for powder snow (SnowWalk).
 const std::vector<std::uint8_t>& hazardTable() {
     static const std::vector<std::uint8_t> table = [] {
         const BlockRegistry& registry = blockRegistry();
@@ -18,8 +18,8 @@ const std::vector<std::uint8_t>& hazardTable() {
         for (std::size_t i = 0; i < t.size(); ++i) {
             const StateInfo& info = registry.state(static_cast<Block>(i));
             const std::string& name = registry.blocks()[info.block].name;
-            t[i] = info.has(kStateLava) || name == "fire" || name == "soul_fire" || name == "magma_block" || name == "cactus" || name == "sweet_berry_bush" || name == "campfire" ||
-                   name == "soul_campfire" || name == "wither_rose" || name == "powder_snow" || name == "cobweb";
+            t[i] = name == "powder_snow" ? 2 : info.has(kStateLava) || name == "fire" || name == "soul_fire" || name == "magma_block" || name == "cactus" || name == "sweet_berry_bush" || name == "campfire" ||
+                   name == "soul_campfire" || name == "wither_rose" || name == "cobweb";
         }
         return t;
     }();
@@ -82,11 +82,17 @@ bool mobHazard(Block b) {
 
 namespace {
 
+bool powderSnow(Block b) {
+    const auto& table = hazardTable();
+    const std::size_t i = static_cast<std::size_t>(stateId(b));
+    return i < table.size() && table[i] == 2;
+}
+
 // Whether a mob of `rows` cells of height can have its feet in the cell (x, y, z): the cells it fills are open and none is dangerous.
-bool roomFor(const Level& level, int x, int y, int z, int rows, bool canSwim, bool opensDoors) {
+bool roomFor(const Level& level, int x, int y, int z, int rows, bool canSwim, bool opensDoors, SnowWalk snow) {
     for (int i = 0; i < rows; ++i) {
         const Block b = level.block(x, y + i, z);
-        if (mobBlocks(b) || mobHazard(b)) return false;
+        if (mobBlocks(b) || (mobHazard(b) && !(snow == SnowWalk::Through && powderSnow(b)))) return false;
         if (const int g = gate(b); g == 1 || (g == 2 && !opensDoors)) return false;
         if (!canSwim && i == 0 && blockRegistry().state(b).has(kStateWater) && blockRegistry().state(level.block(x, y + 1, z)).has(kStateWater)) return false;  // deep water
     }
@@ -94,8 +100,9 @@ bool roomFor(const Level& level, int x, int y, int z, int rows, bool canSwim, bo
 }
 
 // Ground under the feet: a block that holds a mob up (water does not, unless it can swim).
-bool groundBelow(const Level& level, int x, int y, int z, bool canSwim) {
+bool groundBelow(const Level& level, int x, int y, int z, bool canSwim, SnowWalk snow) {
     const Block below = level.block(x, y - 1, z);
+    if (powderSnow(below)) return snow == SnowWalk::Over;
     if (gate(below) == 1) return false;  // (a fence or wall is 1.5 high: nothing stands on it)
     if (mobBlocks(below)) return true;
     const StateInfo& s = blockRegistry().state(below);
@@ -105,7 +112,7 @@ bool groundBelow(const Level& level, int x, int y, int z, bool canSwim) {
 
 }  // namespace
 
-std::vector<std::array<int, 3>> findMobPath(const Level& level, const std::array<int, 3>& from, const std::array<int, 3>& goal, float width, float height, int maxNodes, bool canSwim, bool opensDoors) {
+std::vector<std::array<int, 3>> findMobPath(const Level& level, const std::array<int, 3>& from, const std::array<int, 3>& goal, float width, float height, int maxNodes, bool canSwim, bool opensDoors, SnowWalk snow) {
     const int rows = std::max(2, static_cast<int>(std::ceil(static_cast<double>(height) - 1.0e-6)));
     (void)width;  // (a mob wider than a block is treated as one block wide: it still has to get through a one-block gap here)
     const auto heuristic = [&](const Key& k) {
@@ -165,21 +172,21 @@ std::vector<std::array<int, 3>> findMobPath(const Level& level, const std::array
                 open.push(next);
             };
             // Level: the cell beside is open with ground under it.
-            if (roomFor(level, nx, n.key.y, nz, rows, canSwim, opensDoors)) {
-                if (groundBelow(level, nx, n.key.y, nz, canSwim)) {
+            if (roomFor(level, nx, n.key.y, nz, rows, canSwim, opensDoors, snow)) {
+                if (groundBelow(level, nx, n.key.y, nz, canSwim, snow)) {
                     const bool wet = blockRegistry().state(level.block(nx, n.key.y, nz)).has(kStateWater);
                     consider(n.key.y, wet ? 3.0f : 1.0f);
                 } else {  // nothing to stand on: it would fall, up to three blocks
                     for (int drop = 1; drop <= 3; ++drop) {
                         const int ny = n.key.y - drop;
-                        if (!roomFor(level, nx, ny, nz, rows, canSwim, opensDoors)) break;
-                        if (groundBelow(level, nx, ny, nz, canSwim)) {
+                        if (!roomFor(level, nx, ny, nz, rows, canSwim, opensDoors, snow)) break;
+                        if (groundBelow(level, nx, ny, nz, canSwim, snow)) {
                             consider(ny, 1.0f + static_cast<float>(drop) * 0.6f);
                             break;
                         }
                     }
                 }
-            } else if (roomFor(level, n.key.x, n.key.y + rows, n.key.z, 1, canSwim, opensDoors) && roomFor(level, nx, n.key.y + 1, nz, rows, canSwim, opensDoors) && groundBelow(level, nx, n.key.y + 1, nz, canSwim)) {
+            } else if (roomFor(level, n.key.x, n.key.y + rows, n.key.z, 1, canSwim, opensDoors, snow) && roomFor(level, nx, n.key.y + 1, nz, rows, canSwim, opensDoors, snow) && groundBelow(level, nx, n.key.y + 1, nz, canSwim, snow)) {
                 consider(n.key.y + 1, 1.8f);  // a step up of one block (it jumps)
             }
         }

@@ -45,7 +45,12 @@ void applyKeyframes(EntityPart& model, const KeyframeAnimation& animation, float
     X(kBreezeSlideBack, "BreezeAnimation.SLIDE_BACK") \
     X(kCamelDash, "CamelAnimation.CAMEL_DASH") \
     X(kCamelIdle, "CamelAnimation.CAMEL_IDLE") \
+    X(kCamelSit, "CamelAnimation.CAMEL_SIT") \
     X(kCamelSitPose, "CamelAnimation.CAMEL_SIT_POSE") \
+    X(kCamelStandup, "CamelAnimation.CAMEL_STANDUP") \
+    X(kCamelBabySit, "CamelBabyAnimation.CAMEL_BABY_SIT") \
+    X(kCamelBabySitPose, "CamelBabyAnimation.CAMEL_BABY_SIT_POSE") \
+    X(kCamelBabyStandup, "CamelBabyAnimation.CAMEL_BABY_STANDUP") \
     X(kCamelWalk, "CamelAnimation.CAMEL_WALK") \
     X(kCopperGolemChestInteractionItemDrop, "CopperGolemAnimation.COPPER_GOLEM_CHEST_INTERACTION_ITEM_DROP") \
     X(kCopperGolemChestInteractionNoitemGet, "CopperGolemAnimation.COPPER_GOLEM_CHEST_INTERACTION_NOITEM_GET") \

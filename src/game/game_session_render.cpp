@@ -138,7 +138,7 @@ void GameSession::renderLocalMobs(const std::array<double, 3>& camPos) {
         if (const double dy = m.y - camPos[1], reach = entityReach((static_cast<double>(m.width) * 2.0 + static_cast<double>(m.height)) / 3.0); dx * dx + dy * dy + dz * dz > reach * reach) continue;
         {  // EntityRenderer.shouldRender: its box grown by 0.5 must be in the view (the camera-relative frustum)
             const double px = m.xo + (m.x - m.xo) * partialTick_ - camPos[0], py = m.yo + (m.y - m.yo) * partialTick_ - camPos[1], pz = m.zo + (m.z - m.zo) * partialTick_ - camPos[2];
-            const double half = m.width * 0.5 + 0.5;
+            const double half = m.width * 0.5 + (m.mirror ? 3.5 : 0.5);  // (an illusioner's images stand up to three blocks off)
             if (!frustum.mayContain({static_cast<float>(px - half), static_cast<float>(py - 0.5), static_cast<float>(pz - half)},
                                     {static_cast<float>(px + half), static_cast<float>(py + m.height + 0.5), static_cast<float>(pz + half)})) {
                 continue;
@@ -161,6 +161,7 @@ void GameSession::renderLocalMobs(const std::array<double, 3>& camPos) {
         if (m.customName == "Dinnerbone" || m.customName == "Grumm") pose.upsideDown = m.height;
         if (m.customName == "jeb_") pose.rainbow = static_cast<float>(std::fmod(pose.ageTicks, 400.0)) + static_cast<float>(m.id % 16) * 25.0f;
         pose.casting = m.casting > 0;
+        pose.swing = m.armSwing > 0 ? (static_cast<float>(6 - m.armSwing) + partial) / 6.0f : 0.0f;
         pose.glowing = m.effects.level("glowing") >= 0;
         pose.outlineOnly = pose.glowing && m.effects.level("invisibility") >= 0;
         pose.dancing = m.dancing;
@@ -195,6 +196,9 @@ void GameSession::renderLocalMobs(const std::array<double, 3>& camPos) {
         }
         pose.standFlags = m.showArms ? 4 : 0;  // (an armor stand's arms: the model keeps them only with the flag)
         pose.sitting = m.sitting;
+        const auto between = [partial](float o, float n) { return o + (n - o) * static_cast<float>(partial); };
+        pose.lie = between(m.lieO, m.lie), pose.lieTail = between(m.lieTailO, m.lieTail), pose.relax = between(m.relaxO, m.relax);
+        pose.poppy = m.poppy;
         pose.riding = m.vehicle != 0;
         // WardenModel: the keyframed emerge (6.68 s) and dig (5 s) animations, from the tick each began (its model sinks and rises itself).
         if (m.emerging > 0) pose.animation = &kWardenEmerge, pose.animationSeconds = static_cast<float>((134 - m.emerging + partialTick_) / 20.0);
@@ -429,11 +433,25 @@ void GameSession::renderLocalMobs(const std::array<double, 3>& camPos) {
             mobs_->render(viewProj, camPos, m.puff == 0 ? "pufferfish_small" : "pufferfish_medium", pose);
             continue;
         }
-        ItemStack onHead;
-        if (const auto item = m.armor[0].empty() ? std::nullopt : itemRegistry().find(m.armor[0])) onHead = ItemStack(*item, 1), onHead.components = gearComponentsOf(m, 0);
+        if (m.mirror && !m.dead() && m.effects.level("invisibility") >= 0) {  // IllusionerRenderer: nothing where it is, but its four images, each swaying a little
+            const auto at = pose.position;
+            const auto held = itemRegistry().find(m.mainHand);
+            pose.bodyHidden = pose.outlineOnly = false;
+            for (std::size_t i = 0; i < 4; ++i) {
+                const auto off = m.mirror->offset(i, partial);
+                const double sway = static_cast<double>(i);
+                pose.position = {at[0] + off[0] + std::cos(sway + pose.ageTicks * 0.5) * 0.025, at[1] + off[1] + std::cos(sway + pose.ageTicks * 0.75) * 0.0125,
+                                 at[2] + off[2] + std::cos(sway + pose.ageTicks * 0.7) * 0.025};
+                BodyHands hands;
+                mobs_->render(viewProj, camPos, m.species->id, pose, &hands);
+                if (held && hands.valid) hand_.renderItemInHand(renderer_, viewProj, ItemStack(*held, 1), hands.right, false, sky, block);
+            }
+            continue;
+        }
+        const ItemStack onHead = gearStack(m, 0);
         const bool wearsBlock = !onHead.isEmpty() && onHead.type().armorSlot == EquipSlot::None;
-        if ((m.mainHand.empty() && !wearsBlock) || m.dead()) {
-            mobs_->render(viewProj, camPos, m.species->id, pose);
+        if ((m.mainHand.empty() && m.offHand.empty() && !wearsBlock) || m.dead()) {
+            mobs_->render(viewProj, camPos, m.variant == "warm" && m.growth >= 0 && std::string_view(m.species->id) == "zombie_nautilus" ? "zombie_nautilus_coral" : m.species->id, pose);
             if (pose.holding && std::string_view(m.species->id) == "enderman" && !hidden && !m.dead() && m.carried.type().blockIndex >= 0) {  // (an enderman's block)
                 hand_.renderCarriedBlock(renderer_, viewProj, camPos, registry_->defaultState(m.carried.type().blockIndex), pose.position, pose.bodyYaw, sky, block);
             }
@@ -446,6 +464,7 @@ void GameSession::renderLocalMobs(const std::array<double, 3>& camPos) {
             const ItemDials::At at{m.x, m.z, m.yaw};  // (a compass in its hand points from where it stands)
             hand_.renderItemInHand(renderer_, viewProj, held, hands.right, false, sky, block, itemIcons_.dials.model(held, &at, m.id));
         }
+        if (const ItemStack second = gearStack(m, 5); !second.isEmpty() && hands.valid) hand_.renderItemInHand(renderer_, viewProj, second, hands.left, true, sky, block);
         if (const auto item = itemRegistry().find(m.mainHand); item && !hands.valid && hands.hasHead && std::string_view(m.species->id) == "fox")
             hand_.renderInMouth(renderer_, viewProj, ItemStack(*item, 1), hands.head, m.foxSleeping, m.growth < 0, sky, block);
         if (const auto item = itemRegistry().find(m.mainHand); item && hands.hasHead && std::string_view(m.species->id) == "panda" && pose.sit > 0.0f && !pose.scared) {
@@ -453,17 +472,7 @@ void GameSession::renderLocalMobs(const std::array<double, 3>& camPos) {
             const double s = std::sin(pose.ageTicks * 0.6), y = pose.eating ? -0.6 - (0.2 * s + 0.2) : -0.6, z = pose.eating ? 1.4 - 0.09 * s : 1.4;
             hand_.renderGroundAt(renderer_, viewProj, ItemStack(*item, 1), hands.head, 0.1, y, z, sky, block);
         }
-        if (wearsBlock && hands.valid) drawWornHead(onHead, hands, sky, block);
-        if (m.captain && hands.hasHead) {  // a patrol's or a raid's captain wears the ominous banner (Raid.getOminousBannerInstance)
-            static const ItemStack ominous = [] {
-                const auto banner = itemRegistry().find("white_banner");
-                ItemStack s = banner ? ItemStack(*banner, 1) : ItemStack();
-                setBannerPatterns(s, {{"rhombus_middle", "cyan"}, {"stripe_bottom", "light_gray"}, {"stripe_center", "gray"}, {"border", "light_gray"},
-                                      {"stripe_middle", "black"}, {"half_horizontal", "light_gray"}, {"circle_middle", "light_gray"}, {"border", "black"}});
-                return s;
-            }();
-            hand_.renderOnHead(renderer_, viewProj, ominous, hands.head, sky, block);
-        }
+        if (wearsBlock) drawWornHead(onHead, hands, sky, block);
     }
     std::vector<ItemEntity> fireballs;  // (a fireball is drawn as the item of the fire charge, a sprite: the game has a model of its own)
     for (const Projectile& p : mobSim_->projectiles()) {

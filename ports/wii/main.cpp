@@ -14,6 +14,8 @@
 #include "falcon/worldgen/overworld_generator.hpp"
 #include "falcon/worldgen/underground.hpp"
 
+#include "../../tools/chunk_hash.hpp"  // (the PC's hashes)
+
 #include <fat.h>
 #include <gccore.h>
 #include <malloc.h>
@@ -54,51 +56,6 @@ double heapMB() {
     double used = static_cast<double>(mallinfo().uordblks) / 1048576.0;
     if (used > 200.0) used -= static_cast<double>(0x90000000u - 0x81800000u) / 1048576.0;
     return used;
-}
-
-// The same hashes as tools/bench_chunks.cpp. ponytail: copied, not shared; move them to a header if a third user turns up.
-struct Hasher {
-    std::uint64_t h = 0xcbf29ce484222325ull;
-    void add(std::uint64_t v) {
-        h ^= v;
-        h *= 0x100000001b3ull;
-    }
-};
-
-std::uint64_t hashChunk(int cx, int cz, const falcon::Chunk& chunk) {
-    Hasher h;
-    h.add(static_cast<std::uint64_t>(static_cast<std::uint32_t>(cx)) << 32 | static_cast<std::uint32_t>(cz));
-    std::vector<falcon::Block> blocks(falcon::kSectionVolume);
-    for (const falcon::SectionPtr& section : chunk.sections) {
-        if (!section) {
-            h.add(0xFFFFFFFFull);
-            continue;
-        }
-        section->decode(blocks.data());
-        for (const falcon::Block b : blocks) h.add(static_cast<std::uint64_t>(falcon::stateId(b)));
-    }
-    if (chunk.biomes) {
-        for (const std::uint8_t id : chunk.biomes->ids) h.add(id);
-    }
-    return h.h;
-}
-
-std::uint64_t hashLight(int cx, int cz, const falcon::ChunkLight& light) {
-    Hasher h;
-    h.add(static_cast<std::uint64_t>(static_cast<std::uint32_t>(cx)) << 32 | static_cast<std::uint32_t>(cz));
-    for (int s = 0; s < falcon::kSectionCount; ++s) {
-        const auto i = static_cast<std::size_t>(s);
-        h.add(light.skyFill[i]);
-        h.add(light.blockFill[i]);
-        for (const auto* arrays : {&light.sky, &light.block}) {
-            const auto& a = (*arrays)[i];
-            h.add(a ? 1u : 0u);
-            if (a) {
-                for (const std::uint8_t byte : a->data) h.add(byte);
-            }
-        }
-    }
-    return h.h;
 }
 
 // The PC's blocks (falcon_bench_chunks --size 4 --dump), to say where the Wii's differ: per chunk 24 sections of 4096 16-bit little-endian ids, then the biome bytes.

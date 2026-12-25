@@ -394,6 +394,11 @@ void GameSession::tickMobs() {
     in.playerSprinting = player_.sprinting;
     in.playerSwimming = player_.isSwimming();
     in.playerSleeping = sleepTicks_ >= 0;
+    in.gameTime = gameTime_;
+    if (in.playerSleeping) {
+        const std::string_view way = registry_->get(renderer_.level().block(sleepBed_[0], sleepBed_[1], sleepBed_[2]), "facing");
+        in.bedFoot = {sleepBed_[0] - (way == "east" ? 1 : way == "west" ? -1 : 0), sleepBed_[1], sleepBed_[2] - (way == "south" ? 1 : way == "north" ? -1 : 0)};
+    }
     in.playerHero = effects_.level("hero_of_the_village") >= 0 && !dead_ && info_.gameType != 3;
     in.shoulderLand = !dead_ && info_.gameType != 3 && !player_.flying && !player_.inWater && player_.onGround && mount_ == 0;
     in.shoulderDrop = dead_ || info_.gameType == 3 || player_.fallDistance > 0.5 || player_.inWater || player_.flying || sleepTicks_ >= 0 || hurtTime_ > 0;
@@ -415,6 +420,7 @@ void GameSession::tickMobs() {
     in.dayTime = dayTime_;
     in.dimension = dimension_;
     in.darkSteps = dimension_ != 0 ? 0.0f : (timeline_ ? timeline_->sky(static_cast<double>(dayTime_)) : daycycle::sky(static_cast<double>(dayTime_))).darkSteps;
+    in.spectating = info_.gameType == 3;
     in.spawnMobs = gameRuleOn("spawn_mobs");
     in.spawnMonsters = gameRuleOn("spawn_monsters");
     in.mobGriefing = gameRuleOn("mob_griefing");
@@ -423,6 +429,7 @@ void GameSession::tickMobs() {
     in.renderDistance = renderDistance();
     if (info_.gameType != 3 && !dead_ && !inventory_.selectedItem().isEmpty()) in.playerHolding = inventory_.selectedItem().type().name;
     for (const auto& [pos, playing] : jukeboxes_) in.jukeboxes.push_back(pos);
+    if (dimension_ == 0) in.worldSpawn = worldSpawn();
     in.isChunkVisible = [this](int cx, int cz) { return renderer_.isChunkVisible(cx, cz); };
     in.isChunkRendered = [this](int cx, int cz) { return renderer_.isChunkRendered(cx, cz); };
     mobSim_->tick(in);
@@ -451,15 +458,11 @@ void GameSession::tickMobs() {
                 if (e.stack.isEmpty() || e.pickupDelay > 0 || e.x < reach.minX - 1.0 || e.x > reach.maxX + 1.0 || e.z < reach.minZ - 1.0 || e.z > reach.maxZ + 1.0 ||
                     e.y + ItemEntity::kSize < reach.minY || e.y > reach.maxY)
                     continue;
-                std::string swapped, swappedComponents;
-                if (!mobSim_->offerItem(m, e.stack.type().name, swapped, e.stack.components, &swappedComponents)) continue;
+                ItemStack swapped;
+                if (!mobSim_->offerItem(m, e.stack.copyWithCount(1), swapped)) continue;
                 e.stack.shrink(1);
                 if (e.stack.isEmpty()) e.stack = ItemStack();
-                if (const auto old = swapped.empty() ? std::nullopt : itemRegistry().find(swapped)) {
-                    ItemStack dropped(*old, 1);
-                    dropped.components = swappedComponents;
-                    itemEntities_.spawn(dropped, m.x, m.y + 1.0, m.z, 0.0, 0.2, 0.0, 10, randomFloat() * 6.2831855f);
-                }
+                if (!swapped.isEmpty()) itemEntities_.spawn(std::move(swapped), m.x, m.y + 1.0, m.z, 0.0, 0.2, 0.0, 10, randomFloat() * 6.2831855f);
                 const std::array<double, 3> at = {m.x, m.y, m.z};
                 const float r1 = randomFloat();
                 const float r2 = randomFloat();

@@ -7,7 +7,7 @@
 namespace falcon {
 
 // A moment of a mob that the game plays as a keyframed animation.
-enum class MobClip : std::uint8_t { None, Shoot, Inhale, Jump, Slide, Hop, HeadTilt, Idle, Dash, Sit, Attack };
+enum class MobClip : std::uint8_t { None, Shoot, Inhale, Jump, Slide, Hop, HeadTilt, Idle, Dash, Sit, Attack, SitDown, StandUp };
 
 // What a mob does this tick, as far as its looks go by it.
 struct MobMotionInput {
