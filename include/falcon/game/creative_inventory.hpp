@@ -58,6 +58,7 @@ public:
     CreativeInventory(InventoryMenu& inventoryMenu, MenuPlayer player, const CreativeTabs& tabs);
 
     [[nodiscard]] const CreativeTab& tab() const { return *tab_; }
+    std::function<std::vector<ItemStack>()> savedHotbars;  // what the Saved Hotbars tab lists
     // CreativeModeInventoryScreen.selectTab.
     void selectTab(const CreativeTab& tab);
     [[nodiscard]] const CreativeTabs& tabs() const { return tabs_; }

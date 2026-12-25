@@ -41,6 +41,7 @@ public:
         std::function<bool(int, int, int)> jukeboxPlaying;  // JukeboxBlock.getSignal: 15 while its song plays
         std::function<int(int, int, int, int)> frameSignal;                                    // the one item frame in that cell looking out that face (ItemFrame.getAnalogOutput, 0..8), -1: none
         std::function<void(int, int, int)> ringBell;  // BellBlock.attemptToRing from power (toward its facing)
+        std::function<void(int, int, int, bool)> masterPower;  // a command or structure block heard a change beside it: whether it has a signal now
         std::function<void(int, int, int)> dispense;                                           // a dropper or dispenser fires                     // the sky light there, the night's darkening, the sun's angle (radians)
     };
 
@@ -111,7 +112,7 @@ private:
     enum Kind : std::uint8_t {
         kNone, kWire, kTorch, kWallTorch, kLever, kStoneButton, kWoodButton, kStonePlate, kWoodPlate, kWeightedPlate, kLamp, kRedstoneBlock, kRepeater, kObserver, kDoor, kIronDoor, kTrapdoor,
         kIronTrapdoor, kGate, kTnt, kPiston, kStickyPiston, kPistonHead, kComparator, kNoteBlock, kDaylight, kHopper, kDispenser, kCrafter, kHook, kTripwire, kTarget, kPoweredRail, kRail,
-        kDetectorRail, kSculk, kBell, kJukebox, kLectern, kBulb, kSkull, kTrappedChest, kRod
+        kDetectorRail, kSculk, kBell, kJukebox, kLectern, kBulb, kSkull, kTrappedChest, kRod, kMaster
     };
 
     [[nodiscard]] Block block(int x, int y, int z) const { return level_.block(x, y, z); }

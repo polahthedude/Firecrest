@@ -1087,7 +1087,11 @@ ItemStack RemoteMenu::quickMoveStack(int index) {
     }
     if (stack.isEmpty()) slot.set(ItemStack());
     else slot.setChanged();
-    if (kind_ == RemoteMenuKind::Merchant && index == 2 && onOutputTaken) slot.onTake(player_, original);  // (MerchantResultSlot: a trade made)
+    if (kind_ == RemoteMenuKind::Merchant && index == 2 && onOutputTaken) {  // (MerchantResultSlot: a trade made)
+        quickTaking = true;
+        slot.onTake(player_, original);
+        quickTaking = false;
+    }
     return original;
 }
 

@@ -86,6 +86,8 @@ struct FogState {
     float start = 0.0f, end = 0.0f, envStart = 0.0f, envEnd = 0.0f;
 };
 inline FogState fogState;
+// Models drawn in a screen (Lighting.Entry.ENTITY_IN_UI): the lights stand before them, not in the world.
+inline bool uiLight = false;
 
 inline constexpr float kPi = 3.14159265358979f;
 inline constexpr float kDegrees = kPi / 180.0f;
@@ -283,8 +285,8 @@ inline void collect(const EntityPart& part, const Xf& parent, const Xf& toWorld,
             const double inv = 1.0 / len;
             n = {n.x * inv, n.y * inv, n.z * inv};
             constexpr double k0 = 1.0 / 1.42828568, k1 = 1.0 / 1.01980390;
-            const double d0 = std::max(0.0, (0.2 * n.x + 1.0 * n.y - 0.7 * n.z) * k0);
-            const double d1 = std::max(0.0, (-0.2 * n.x + 1.0 * n.y + 0.7 * n.z) * k1);
+            const double d0 = std::max(0.0, (uiLight ? -0.2 * n.x + n.y - n.z : 0.2 * n.x + 1.0 * n.y - 0.7 * n.z) * k0);
+            const double d1 = std::max(0.0, (uiLight ? 0.2 * n.x + n.y : -0.2 * n.x + 1.0 * n.y + 0.7 * n.z) * k1);
             shade = static_cast<float>(std::min(1.0, (d0 + d1) * 0.6 + 0.4));
         }
         Vertex v[4];

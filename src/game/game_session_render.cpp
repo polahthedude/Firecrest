@@ -135,6 +135,7 @@ void GameSession::renderLocalMobs(const std::array<double, 3>& camPos) {
         if ((m.dead() && m.deathTime >= ((m.species->traits & kMobDragon) != 0 ? 200 : 20)) || !MobRenderer::supports(m.species->id)) continue;
         const bool hidden = m.effects.level("invisibility") >= 0 && m.effects.level("glowing") < 0;  // (an invisible one: no body, but its armour and flames)
         if (m.inHive > 0) continue;  // (a bee in its hive)
+        if (m.id == camera_ && perspective_ == 0) continue;  // (a spectator looks through its eyes)
         if (m.shoulder != 0 && (perspective_ == 0 || !body_ || info_.gameType == 3)) continue;  // (on the player's shoulder: seen only from outside)
         const int cx = chunkOf(static_cast<int>(std::floor(m.x)));
         const int cz = chunkOf(static_cast<int>(std::floor(m.z)));
@@ -225,6 +226,7 @@ void GameSession::renderLocalMobs(const std::array<double, 3>& camPos) {
             if (k == "armadillo") {
                 pose.inShell = (m.rolled > 0 && m.shellTicks >= 5) || (m.rolled < 0 && m.rolled < -4);
                 if (m.rolled > 0 && m.shellTicks < 10) pose.animation = &kArmadilloRollUp, pose.animationSeconds = static_cast<float>((m.shellTicks + partialTick_) / 20.0);
+                else if (m.rolled > 0 && m.peekTime > 0) pose.animation = &kArmadilloPeek, pose.animationSeconds = static_cast<float>((50 - m.peekTime + partialTick_) / 20.0);
                 else if (m.rolled < 0) pose.animation = &kArmadilloRollOut, pose.animationSeconds = static_cast<float>((30 + m.rolled + partialTick_) / 20.0);
                 else if (m.rolled == 0) walk(kArmadilloWalk, 16.5f, 2.5f);
             } else if (k == "sniffer") {
@@ -350,7 +352,7 @@ void GameSession::renderLocalMobs(const std::array<double, 3>& camPos) {
         if (m.bossInvul > 0) pose.texture = "wither/wither_invulnerable";
         if (m.dead() && std::string_view(m.species->id) == "ender_dragon") pose.texture = "enderdragon/dragon_exploding";  // (the dissolving picture while it dies)
         if (std::string_view(m.species->id) == "ender_dragon") {  // the neck and tail bend after the flight curve
-            pose.dragonPhase = m.burst;
+            pose.dragonPhase = m.burst == 3 ? 0 : m.burst == 7 ? 3 : m.burst;  // (the model tells only sitting, landing itself and taking off)
             pose.dragonHist = m.hist.data();
             pose.dragonAge = m.age;
             pose.dragonEggDist = std::sqrt((m.x - 0.5) * (m.x - 0.5) + (m.y - exitPortalY_) * (m.y - exitPortalY_) + (m.z - 0.5) * (m.z - 0.5));
@@ -594,12 +596,10 @@ void GameSession::renderWorld(int framebufferWidth, int framebufferHeight) {
     const double skyTime = static_cast<double>(dayTime_) + (timeFrozen_ || timePaused_ || !gameRuleOn("advance_time") ? 0.0 : partialTick_ * timeRate_);
     daycycle::Sky skyNow = skyDimension() != 0 ? dimensionSky(cam) : timeline_ ? timeline_->sky(skyTime) : daycycle::sky(skyTime);
     applyWeatherToSky(skyNow);
-    if (const float dark = bossDarkO_ + (bossDark_ - bossDarkO_) * static_cast<float>(partialTick_); dark > 0.0f) {  // a Wither's bar: the fog and the light go dim and red
-        // ponytail: on the sky's light and the ambient only, not on what torches add
-        for (auto* color : {&skyNow.horizon, &skyNow.skyLightColor, &skyNow.ambient}) {
-            for (int i = 0; i < 3; ++i) (*color)[static_cast<std::size_t>(i)] *= 1.0f - (i == 0 ? 0.3f : 0.4f) * dark;
-        }
-    }
+    const float dark = bossDarkO_ + (bossDark_ - bossDarkO_) * static_cast<float>(partialTick_);  // a Wither's bar: the fog and all light go dim and red
+    renderer_.setBossDarkness(dark);
+    setEntityBossDarkness(dark);
+    for (int i = 0; i < 3; ++i) skyNow.horizon[static_cast<std::size_t>(i)] *= 1.0f - (i == 0 ? 0.3f : 0.4f) * dark;
     const bool bossFog = ready_ && dragonBarFog();  // the dragon's bar: fog from 10 to 96 blocks, and no sky behind it (FogRenderer, LevelRenderer)
     if (bossFog) skyNow.zenith = skyNow.horizon, skyNow.endSky = false;
     if (skyDimension() == 2) {  // the End's flash: its picture in the sky, and (unless Hide Lightning Flashes) it adds to the sky's light
@@ -749,6 +749,12 @@ void GameSession::renderWorld(int framebufferWidth, int framebufferHeight) {
             }
             particles_.renderBeams(renderer_, cam, beams);
         }
+        if (!conduits_.empty()) {
+            std::vector<std::array<int, 3>> windy;
+            for (const auto& [pos, life] : conduits_)
+                if (life.frames >= 16 && registry_->type(renderer_.level().block(pos[0], pos[1], pos[2])).name == "conduit") windy.push_back(pos);
+            particles_.renderConduitWind(renderer_, cam, windy, gameTime_);
+        }
         if (!beaconBeams_.empty()) {  // the beacons' beams (a beacon broken since the last look has none)
             std::vector<Particles::BeaconBeam> beams;
             for (const auto& p : beaconBeams_) {
@@ -783,110 +789,17 @@ void GameSession::renderWorld(int framebufferWidth, int framebufferHeight) {
             particles_.renderBorder(renderer_, cam, {border_.minX(), border_.maxX(), border_.minZ(), border_.maxZ(), renderDistance() * 16.0, rgb, millis});
         }
         if (perspective_ != 0 && body_ && info_.gameType != 3) {  // F5: the player seen from outside
-            const float t = static_cast<float>(partialTick_);
-            const auto wrap = [](float degrees) {
-                float d = std::fmod(degrees, 360.0f);
-                if (d >= 180.0f) d -= 360.0f;
-                if (d < -180.0f) d += 360.0f;
-                return d;
-            };
-            BodyPose pose;
-            pose.position = player_.position(partialTick_);
-            pose.bodyYaw = bodyYawOld_ + wrap(bodyYaw_ - bodyYawOld_) * t;
-            pose.headYaw = wrap(player_.yaw - pose.bodyYaw);
-            pose.headPitch = player_.pitch;
-            pose.walkPosition = walkPosition_ - walkSpeed_ * (1.0f - t);
-            pose.walkSpeed = std::min(1.0f, walkSpeedOld_ + (walkSpeed_ - walkSpeedOld_) * t);
-            pose.attackProgress = hand_.swingProgress(partialTick_);
-            pose.crouching = player_.sneaking;
-            if (sleepTicks_ >= 0) {  // lying in the bed (LivingEntityRenderer: turned to it, laid down, moved back to the pillow)
-                pose.sleeping = true;
-                pose.crouching = false;
-                pose.sleepYaw = pose.bodyYaw;
-                pose.headYaw = 0.0f;
-                if (const auto bed = bedFacing(registry_->get(renderer_.level().block(sleepBed_[0], sleepBed_[1], sleepBed_[2]), "facing"))) {
-                    pose.sleepYaw = bed->bodyTurn;
-                    pose.hasBed = true;
-                    pose.bedStepX = bed->dx;
-                    pose.bedStepZ = bed->dz;
-                }
-            }
-            pose.ageTicks = playerAgeTicks_ + partialTick_;
-            pose.parts = services_.options.modelParts;
-            if (const char* skin = std::getenv("FALCON_BODY_SKIN")) pose.skin = std::atoi(skin);  // (tests: one of the default skins, 0-17)
-            if (!localSkinHash_.empty()) {  // the account's own skin
-                if (const auto texture = skinTextures_.find(localSkinHash_); texture != skinTextures_.end()) {
-                    pose.customSkin = texture->second.get();
-                    pose.customSlim = skinSlim_[localSkinHash_];
-                }
-            }
-            pose.swimAmount = swimAmountOld_ + (swimAmount_ - swimAmountOld_) * t;
-            pose.visuallySwimming = player_.isVisuallySwimming();
-            if (player_.fallFlying) poseGliding(pose, static_cast<float>(player_.fallFlyTicks) + t, player_.yaw, player_.pitch, player_.vx, player_.vy, player_.vz);
-            pose.cape = capeFor(localCapeHash_);
-            if (pose.cape != nullptr) {
-                const float flown = static_cast<float>(player_.fallFlyTicks) + t;
-                const CapeAngles angles = capeAngles(cloak_, t, player_.xo, player_.x, player_.yo, player_.y, player_.zo, player_.z, bodyYawOld_, bodyYaw_, player_.fallFlying ? std::clamp(flown * flown / 100.0f, 0.0f, 1.0f) : 0.0f);
-                pose.capeFlap = angles.flap;
-                pose.capeLean = angles.lean;
-                pose.capeLean2 = angles.lean2;
-            }
-            pose.elytra = !inventory_.item(Inventory::kChest).isEmpty() && inventory_.item(Inventory::kChest).type().name == "elytra";
-            pose.elytraX = elytraXO_ + (elytraX_ - elytraXO_) * t;
-            pose.elytraY = elytraYO_ + (elytraY_ - elytraYO_) * t;
-            pose.elytraZ = elytraZO_ + (elytraZ_ - elytraZO_) * t;
-            pose.inWater = player_.inWater;
-            for (std::size_t i = 0; i < 4; ++i) {  // head, chest, legs, feet
-                static constexpr int kSlots[4] = {Inventory::kHead, Inventory::kChest, Inventory::kLegs, Inventory::kFeet};
-                const ItemStack& worn = inventory_.item(kSlots[i]);
-                if (!worn.isEmpty() && worn.type().armorSlot != EquipSlot::None) pose.armor[i] = worn.type().name, pose.armorFoil[i] = hasFoil(worn), pose.armorTrim[i] = armorTrim(worn), pose.armorTint[i] = worn.tintColor;
-            }
+            BodyPose pose = selfPose();
             int sky = 15, block = 0;
             renderer_.lightAtWithCarried(static_cast<int>(std::floor(pose.position[0])), static_cast<int>(std::floor(pose.position[1] + 1.0)), static_cast<int>(std::floor(pose.position[2])), sky, block);
             pose.light = entityLightColor(sky, block, static_cast<float>(services_.options.gamma));
-            if (usingSpyglass_) {
-                if (services_.options.mainHandRight) {
-                    pose.rightArmPose = ArmPose::Spyglass;
-                    pose.leftArmPose = inventory_.offhand().isEmpty() ? ArmPose::Empty : ArmPose::Item;
-                } else {
-                    pose.leftArmPose = ArmPose::Spyglass;
-                    pose.rightArmPose = inventory_.selectedItem().isEmpty() ? ArmPose::Empty : ArmPose::Item;
-                }
-            } else {  // AvatarRenderer.getArmPose: a loaded crossbow aimed, one charging, a shield up, a bow drawn
-                const auto armPoseOf = [&](const ItemStack& stack, bool off) {
-                    if (stack.isEmpty()) return ArmPose::Empty;
-                    const std::string& name = stack.type().name;
-                    if (name == "crossbow" && stack.charged) return ArmPose::CrossbowHold;
-                    if (name == "crossbow" && crossbowTicks_ >= 0 && crossbowOffhand_ == off) return ArmPose::CrossbowCharge;
-                    if (name == "shield" && shieldTicks_ >= 0 && shieldOffhand_ == off) return ArmPose::Block;
-                    if (name == "bow" && bowTicks_ >= 0 && bowOffhand_ == off) return ArmPose::BowAndArrow;
-                    if (name == "trident" && tridentTicks_ >= 0 && tridentOffhand_ == off) return ArmPose::ThrowTrident;
-                    return ArmPose::Item;
-                };
-                pose.rightArmPose = armPoseOf(inventory_.selectedItem(), false);
-                pose.leftArmPose = armPoseOf(inventory_.offhand(), true);
-                if (!services_.options.mainHandRight) std::swap(pose.rightArmPose, pose.leftArmPose);  // (left-handed: the main hand is the left arm)
-                pose.crossbowTicks = static_cast<float>(std::max(0, crossbowTicks_)) + t;
-            }
-            pose.leftHanded = !services_.options.mainHandRight;
             BodyHands hands;
             body_->render(renderer_.viewProjection(), camPos, pose, &hands);
             if (burnTicks_ > 0 && mobs_ && info_.gameType != 3) {  // (the player's flames, seen from outside)
                 const Aabb box = player_.boundingBox();
                 mobs_->renderFlame(renderer_.viewProjection(), camPos, pose.position, static_cast<float>(box.maxX - box.minX), static_cast<float>(box.maxY - box.minY), pose.ageTicks);
             }
-            drawWornHead(inventory_.item(Inventory::kHead), hands, sky, block);
-            if (hands.valid) {
-                const bool right = services_.options.mainHandRight;
-                const auto cast = [&](const ItemStack& s, bool main) {  // (items/fishing_rod.json: cast while its hook is out, in the hand that threw it)
-                    const bool mainRod = !inventory_.selectedItem().isEmpty() && inventory_.selectedItem().type().name == "fishing_rod";
-                    return hook_ && !s.isEmpty() && s.type().name == "fishing_rod" && main == mainRod ? std::string("item/fishing_rod_cast") : std::string();
-                };
-                hand_.renderItemInHand(renderer_, renderer_.viewProjection(), right ? inventory_.selectedItem() : inventory_.offhand(), hands.right, false, sky, block,
-                                       cast(right ? inventory_.selectedItem() : inventory_.offhand(), right));
-                hand_.renderItemInHand(renderer_, renderer_.viewProjection(), right ? inventory_.offhand() : inventory_.selectedItem(), hands.left, true, sky, block,
-                                       cast(right ? inventory_.offhand() : inventory_.selectedItem(), !right));
-            }
+            drawSelfItems(renderer_.viewProjection(), hands, sky, block);
         }
     }
     if (ready_ && hook_) {  // FishingHookRenderer: the line, 16 black pieces sagging from the rod to the hook
@@ -904,7 +817,7 @@ void GameSession::renderWorld(int framebufferWidth, int framebufferHeight) {
     }
     if (mobs_ && ghostTicks_ > 0) mobs_->renderGuardianGhost(renderer_.viewProjection(), viewRotation(cam.look), 30.0f - static_cast<float>(ghostTicks_) + static_cast<float>(partialTick_));
     if (mobs_) mobs_->renderGlowOutlines(renderer_.viewProjection());  // (over everything in the world)
-    if (ready_ && (showHitboxes_ || showChunkBorders_)) renderer_.drawDebugLines(cam, framebufferWidth, framebufferHeight, debugGizmos());  // (after the entities: the lines are not drawn into the depth)
+    if (const auto lines = ready_ ? debugGizmos() : std::vector<WorldRenderer::DebugLine>(); !lines.empty()) renderer_.drawDebugLines(cam, framebufferWidth, framebufferHeight, lines);  // (after the entities: the lines are not drawn into the depth)
     if (ready_ && perspective_ == 0 && !hudHidden_ && info_.gameType != 3 && !usingSpyglass_ && sleepTicks_ < 0) {  // (nor a sleeper)  // the hand (F1 hides it, and spectators have none; spyglass view hides hand)
         HandFrame frame;
         frame.width = framebufferWidth;
@@ -942,6 +855,111 @@ void GameSession::renderWorld(int framebufferWidth, int framebufferHeight) {
         hand_.render(renderer_, frame);
     }
     renderer_.endFrame();
+}
+
+// How the player stands and what they wear (AvatarRenderState): for F5, and for the inventory's figure.
+BodyPose GameSession::selfPose() {
+    const float t = static_cast<float>(partialTick_);
+    const auto wrap = [](float degrees) {
+        float d = std::fmod(degrees, 360.0f);
+        if (d >= 180.0f) d -= 360.0f;
+        if (d < -180.0f) d += 360.0f;
+        return d;
+    };
+    BodyPose pose;
+    pose.position = player_.position(partialTick_);
+    pose.scale = static_cast<float>(player_.attributes.scale);
+    pose.bodyYaw = bodyYawOld_ + wrap(bodyYaw_ - bodyYawOld_) * t;
+    pose.headYaw = wrap(player_.yaw - pose.bodyYaw);
+    pose.headPitch = player_.pitch;
+    pose.walkPosition = walkPosition_ - walkSpeed_ * (1.0f - t);
+    pose.walkSpeed = std::min(1.0f, walkSpeedOld_ + (walkSpeed_ - walkSpeedOld_) * t);
+    pose.attackProgress = hand_.swingProgress(partialTick_);
+    pose.crouching = player_.sneaking;
+    if (sleepTicks_ >= 0) {  // lying in the bed (LivingEntityRenderer: turned to it, laid down, moved back to the pillow)
+        pose.sleeping = true;
+        pose.crouching = false;
+        pose.sleepYaw = pose.bodyYaw;
+        pose.headYaw = 0.0f;
+        if (const auto bed = bedFacing(registry_->get(renderer_.level().block(sleepBed_[0], sleepBed_[1], sleepBed_[2]), "facing"))) {
+            pose.sleepYaw = bed->bodyTurn;
+            pose.hasBed = true;
+            pose.bedStepX = bed->dx;
+            pose.bedStepZ = bed->dz;
+        }
+    }
+    pose.ageTicks = playerAgeTicks_ + partialTick_;
+    pose.parts = services_.options.modelParts;
+    if (const char* skin = std::getenv("FALCON_BODY_SKIN")) pose.skin = std::atoi(skin);  // (tests: one of the default skins, 0-17)
+    if (!localSkinHash_.empty()) {  // the account's own skin
+        if (const auto texture = skinTextures_.find(localSkinHash_); texture != skinTextures_.end()) {
+            pose.customSkin = texture->second.get();
+            pose.customSlim = skinSlim_[localSkinHash_];
+        }
+    }
+    pose.swimAmount = swimAmountOld_ + (swimAmount_ - swimAmountOld_) * t;
+    pose.visuallySwimming = player_.isVisuallySwimming();
+    if (player_.fallFlying) poseGliding(pose, static_cast<float>(player_.fallFlyTicks) + t, player_.yaw, player_.pitch, player_.vx, player_.vy, player_.vz);
+    pose.cape = capeFor(localCapeHash_);
+    if (pose.cape != nullptr) {
+        const float flown = static_cast<float>(player_.fallFlyTicks) + t;
+        const CapeAngles angles = capeAngles(cloak_, t, player_.xo, player_.x, player_.yo, player_.y, player_.zo, player_.z, bodyYawOld_, bodyYaw_, player_.fallFlying ? std::clamp(flown * flown / 100.0f, 0.0f, 1.0f) : 0.0f);
+        pose.capeFlap = angles.flap;
+        pose.capeLean = angles.lean;
+        pose.capeLean2 = angles.lean2;
+    }
+    pose.elytra = !inventory_.item(Inventory::kChest).isEmpty() && inventory_.item(Inventory::kChest).type().name == "elytra";
+    pose.elytraX = elytraXO_ + (elytraX_ - elytraXO_) * t;
+    pose.elytraY = elytraYO_ + (elytraY_ - elytraYO_) * t;
+    pose.elytraZ = elytraZO_ + (elytraZ_ - elytraZO_) * t;
+    pose.inWater = player_.inWater;
+    for (std::size_t i = 0; i < 4; ++i) {  // head, chest, legs, feet
+        static constexpr int kSlots[4] = {Inventory::kHead, Inventory::kChest, Inventory::kLegs, Inventory::kFeet};
+        const ItemStack& worn = inventory_.item(kSlots[i]);
+        if (!worn.isEmpty() && worn.type().armorSlot != EquipSlot::None) pose.armor[i] = worn.type().name, pose.armorFoil[i] = hasFoil(worn), pose.armorTrim[i] = armorTrim(worn), pose.armorTint[i] = worn.tintColor;
+    }
+    if (usingSpyglass_) {
+        if (services_.options.mainHandRight) {
+            pose.rightArmPose = ArmPose::Spyglass;
+            pose.leftArmPose = inventory_.offhand().isEmpty() ? ArmPose::Empty : ArmPose::Item;
+        } else {
+            pose.leftArmPose = ArmPose::Spyglass;
+            pose.rightArmPose = inventory_.selectedItem().isEmpty() ? ArmPose::Empty : ArmPose::Item;
+        }
+    } else {  // AvatarRenderer.getArmPose: a loaded crossbow aimed, one charging, a shield up, a bow drawn
+        const auto armPoseOf = [&](const ItemStack& stack, bool off) {
+            if (stack.isEmpty()) return ArmPose::Empty;
+            const std::string& name = stack.type().name;
+            if (name == "crossbow" && stack.charged) return ArmPose::CrossbowHold;
+            if (name == "crossbow" && crossbowTicks_ >= 0 && crossbowOffhand_ == off) return ArmPose::CrossbowCharge;
+            if (name == "shield" && shieldTicks_ >= 0 && shieldOffhand_ == off) return ArmPose::Block;
+            if (name == "bow" && bowTicks_ >= 0 && bowOffhand_ == off) return ArmPose::BowAndArrow;
+            if (name == "trident" && tridentTicks_ >= 0 && tridentOffhand_ == off) return ArmPose::ThrowTrident;
+            return ArmPose::Item;
+        };
+        pose.rightArmPose = armPoseOf(inventory_.selectedItem(), false);
+        pose.leftArmPose = armPoseOf(inventory_.offhand(), true);
+        if (!services_.options.mainHandRight) std::swap(pose.rightArmPose, pose.leftArmPose);  // (left-handed: the main hand is the left arm)
+        pose.crossbowTicks = static_cast<float>(std::max(0, crossbowTicks_)) + t;
+    }
+    pose.leftHanded = !services_.options.mainHandRight;
+    return pose;
+}
+
+// What the player's figure has in its hands and on its head.
+void GameSession::drawSelfItems(const Matrix4f& viewProj, const BodyHands& hands, int sky, int block) {
+    drawWornHead(inventory_.item(Inventory::kHead), hands, sky, block, &viewProj);
+    if (hands.valid) {
+        const bool right = services_.options.mainHandRight;
+        const auto cast = [&](const ItemStack& s, bool main) {  // (items/fishing_rod.json: cast while its hook is out, in the hand that threw it)
+            const bool mainRod = !inventory_.selectedItem().isEmpty() && inventory_.selectedItem().type().name == "fishing_rod";
+            return hook_ && !s.isEmpty() && s.type().name == "fishing_rod" && main == mainRod ? std::string("item/fishing_rod_cast") : std::string();
+        };
+        hand_.renderItemInHand(renderer_, viewProj, right ? inventory_.selectedItem() : inventory_.offhand(), hands.right, false, sky, block,
+                               cast(right ? inventory_.selectedItem() : inventory_.offhand(), right));
+        hand_.renderItemInHand(renderer_, viewProj, right ? inventory_.offhand() : inventory_.selectedItem(), hands.left, true, sky, block,
+                               cast(right ? inventory_.offhand() : inventory_.selectedItem(), !right));
+    }
 }
 
 std::vector<std::string> GameSession::debugLines() const {
@@ -1173,6 +1191,7 @@ void GameSession::renderToasts(GuiGraphics& g, int guiWidth, double nowMillis) {
     const int made = advancementToast_.update(nowMillis, services_.options.notificationDisplayTime);
     if (made > 0) playWorldSound("ui.toast.in", SoundSource::Master, 1.0f, 1.0f);
     if (made < 0) playWorldSound("ui.toast.out", SoundSource::Master, 1.0f, 1.0f);
+    renderTutorial(g, guiWidth, (recipeToast_.active() ? 32.0f : 0.0f) + (advancementToast_.active() ? 32.0f : 0.0f), nowMillis);
     if (hudHidden_) return;  // (F1 hides the toasts too; their timing goes on)
     if (advancementToast_.active()) {
         const std::string title = !toastShown_.title.empty() ? toastShown_.title : services_.language.get(toastShown_.titleKey());
@@ -1203,8 +1222,11 @@ void GameSession::renderHud(GuiGraphics& g, int guiWidth, int guiHeight, bool ch
     drawPortalOverlay(g, screenWidth, screenHeight);
     // /posteffect. ponytail: a colour over the picture, which the Wii can do: invert as the game's (four fifths), creeper by its green alone; spider's blur and five eyes
     // are not drawn.
-    if (cmd_.postEffects.count("minecraft:creeper") != 0) g.fillBlended(0, 0, screenWidth, screenHeight, 0xFF1AFF1Au, false);
-    if (cmd_.postEffects.count("minecraft:invert") != 0) g.fillBlended(0, 0, screenWidth, screenHeight, 0xFFCCCCCCu, true);
+    // A spectator sees as a creeper or an enderman does the same way.
+    const Mob* through = camera_ != 0 && perspective_ == 0 && mobSim_ && !remote_ ? mobSim_->find(camera_) : nullptr;
+    const std::string_view eyes = through != nullptr ? std::string_view(through->species->id) : std::string_view();
+    if (cmd_.postEffects.count("minecraft:creeper") != 0 || eyes == "creeper") g.fillBlended(0, 0, screenWidth, screenHeight, 0xFF1AFF1Au, false);
+    if (cmd_.postEffects.count("minecraft:invert") != 0 || eyes == "enderman") g.fillBlended(0, 0, screenWidth, screenHeight, 0xFFCCCCCCu, true);
     drawTotem(g, screenWidth, screenHeight);
     drawSleepOverlay(g, screenWidth, screenHeight);
     drawSpyglassOverlay(g, screenWidth, screenHeight);
@@ -1235,7 +1257,13 @@ void GameSession::renderHud(GuiGraphics& g, int guiWidth, int guiHeight, bool ch
     // F1 hides the crosshair and the hotbar (the debug screen stays, which is what people take screenshots with).
     if (!hudHidden_ && !usingSpyglass_) {
         if (info_.gameType != 3) drawHotbar(g, guiWidth, guiHeight);  // (a spectator has no hotbar: no inventory)
+        // (Hud.nextContextualInfoState: the locator bar takes the experience bar's place while there is something on it, but not just after experience came)
+        if (vitals_.progress != progressSeen_) progressSeen_ = vitals_.progress, progressAt_ = playerAgeTicks_;
+        const std::vector<LocatorDot> dots = jumpBarShown() || (survivalBars() && playerAgeTicks_ - progressAt_ < 100.0) ? std::vector<LocatorDot>() : locatorDots();
+        locatorShown_ = !dots.empty();
         if (survivalBars()) drawSurvivalBars(g, guiWidth, guiHeight);
+        if (locatorShown_) drawLocatorBar(g, dots, guiWidth, guiHeight);
+        if (info_.gameType == 3) drawSpectatorMenu(g, guiWidth, guiHeight);
         if (info_.gameType != 3) drawMountBars(g, guiWidth, guiHeight);
     }
     drawPlayerList(g, guiWidth);
@@ -1537,8 +1565,8 @@ void GameSession::drawSurvivalBars(GuiGraphics& g, int guiWidth, int guiHeight) 
         for (int i = 0; i < bubbles + popping; ++i) g.blitSprite(i < bubbles ? "hud/air" : "hud/air_bursting", l.foodX(i), l.rowY - 10, 9, 9);
     }
     // The experience strip: the sprite is 182 wide and only the filled part of it is drawn.
-    if (!jumpBarShown()) g.blitSprite("hud/experience_bar_background", l.xpLeft, l.xpTop, 182, 5);
-    if (const int filled = experienceFillWidth(vitals_.progress); filled > 0 && !jumpBarShown()) {
+    if (!jumpBarShown() && !locatorShown_) g.blitSprite("hud/experience_bar_background", l.xpLeft, l.xpTop, 182, 5);
+    if (const int filled = experienceFillWidth(vitals_.progress); filled > 0 && !jumpBarShown() && !locatorShown_) {
         g.pushScissor(l.xpLeft, l.xpTop, l.xpLeft + filled, l.xpTop + 5);
         g.blitSprite("hud/experience_bar_progress", l.xpLeft, l.xpTop, 182, 5);
         g.popScissor();

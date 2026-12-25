@@ -126,6 +126,24 @@ void GameSession::tickBow() {
     ++bowTicks_;
 }
 
+// BundleItem.use and onUseTick: held up, a bundle throws out its last stack at once and, after half a second, one more every other tick.
+void GameSession::tickBundle() {
+    if (bundleTicks_ < 0) return;
+    ItemStack& held = inventory_.selectedItem();
+    if (!useHeld_ || dead_ || info_.gameType == 3 || held.isEmpty() || !held.type().name.ends_with("bundle")) {
+        bundleTicks_ = -1;
+        return;
+    }
+    const int tick = bundleTicks_++;
+    if (tick != 0 && (tick <= 10 || tick % 2 != 0)) return;
+    const ItemStack out = bundleTakeLast(held);
+    if (out.isEmpty()) return;
+    const float pitch = 0.8f + randomFloat() * 0.4f;
+    playWorldSound("item.bundle.drop_contents", SoundSource::Players, 0.8f, pitch);
+    dropFromPlayer(out);
+    swingArm();
+}
+
 void GameSession::releaseBow() {
     const int ticks = bowTicks_;
     bowTicks_ = -1;
@@ -200,7 +218,7 @@ void GameSession::castHook() {
     h.vz = vz * spread();
     const ItemStack& rod = inventory_.selectedItem();
     h.lure = enchantmentLevel(rod, "lure") * 100;
-    h.luck = enchantmentLevel(rod, "luck_of_the_sea") + effects_.level("luck") - effects_.level("unluck");  // (Attributes.LUCK: +1 or -1 a level)
+    h.luck = enchantmentLevel(rod, "luck_of_the_sea") + static_cast<int>(std::floor(equipment().apply(Attribute::Luck, effects_.level("luck") - effects_.level("unluck"))));  // (Attributes.LUCK: +1 or -1 a level)
     hook_ = h;
 }
 
@@ -536,8 +554,9 @@ void GameSession::tickCrossbow() {
     ++crossbowTicks_;
     const int charge = std::max(1, crossbowChargeTicks(held));
     const float before = static_cast<float>(crossbowTicks_ - 1) / static_cast<float>(charge), now = static_cast<float>(crossbowTicks_) / static_cast<float>(charge);
-    if (before < 0.2f && now >= 0.2f) playWorldSound("item.crossbow.loading_start", SoundSource::Players, 0.5f, 1.0f);
-    if (before < 0.5f && now >= 0.5f) playWorldSound("item.crossbow.loading_middle", SoundSource::Players, 0.5f, 1.0f);
+    const int quick = std::min(3, enchantmentLevel(held, "quick_charge"));  // (its crossbow_charging_sounds: a start of its own for each level, no middle)
+    if (before < 0.2f && now >= 0.2f) playWorldSound(quick > 0 ? "item.crossbow.quick_charge_" + std::to_string(quick) : std::string("item.crossbow.loading_start"), SoundSource::Players, 0.5f, 1.0f);
+    if (quick <= 0 && before < 0.5f && now >= 0.5f) playWorldSound("item.crossbow.loading_middle", SoundSource::Players, 0.5f, 1.0f);
     if (now < 1.0f || held.charged) return;
     // Player.getProjectile: the arrow in a hand first, then the first one in the inventory.
     int slot = -1;
@@ -706,6 +725,11 @@ void GameSession::shotHitBlock(Projectile::Kind kind, int bx, int by, int bz, co
             popOff(bx, by, bz, b);
             return;
         }
+    }
+    if (crystalSoundBlock(registry_->type(b).name)) {  // (AmethystBlock.onProjectileHit)
+        const std::array<double, 3> rings = {bx + 0.5, by + 0.5, bz + 0.5};
+        playWorldSound("block.amethyst_block.hit", SoundSource::Blocks, 1.0f, 0.5f + randomFloat() * 1.2f, &rings);
+        playWorldSound("block.amethyst_block.chime", SoundSource::Blocks, 1.0f, 0.5f + randomFloat() * 1.2f, &rings);
     }
     if (registry_->type(b).name != "target") return;
     if (byPlayer) addStat("custom/target_hit");

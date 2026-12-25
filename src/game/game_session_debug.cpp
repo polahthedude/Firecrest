@@ -113,6 +113,13 @@ std::vector<WorldRenderer::DebugLine> GameSession::debugGizmos() {
             line(out, x0 + 16, y, z0, x0, y, z0, kMajorLines, 4.0f);
         }
     }
+    for (const std::array<double, 6>& b : structureBoxes()) {  // (the three edges from the corner in their axes' colours, the rest grey)
+        constexpr Colour kGrey{0.9f, 0.9f, 0.9f, 1.0f};
+        cuboid(out, b[0], b[1], b[2], b[3], b[4], b[5], kGrey, 1.0f, false);
+        line(out, b[0], b[1], b[2], b[3], b[1], b[2], Colour{0.9f, 0.5f, 0.5f, 1.0f}, 1.0f);
+        line(out, b[0], b[1], b[2], b[0], b[4], b[2], Colour{0.5f, 0.9f, 0.5f, 1.0f}, 1.0f);
+        line(out, b[0], b[1], b[2], b[0], b[1], b[5], Colour{0.5f, 0.5f, 0.9f, 1.0f}, 1.0f);
+    }
     if (showHitboxes_) {
         const double t = partialTick_;
         const auto lerp = [t](double from, double to) { return from + (to - from) * t; };

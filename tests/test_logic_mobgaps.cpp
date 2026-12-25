@@ -255,7 +255,7 @@ void standFire() {
 // An armor stand's hands with its arms shown (ArmorStand.swapItem): a held item goes into the main hand and a full main hand swaps back; a
 // shield goes to the off hand; a stack of two is refused for a full hand; a creative copy keeps the stack; without arms nothing moves.
 void standSwap() {
-    if (!itemRegistry().find("shield")) return;  // (no assets)
+    if (!itemRegistry().find("iron_sword")) return;  // (no assets)
     MobsHost host;
     Mobs mobs(host, 23);
     Mob* s = mobs.spawn("armor_stand", 0.5, 0.0, 0.5, true);
@@ -948,6 +948,7 @@ void mobGear() {
     LCHECK(std::count_if(dropped.begin(), dropped.end(), [](const ItemStack& s) { return (s.type().name == "iron_helmet" && s.damage == 33) || (s.type().name == "shield" && s.damage == 5); }) == 2);
 
     mobs.clear();
+    if (!itemRegistry().find("iron_leggings")) return;  // (no assets)
     z = mobs.spawn("zombie", 0.5, 0.0, 0.5, true);
     z->armor = {}, z->growth = 0;
     setGear(*z, 2, stack("iron_leggings", 0, "[attribute_modifiers=[{type:max_health,id:a,amount:10,operation:add_value,slot:legs},{type:movement_speed,id:b,amount:0.5,operation:add_multiplied_total,slot:legs}]]"));

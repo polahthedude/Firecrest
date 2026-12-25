@@ -1,6 +1,7 @@
 #pragma once
 
 #include "falcon/world/chunk.hpp"
+#include "falcon/world/flat_settings.hpp"
 
 #include <array>
 #include <cstdint>
@@ -8,7 +9,7 @@
 namespace falcon {
 
 enum class TerrainStyle {
-    Flat,       // Superflat: bedrock, two layers of dirt, grass
+    Flat,       // Superflat: its layers (FlatSettings)
     Hills,      // seeded noise hills, a sea at y 62, sand beaches
     Amplified,  // the same with much taller hills
 };
@@ -18,7 +19,8 @@ enum class TerrainStyle {
 // seed does not give the world it gives in the reference game.
 class TerrainGenerator {
 public:
-    TerrainGenerator(std::int64_t seed, TerrainStyle style);
+    // `flat`: a Superflat world's layers (null: the classic ones); `biomes`: the one grid all its chunks share.
+    TerrainGenerator(std::int64_t seed, TerrainStyle style, const FlatSettings* flat = nullptr, std::shared_ptr<const BiomeGrid> biomes = nullptr);
 
     [[nodiscard]] std::shared_ptr<Chunk> generate(int chunkX, int chunkZ) const;
     // The height of the highest solid block of a column (the top of the grass), without making the chunk.
@@ -38,6 +40,10 @@ private:
     [[nodiscard]] double noise(double x, double z) const;  // 2D gradient noise, about -1..1
 
     TerrainStyle style_;
+    std::vector<std::pair<Block, int>> layers_;  // Superflat's, from the bottom: a block and how many of it
+    int flatTop_ = kFlatSurface;                 // the highest that is not air
+    bool platform_ = false;                      // The Void: a stone floor of 33 x 33 to start on
+    std::shared_ptr<const BiomeGrid> flatBiomes_;
     std::array<std::uint8_t, 512> perm_{};
 };
 

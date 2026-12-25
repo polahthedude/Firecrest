@@ -18,7 +18,8 @@ namespace falcon {
 // a villager takes when it reaches that level.
 class VillagerTrades {
 public:
-    explicit VillagerTrades(std::filesystem::path dataRoot) : root_(std::move(dataRoot)) {}
+    // `pack`: a data pack whose trades and tags take the place of the game's (the Trade Rebalance experiment); empty: none.
+    explicit VillagerTrades(std::filesystem::path dataRoot, std::filesystem::path pack = {}) : root_(std::move(dataRoot)), pack_(std::move(pack)) {}
 
     // The offers a villager of this profession ("farmer") and variant ("plains") gains at `level` (1..5): `amount` different ones of the set.
     [[nodiscard]] std::vector<net::TradeOffer> offers(const std::string& profession, int level, const std::string& variant, std::mt19937& rng) {
@@ -47,7 +48,7 @@ private:
         nlohmann::json raw;                 // the whole villager_trade file (its number providers are drawn as the offer is made)
     };
     const std::vector<Trade>& tagTrades(const std::string& tag);
-    std::filesystem::path root_;
+    std::filesystem::path root_, pack_;
     std::map<std::string, std::vector<Trade>> tags_;
 };
 

@@ -58,6 +58,32 @@ float WorldRenderer::farPlaneFor(int radiusChunks, double cameraY) {
     return std::max({256.0f, across, diagonal});
 }
 
+// A section's see-through quads, farthest first (Improved Transparency): put in order anew when the camera has moved a block.
+void WorldRenderer::drawSorted(const VisibleSection& v, SortedQuads& quads) {
+    const std::array<float, 3> eye{-v.ox, -v.oy, -v.oz};
+    if (const float dx = eye[0] - quads.from[0], dy = eye[1] - quads.from[1], dz = eye[2] - quads.from[2]; dx * dx + dy * dy + dz * dz > 1.0f) {
+        quads.from = eye;
+        std::vector<std::pair<float, std::uint32_t>> order(quads.centres.size());
+        for (std::size_t q = 0; q < order.size(); ++q) {
+            const auto& c = quads.centres[q];
+            const float x = c[0] - eye[0], y = c[1] - eye[1], z = c[2] - eye[2];
+            order[q] = {-(x * x + y * y + z * z), static_cast<std::uint32_t>(q)};
+        }
+        std::sort(order.begin(), order.end());
+        quads.indices.clear();
+        quads.indices.reserve(order.size() * 6);
+        for (const auto& [away, q] : order) {
+            for (const std::uint32_t corner : {0u, 1u, 2u, 0u, 2u, 3u}) quads.indices.push_back(q * 4 + corner);
+        }
+    }
+    if (sortedBuffer_ == 0) gl::GenBuffers(1, &sortedBuffer_);
+    gl::BindBuffer(gl::ELEMENT_ARRAY_BUFFER, sortedBuffer_);
+    gl::BufferData(gl::ELEMENT_ARRAY_BUFFER, static_cast<gl::GLsizeiptr>(quads.indices.size() * sizeof(std::uint32_t)), quads.indices.data(), gl::STREAM_DRAW);
+    gl::DrawElementsBaseVertex(gl::TRIANGLES, static_cast<gl::GLsizei>(quads.indices.size()), gl::UNSIGNED_INT, nullptr,
+                               static_cast<gl::GLint>(v.section->arenaBase) + v.section->opaqueVertices + v.section->cutoutVertices);
+    gl::BindBuffer(gl::ELEMENT_ARRAY_BUFFER, indexBuffer_);  // (the vertex array keeps its own)
+}
+
 void WorldRenderer::renderTranslucent() {
     if (!translucentPending_) return;
     translucentPending_ = false;
@@ -88,7 +114,7 @@ void WorldRenderer::renderTranslucent() {
     gl::BlendFuncSeparate(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA, gl::ONE, gl::ONE_MINUS_SRC_ALPHA);
     gl::DepthMask(gl::FALSE_);
     gl::Uniform1f(uAlphaCut_, 0.01f);
-    if (useMultiDraw_) {
+    if (useMultiDraw_ && !sortTranslucent_) {
         gl::BindVertexArray(arenaVaoInstanced_);
         gl::BindBuffer(gl::DRAW_INDIRECT_BUFFER, commandBuffer_);
         gl::Uniform1f(uInstanced_, 1.0f);
@@ -100,12 +126,19 @@ void WorldRenderer::renderTranslucent() {
     } else {
         std::uint16_t bound = 0;  // (the page whose vertex array is bound)
         gl::BindVertexArray(arenaVao_);
+        float faded = 1.0f;
         for (const VisibleSection* v : translucentOrder_) {
             if (v->section->page != bound) gl::BindVertexArray(vaoOf(bound = v->section->page));
             gl::Uniform3f(uOffset_, v->ox, v->oy, v->oz);
+            if (const float now = fadeOf(*v->section); now != faded) gl::Uniform1f(uFade_, faded = now);
+            if (SortedQuads* sorted = v->section->sorted.get(); sorted != nullptr) {
+                drawSorted(*v, *sorted);
+                continue;
+            }
             gl::DrawElementsBaseVertex(gl::TRIANGLES, v->section->translucentVertices / 4 * 6, gl::UNSIGNED_INT, nullptr,
                                        static_cast<gl::GLint>(v->section->arenaBase) + v->section->opaqueVertices + v->section->cutoutVertices);
         }
+        if (faded != 1.0f) gl::Uniform1f(uFade_, 1.0f);
     }
     gl::DepthMask(gl::TRUE_);
     gl::Disable(gl::BLEND);
@@ -204,6 +237,11 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
     keep.heldOn = heldLightLevel_ > 0 ? 1.0f : 0.0f;
     gl::Uniform3f(uFogColor_, keep.fogColor[0], keep.fogColor[1], keep.fogColor[2]);
     gl::Uniform2f(uEnvFog_, keep.envFog[0], keep.envFog[1]);
+    gl::Uniform1f(uRgss_, filtering_ == 1 ? 1.0f : 0.0f);
+    gl::Uniform4f(uFogSky_, skyState_.zenith[0], skyState_.zenith[1], skyState_.zenith[2], improvedFog_ && !underwater_ && !skyState_.endSky ? 1.0f : 0.0f);
+    const float level = std::hypot(skyState_.sunDir[0], skyState_.sunDir[2]);
+    gl::Uniform3f(uFogSun_, level > 1.0e-4f ? skyState_.sunDir[0] / level : 0.0f, 0.0f, level > 1.0e-4f ? skyState_.sunDir[2] / level : 0.0f);
+    gl::Uniform4f(uFogGlow_, skyState_.glow[0], skyState_.glow[1], skyState_.glow[2], level > 1.0e-4f ? skyState_.glow[3] : 0.0f);
     entity_draw::FogState& efog = entity_draw::fogState;  // (the models drawn after the blocks fade the same way)
     efog.color = underwater_ ? std::array<float, 3>{waterFogColor_[0], waterFogColor_[1], waterFogColor_[2]} : std::array<float, 3>{skyState_.horizon[0], skyState_.horizon[1], skyState_.horizon[2]};
     efog.envStart = underwater_ ? waterFogStart_ : envFogStart_;
@@ -314,6 +352,7 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
             commandOffsets_.push_back(v.ox);
             commandOffsets_.push_back(v.oy);
             commandOffsets_.push_back(v.oz);
+            commandOffsets_.push_back(fadeOf(*v.section));
         };
         for (const VisibleSection& v : visible_) {
             if (v.section->opaqueVertices == 0) continue;
@@ -366,10 +405,15 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
         std::uint16_t bound = 0;  // (the page whose vertex array is bound: nearly all are in the arena, page 0)
         gl::BindVertexArray(arenaVao_);
         gl::Uniform1f(uAlphaCut_, 0.0f);
+        float faded = 1.0f;  // (what uFade is: told only when it changes)
+        const auto fade = [&](const VisibleSection& v) {
+            if (const float now = fadeOf(*v.section); now != faded) gl::Uniform1f(uFade_, faded = now);
+        };
         for (const VisibleSection& v : visible_) {  // opaque, nearest first: hidden pixels are rejected early
             if (v.section->opaqueVertices == 0) continue;
             if (v.section->page != bound) gl::BindVertexArray(vaoOf(bound = v.section->page));
             gl::Uniform3f(uOffset_, v.ox, v.oy, v.oz);
+            fade(v);
             forEachRun(v, v.section->opaqueGroups, [&](std::uint32_t first, std::uint32_t length) {
                 gl::DrawElementsBaseVertex(gl::TRIANGLES, static_cast<gl::GLsizei>(length / 4 * 6), gl::UNSIGNED_INT, nullptr, static_cast<gl::GLint>(v.section->arenaBase + first));
                 quads += length / 4;
@@ -382,6 +426,7 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
             if (v.section->cutoutVertices == 0) continue;
             if (v.section->page != bound) gl::BindVertexArray(vaoOf(bound = v.section->page));
             gl::Uniform3f(uOffset_, v.ox, v.oy, v.oz);
+            fade(v);
             forEachRun(v, v.section->cutoutGroups, [&](std::uint32_t first, std::uint32_t length) {
                 gl::DrawElementsBaseVertex(gl::TRIANGLES, static_cast<gl::GLsizei>(length / 4 * 6), gl::UNSIGNED_INT, nullptr,
                                            static_cast<gl::GLint>(v.section->arenaBase + static_cast<std::uint32_t>(v.section->opaqueVertices) + first));
@@ -390,6 +435,7 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
                 ++drawCommands;
             });
         }
+        if (faded != 1.0f) gl::Uniform1f(uFade_, 1.0f);
         for (const VisibleSection* v : translucentOrder_) {  // (drawn in renderTranslucent)
             quads += static_cast<std::size_t>(v->section->translucentVertices / 4);
             ++drawCalls;
@@ -594,7 +640,7 @@ void WorldRenderer::updateLightmap() {
             const float tint = 0.9f * parabolic;  // mix(vec3(1, 0.84705883, 0.54901963), vec3(1), tint)
             const float mixed[3] = {1.0f, 0.84705883f + (1.0f - 0.84705883f) * tint, 0.54901963f + (1.0f - 0.54901963f) * tint};
             float color[3];
-            for (int c = 0; c < 3; ++c) color[c] = std::clamp(skyState_.ambient[c] + skyState_.skyLightColor[c] * skyBrightness + mixed[c] * blockBrightness - darknessScale_, 0.0f, 1.0f);
+            for (int c = 0; c < 3; ++c) color[c] = std::clamp((skyState_.ambient[c] + skyState_.skyLightColor[c] * skyBrightness + mixed[c] * blockBrightness) * (1.0f - (c == 0 ? 0.3f : 0.4f) * bossDarkness_) - darknessScale_, 0.0f, 1.0f);
             const float m = std::max({color[0], color[1], color[2]});
             const float gamma = std::max(0.0f, brightness_ - darknessBlend_);  // (darkness takes the Brightness option away)
             if (m > 0.0f) {
@@ -616,12 +662,13 @@ void WorldRenderer::updateLightmap() {
     gl::ActiveTexture(gl::TEXTURE0);
     lightmapBrightness_ = brightness_;
     lightmapDarkness_ = darknessScale_ + darknessBlend_ * 7.0f;
+    lightmapBoss_ = bossDarkness_;
     lightmapSky_ = {skyState_.skyLightFactor, skyState_.skyLightColor[0], skyState_.skyLightColor[1], skyState_.skyLightColor[2],
                     skyState_.ambient[0], skyState_.ambient[1], skyState_.ambient[2]};
 }
 
 bool WorldRenderer::lightmapSkyChanged() const {
-    if (std::abs(darknessScale_ + darknessBlend_ * 7.0f - lightmapDarkness_) > 0.004f) return true;
+    if (std::abs(darknessScale_ + darknessBlend_ * 7.0f - lightmapDarkness_) > 0.004f || std::abs(bossDarkness_ - lightmapBoss_) > 0.004f) return true;
     const std::array<float, 7> now = {skyState_.skyLightFactor, skyState_.skyLightColor[0], skyState_.skyLightColor[1], skyState_.skyLightColor[2],
                                       skyState_.ambient[0], skyState_.ambient[1], skyState_.ambient[2]};
     for (std::size_t i = 0; i < now.size(); ++i) {

@@ -137,7 +137,8 @@ struct PackedVertex;  // the world's vertex on the GPU (world_renderer_internal.
 class WorldRenderer {
 public:
     // `overworld`: the game-exact generator (null: the simple built-in terrain, which Superflat always uses).
-    WorldRenderer(BlockModels& models, std::int64_t seed, TerrainStyle style, unsigned workerThreads, std::shared_ptr<const worldgen::OverworldGenerator> overworld = nullptr);
+    WorldRenderer(BlockModels& models, std::int64_t seed, TerrainStyle style, unsigned workerThreads, std::shared_ptr<const worldgen::OverworldGenerator> overworld = nullptr,
+                  const FlatSettings* flat = nullptr, std::shared_ptr<const BiomeGrid> flatBiomes = nullptr);
     ~WorldRenderer();
     WorldRenderer(const WorldRenderer&) = delete;
     WorldRenderer& operator=(const WorldRenderer&) = delete;
@@ -186,6 +187,7 @@ public:
     void setSky(const daycycle::Sky& sky) { skyState_ = sky; }
     // The darkness effect (LightTexture): `scale` taken off every light level (its pulse), `blend` (0..1) off the Brightness option.
     void setDarkness(float scale, float blend) { darknessScale_ = scale, darknessBlend_ = blend; }
+    void setBossDarkness(float amount) { bossDarkness_ = amount; }  // a Wither's bar, 0..1: all light goes dim and red, a torch's too
     // How many levels of sky light the night takes away just now (0 by day): what the rules of the game (spawning, sleeping) subtract from the sky light they read.
     [[nodiscard]] float skyDarkSteps() const { return skyState_.darkSteps; }
     // The light the player carries (a torch in the hand): `level` (0..15; 0 is none) shines from the block (x, y, z), spreading and
@@ -213,6 +215,15 @@ public:
     // The Smooth Lighting option: per-corner light and ambient occlusion, or flat per-face light. Changing it re-meshes
     // everything (the light is baked into the vertices).
     void setSmoothLighting(bool on);
+    void setBiomeBlend(int radius);  // Biome Blend: 0..7 blocks round each
+    void setSectionFade(double seconds) { fadeSeconds_ = static_cast<float>(seconds); }  // Chunk Fade: how long a chunk's sections take to appear
+    void setTextureFiltering(int mode, int anisotropy);  // 0 none, 1 RGSS (nothing on the Wii: it has no shader for it), 2 anisotropic
+    // Improved Fog: the terrain fades into the sky that is behind it, not into one colour. ponytail: the blocks only (mobs that far off are not drawn), and
+    // nothing on the Wii, whose fog is one colour.
+    void setImprovedFog(bool on) { improvedFog_ = on; }
+    // Improved Transparency: the see-through faces inside a section are drawn farthest first too. ponytail: sorted, where the game blends without an order;
+    // particles and clouds keep their place before or after the water.
+    void setImprovedTransparency(bool on);
     // How many of the worker threads make chunks (the rest sleep): all of them while the world loads, fewer while it is played.
     void setActiveWorkers(unsigned n) { pool_.setActive(n); }
     [[nodiscard]] unsigned activeWorkers() const { return pool_.activeCount(); }
@@ -221,6 +232,7 @@ public:
     void setCutoutLeaves(bool on);
     // The world's edits: every block changed through setBlock() is recorded in them, and every chunk made (again) has its edits put back before it is
     // used. Set once, before the first update().
+    void runOnWorker(std::function<void()> job);  // before the chunks that wait; dropped with them (its captures freed) when they are
     void setEdits(std::shared_ptr<WorldEdits> edits) { edits_ = std::move(edits); }
     // A loaded chunk's biomes as the edits have them now (/fillbiome); reloadChunks() then shows them.
     void refreshBiomes(ChunkPos pos) {
@@ -334,6 +346,11 @@ private:
     };
     // A section's mesh lives in one big shared vertex buffer (the arena) at `arenaBase` (in vertices), so the whole world is
     // drawn with one bound vertex array and no per-section buffer switches.
+    struct SortedQuads {
+        std::vector<std::array<float, 3>> centres;
+        std::vector<std::uint32_t> indices;
+        std::array<float, 3> from{1.0e9f, 0.0f, 0.0f};  // the camera, from the section's corner, when they were sorted
+    };
     struct GpuSection {
         std::uint32_t arenaBase = 0;   // first vertex in the arena
         std::uint32_t arenaVerts = 0;  // vertices reserved there (opaque + cutout + translucent)
@@ -346,6 +363,8 @@ private:
         std::array<int, kFacingGroups> opaqueGroups{}, cutoutGroups{};
         bool lodFar = false;      // built without the leaf faces between leaf blocks (it was far from the player)
         bool lodMatters = false;  // it has such faces: worth building again when it crosses the line
+        float born = -1.0e9f;     // when it first appeared (Chunk Fade)
+        std::shared_ptr<SortedQuads> sorted;  // its see-through quads, when their order matters (Improved Transparency)
         unsigned leftOut = 0;     // the directions (a bit each) it has quads of that are not kept here (facingHidden)
     };
     struct VisibleSection {
@@ -354,6 +373,7 @@ private:
         float distance2;
         int chunkX = 0, chunkZ = 0;
     };
+    void drawSorted(const VisibleSection& v, SortedQuads& quads);
     struct MeshResult {
         SectionKey key;
         std::uint32_t stamp;
@@ -468,6 +488,7 @@ private:
     gl::GLint crackViewProj_ = -1, crackTex_ = -1;
     gl::GLuint crackVao_ = 0, crackVbo_ = 0;
     gl::GLint uViewProj_ = -1, uOffset_ = -1, uFogColor_ = -1, uFogRange_ = -1, uAlphaCut_ = -1, uTex_ = -1, uGamma_ = -1;
+    gl::GLint uFade_ = -1, uRgss_ = -1, uFogSky_ = -1, uFogGlow_ = -1, uFogSun_ = -1;
     gl::GLint uHeldLight_ = -1, uHeldOrigin_ = -1, uHeldOn_ = -1, uEnvFog_ = -1;
     bool underwater_ = false;
     std::array<float, 3> waterFogColor_{};
@@ -487,7 +508,7 @@ private:
     daycycle::Sky skyState_;
     [[nodiscard]] bool lightmapSkyChanged() const;
     std::array<float, 7> lightmapSky_{};  // the sky factor and colour and the ambient light the light map picture was made for
-    float darknessScale_ = 0.0f, darknessBlend_ = 0.0f, lightmapDarkness_ = 0.0f;
+    float darknessScale_ = 0.0f, darknessBlend_ = 0.0f, lightmapDarkness_ = 0.0f, bossDarkness_ = 0.0f, lightmapBoss_ = 0.0f;
     gl::GLint lineViewProj_ = -1;
     gl::GLuint indexBuffer_ = 0;
     gl::GLuint emptyVao_ = 0;
@@ -766,6 +787,12 @@ private:
     std::size_t commandBufferCapacity_ = 0, offsetBufferCapacity_ = 0;  // bytes
     std::vector<IndirectCommand> commands_;
     std::vector<float> commandOffsets_;
+    float fadeSeconds_ = 0.0f;
+    bool improvedFog_ = false, sortTranslucent_ = false;
+    int filtering_ = 0, anisotropy_ = 1, biomeBlend_ = 2;
+    gl::GLuint sortedBuffer_ = 0;
+    [[nodiscard]] static float secondsNow();
+    [[nodiscard]] float fadeOf(const GpuSection& s) const { return fadeSeconds_ <= 0.0f ? 1.0f : std::clamp((secondsNow() - s.born) / fadeSeconds_, 0.0f, 1.0f); }
     gl::GLint uInstanced_ = -1;
 
     // ---- The light map as a 16 x 16 picture (sky light x block light), made again when the Brightness option changes ----------------

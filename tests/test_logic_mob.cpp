@@ -921,6 +921,59 @@ void testDragonPoints() {
     LCHECK(std::count(been.begin(), been.end(), true) >= 8 && farthest < 110.0);
 }
 
+// The dragon's strafe: it comes round by its points, and spits one fireball once it has had the player before it. Its head bites, and what it
+// flies into breaks but for the blocks it leaves be.
+void testDragonStrafe() {
+    installBlockRegistry(BlockRegistry::makeMinimal());
+    const auto stone = blockRegistry().find("stone"), bedrock = blockRegistry().find("bedrock");
+    if (!stone || !bedrock) return;
+    Level level = flatWorld(*stone);
+    MobsHost host;
+    host.surfaceY = [](int, int) { return 0; };
+    float bitten = 0.0f;
+    host.hurtPlayer = [&](float amount, double, double, float) { bitten = std::max(bitten, amount); };
+    int broken = 0;
+    host.setBlock = [&](int x, int y, int z, Block b) { level.setBlock(x, y, z, b), ++broken; };
+    host.blockInTag = [&](const char* tag, Block b) { return std::string_view(tag) == "dragon_immune" && b == *bedrock; };
+    MobTick in;
+    in.level = &level;
+    in.player = {30.5, 0.0, 12.5};
+    in.playerEyeY = 1.62;
+    in.playerTargetable = true;
+    in.difficulty = 2;
+    in.dimension = 2;
+    in.spawnMobs = in.spawnMonsters = false;
+    in.daylightBurns = false;
+    int spat = 0;
+    for (const std::uint64_t seed : {5u, 19u, 41u}) {
+        Mobs mobs(host, seed);
+        Mob* d = mobs.spawn("ender_dragon", -40.0, 78.0, 0.5, true);
+        const int id = d->id;
+        d->burst = 2;
+        bool shot = false;
+        for (int t = 0; t < 1200 && !shot; ++t) {
+            mobs.tick(in);
+            shot = std::any_of(mobs.projectiles().begin(), mobs.projectiles().end(), [](const Projectile& p) { return p.kind == Projectile::Kind::DragonFireball; });
+            if (shot) LCHECK(mobs.find(id)->burst != 2);  // (round again)
+        }
+        spat += shot ? 1 : 0;
+    }
+    LCHECK(spat == 3);
+    Mobs mobs(host, 7);
+    Mob* d = mobs.spawn("ender_dragon", 0.5, 4.0, 0.5, true);
+    d->yaw = 0.0f;
+    const Aabb head = dragonPartBox(*d, 0), wing = dragonPartBox(*d, 3);
+    LCHECK(std::abs(head.minZ - 6.5) < 1.0e-6 && std::abs(head.minX) < 1.0e-6 && std::abs(std::abs(wing.minX + 1.5) - 4.5) < 1.0e-6);
+    d->burst = 1;
+    in.player = {0.5, 4.0, 7.0};
+    level.setBlock(0, 5, 2, *stone);
+    level.setBlock(1, 5, 2, *bedrock);
+    in.mobGriefing = true;
+    bitten = 0.0f, broken = 0;
+    mobs.tick(in);
+    LCHECK(bitten == 10.0f && broken >= 1 && blockRegistry().isAir(level.block(0, 5, 2)) && level.block(1, 5, 2) == *bedrock);
+}
+
 // The dragon's landing: from the approach it sits on the portal, breathes clouds of dragon's breath at the player, and takes off.
 void testDragonPerch() {
     installBlockRegistry(BlockRegistry::makeMinimal());

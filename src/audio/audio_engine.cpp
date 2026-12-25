@@ -313,12 +313,24 @@ void AudioEngine::setSoundPitch(std::uint64_t id, float pitch) {
     }
 }
 
-void AudioEngine::setSoundPan(std::uint64_t id, float pan) {
+void AudioEngine::setSoundPan(std::uint64_t id, float pan, float behind) {
     if (id == 0) return;
-    pan = std::clamp(pan, -1.0f, 1.0f) * 0.8f;  // (the far ear still hears some of it)
+    pan = std::clamp(pan, -1.0f, 1.0f);
+    const float side = pan;
+    pan *= 0.8f;  // (the far ear still hears some of it)
     std::lock_guard<std::mutex> lock(mutex_);
     for (Voice& v : voices_) {
-        if (v.id == id) v.left = std::sqrt(1.0f - pan), v.right = std::sqrt(1.0f + pan);  // (as loud in all, wherever it is)
+        if (v.id != id) continue;
+        v.shaped = directional_.load();
+        if (v.shaped) {  // (the head is 0.65 ms wide to sound; its shadow takes the high notes)
+            pan = side * 0.5f;
+            for (int ear = 0; ear < 2; ++ear) {
+                const float far = std::max(0.0f, ear == 0 ? side : -side);
+                v.late[ear] = far * 0.00065f * static_cast<float>(sampleRate_.load());
+                v.open[ear] = (1.0f - 0.75f * far) * (1.0f - 0.45f * std::clamp(behind, 0.0f, 1.0f));
+            }
+        }
+        v.left = std::sqrt(1.0f - pan), v.right = std::sqrt(1.0f + pan);  // (as loud in all, wherever it is)
     }
 }
 
@@ -395,6 +407,14 @@ void AudioEngine::mixVoice(Voice& voice, float* out, int frames, bool& finished)
             right = s(i0 * 2 + 1) + (s(i1 * 2 + 1) - s(i0 * 2 + 1)) * frac;
         } else {
             left = right = s(i0) + (s(i1) - s(i0)) * frac;
+            if (voice.shaped && !streamed) {
+                for (int ear = 0; ear < 2; ++ear) {
+                    const double back = voice.position - static_cast<double>(voice.late[ear]) * voice.step;
+                    const float now = voice.late[ear] == 0.0f ? left : back < 0.0 ? 0.0f : s(static_cast<std::size_t>(back));
+                    voice.heard[ear] += (now - voice.heard[ear]) * voice.open[ear];
+                }
+                left = voice.heard[0], right = voice.heard[1];
+            }
         }
         out[i * 2] += left * gainLeft;
         out[i * 2 + 1] += right * gainRight;

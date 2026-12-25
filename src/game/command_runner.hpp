@@ -29,6 +29,8 @@
 
 namespace falcon {
 
+StorageKind blockEntityKindOf(std::string_view name);  // (game_commands.cpp)
+
 namespace {
 inline constexpr const char* kSection = "\xC2\xA7";
 
@@ -107,19 +109,23 @@ struct CommandRunner {
     struct Frame {
         bool done = false, ok = true;
         int value = 0, depth = 0;
+        std::string* said = nullptr;  // (a command block's: where the last thing said goes)
     };
     Frame* frame = nullptr;
     std::string providerError;
     int result = 1;       // the command's result (/execute store result): 1 unless the command says
     bool failed = false;  // the command failed (fail() was called)
+    bool keepJigsaws = false, withEntities = true;  // (placeMade: a jigsaw block's Keep Jigsaws, a structure block's Include Entities)
 
     // ---- output ----
     void say(const std::string& text) {
+        if (frame != nullptr && frame->said != nullptr) *frame->said = text;
         if (frame == nullptr && s.gameRuleOn("send_command_feedback")) s.addChatMessage(text);
     }
     void tell(const std::string& text) { s.addChatMessage(text); }  // what is said to the player (/say, /tellraw), whatever the feedback rule
     void fail(const std::string& text) {
         failed = true;
+        if (frame != nullptr && frame->said != nullptr) *frame->said = std::string(kSection) + "c" + text;
         if (frame == nullptr) s.addChatMessage(std::string(kSection) + "c" + text);
     }
     [[nodiscard]] std::string tr(const std::string& key, const std::vector<std::string>& values = {}) const { return fill(s.services_.language.get(key), values); }

@@ -76,6 +76,11 @@ private:
     [[nodiscard]] int sampleCount(const nlohmann::json& provider, Context& c) const;
 
     std::filesystem::path root_;
+
+public:
+    std::filesystem::path pack;  // a data pack whose tables take the place of the game's (an experiment); empty: none
+
+private:
     const BlockRegistry& registry_;
     mutable std::unordered_map<std::string, std::shared_ptr<nlohmann::json>> tables_;
     mutable std::unordered_map<std::string, std::shared_ptr<nlohmann::json>> predicates_;

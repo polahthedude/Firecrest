@@ -92,7 +92,15 @@ void GameSession::tickTrialSpawners() {
     if (ready_) {  // (TrialSpawner.tickClient: its flames and smoke every tick, near the player)
         for (const auto& [pos, t] : trialSpawners_) {
             const double dx = player_.x - pos[0], dy = player_.y - pos[1], dz = player_.z - pos[2];
-            if (dx * dx + dy * dy + dz * dz < 48.0 * 48.0) particles_.animateTick(renderer_, pos[0], pos[1], pos[2]);
+            if (dx * dx + dy * dy + dz * dz >= 48.0 * 48.0) continue;
+            particles_.animateTick(renderer_, pos[0], pos[1], pos[2]);
+            const Block b = renderer_.level().block(pos[0], pos[1], pos[2]);
+            if (registry_->type(b).name != "trial_spawner") continue;
+            const std::string_view state = registry_->get(b, "trial_spawner_state");
+            if ((state != "waiting_for_players" && state != "active") || randomFloat() > 0.02f) continue;  // (it hums while it may still call something)
+            const std::array<double, 3> at = {pos[0] + 0.5, pos[1] + 0.5, pos[2] + 0.5};
+            const float volume = randomFloat() * 0.25f + 0.75f, pitch = randomFloat() + 0.5f;
+            playWorldSound(registry_->get(b, "ominous") == "true" ? "block.trial_spawner.ambient_ominous" : "block.trial_spawner.ambient", SoundSource::Blocks, volume, pitch, &at);
         }
         for (auto& [pos, t] : trialSpawners_) {  // (and the mob in its cage turns, faster the sooner the next one comes)
             t.spinO = t.spin;
@@ -154,7 +162,6 @@ void GameSession::tickTrialSpawners() {
             if (bad >= 0) {
                 (void)effects_.remove("bad_omen");
                 addEffect({"trial_omen", 0, 18000 * (bad + 1), true});
-                playWorldSound("event.mob_effect.trial_omen", SoundSource::Players, 1.0f, 1.0f);
             }
             for (const int id : t.mobs) {
                 if (const Mob* m = mobSim_->find(id); m != nullptr && !m->dead()) {
@@ -348,8 +355,26 @@ void GameSession::renderShownItems(const std::array<double, 3>& camPos) {
     if (!shown.empty()) hand_.renderGroundItems(renderer_, renderer_.viewProjection(), camPos, shown, partialTick_);
 }
 
+// VaultConfig: the vault's own (its template's or /setblock's `config`), and what it leaves out by the block's `ominous` state.
+GameSession::VaultRules GameSession::vaultRules(const std::array<int, 3>& pos, bool ominous) {
+    VaultRules r;
+    r.loot = ominous ? "chests/trial_chambers/reward_ominous" : "chests/trial_chambers/reward";
+    r.key = ominous ? "ominous_trial_key" : "trial_key";
+    const BlockStorage* s = storages_.find(pos);
+    if (const NbtTag* c = s != nullptr && s->kind == StorageKind::Vault ? s->data.get("config") : nullptr; c != nullptr) {
+        if (const std::string t = c->getString("loot_table"); !t.empty()) r.loot = plainId(t);
+        if (const NbtTag* k = c->get("key_item")) {
+            if (const std::string id = k->getString("id"); !id.empty()) r.key = plainId(id);
+        }
+        r.shown = plainId(c->getString("override_loot_table_to_display"));
+        r.near = c->getDouble("activation_range", r.near);
+        r.far = std::max(r.near, c->getDouble("deactivation_range", r.far));
+    }
+    if (r.shown.empty()) r.shown = r.loot;
+    return r;
+}
+
 // VaultBlockEntity.tryInsertKey: the key is taken, the reward rolled, and the vault remembers the player.
-// ponytail: the reward is read from the block's `ominous` state, not the vault's own config (only a hand-edited one differs).
 bool GameSession::useVault(int x, int y, int z) {
     const Block b = renderer_.level().block(x, y, z);
     if (registry_->type(b).name != "vault" || !loot_) return false;
@@ -357,15 +382,16 @@ bool GameSession::useVault(int x, int y, int z) {
     const bool ominous = registry_->get(b, "ominous") == "true";
     ItemStack& held = inventory_.selectedItem();
     const std::array<int, 3> pos = {x, y, z};
+    const VaultRules rules = vaultRules(pos, ominous);
     const std::array<double, 3> at = {x + 0.5, y + 0.5, z + 0.5};
-    const VaultUse use = vaultUse(held.isEmpty() ? std::string_view() : std::string_view(held.type().name), ominous, vaultsUsed_.contains(pos));
+    const VaultUse use = vaultUse(held.isEmpty() ? std::string_view() : std::string_view(held.type().name), ominous, vaultsUsed_.contains(pos), rules.key);
     if (use == VaultUse::Pass || state == "unlocking" || state == "ejecting") return use != VaultUse::Pass;
     if (use == VaultUse::WrongKey) {
         playWorldSound("block.vault.insert_item_fail", SoundSource::Blocks, 1.0f, 1.0f, &at);
     } else if (use == VaultUse::Rewarded) {
         playWorldSound("block.vault.reject_rewarded_player", SoundSource::Blocks, 1.0f, 1.0f, &at);
     } else {
-        std::vector<ItemStack> items = loot_->rollTable(ominous ? "chests/trial_chambers/reward_ominous" : "chests/trial_chambers/reward", rng_, false);
+        std::vector<ItemStack> items = loot_->rollTable(rules.loot, rng_, false);
         std::erase_if(items, [](const ItemStack& s) { return s.isEmpty(); });
         if (items.empty()) return true;  // (no table to roll: the key is kept)
         if (!creative()) {
@@ -401,7 +427,7 @@ void GameSession::tickVaults() {
                     if (registry_->type(b).name != "vault" || vaults_.contains(pos)) continue;
                     if (registry_->get(b, "vault_state") != "inactive") {  // (left open, unlocking or giving out when the world was left)
                         vaults_[pos] = {};
-                    } else if (!vaultsUsed_.contains(pos) && near(pos, 4.0)) {
+                    } else if (!vaultsUsed_.contains(pos) && near(pos, vaultRules(pos, registry_->get(b, "ominous") == "true").near)) {
                         vaults_[pos] = {};
                         setBlock(x, y, z, registry_->with(b, "vault_state", "active"));
                         const std::array<double, 3> at = {x + 0.5, y + 0.5, z + 0.5};
@@ -424,9 +450,10 @@ void GameSession::tickVaults() {
             playWorldSound(sound, SoundSource::Blocks, 1.0f, 1.0f, &at);
         };
         if (state == "active") {
-            if (near(pos, 4.5) && !vaultsUsed_.contains(pos)) {
+            const VaultRules rules = vaultRules(pos, registry_->get(b, "ominous") == "true");
+            if (near(pos, rules.far) && !vaultsUsed_.contains(pos)) {
                 if (loot_ && (gameTime_ % 20 == 0 || v.shown.isEmpty())) {  // (cycleDisplayItemFromLootTable: one of a roll of its rewards)
-                    std::vector<ItemStack> roll = loot_->rollTable(registry_->get(b, "ominous") == "true" ? "chests/trial_chambers/reward_ominous" : "chests/trial_chambers/reward", rng_, false);
+                    std::vector<ItemStack> roll = loot_->rollTable(rules.shown, rng_, false);
                     std::erase_if(roll, [](const ItemStack& s) { return s.isEmpty(); });
                     if (!roll.empty()) v.shown = roll[rng_() % roll.size()];
                 }

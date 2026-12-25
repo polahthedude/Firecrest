@@ -96,6 +96,7 @@ Redstone::Redstone(const Level& level, Host host, std::uint32_t seed) : level_(l
         else if (n == "hopper") k = kHopper;
         else if (n == "dropper" || n == "dispenser") k = kDispenser;
         else if (n == "crafter") k = kCrafter;
+        else if (endsWith(n, "command_block") || n == "structure_block") k = kMaster;
         else if (n == "tripwire_hook") k = kHook;
         else if (n == "tripwire") k = kTripwire;
         else if (n == "target") k = kTarget;
@@ -720,7 +721,7 @@ void Redstone::placed(int x, int y, int z, Block b, bool moved) {
         case kTarget:
             if (registry_.get(b, "power") != "0" && !scheduled(x, y, z, b)) set(x, y, z, registry_.with(b, "power", "0"), kNoShapes);
             return;
-        case kHopper: case kBulb: case kTnt: evaluate(x, y, z, source); return;
+        case kHopper: case kBulb: case kTnt: case kMaster: evaluate(x, y, z, source); return;
         case kLamp: case kDoor: case kIronDoor: case kTrapdoor: case kIronTrapdoor: case kGate: case kSkull:  // (put down where there is power, it comes on or open)
             if (!moved) evaluate(x, y, z, source);
             return;
@@ -969,6 +970,9 @@ void Redstone::evaluate(int x, int y, int z, int source) {
         case kNoteBlock:
             checkNoteBlock(x, y, z, b);
             return;
+        case kMaster:
+            if (host_.masterPower) host_.masterPower(x, y, z, hasNeighborSignal(x, y, z));
+            return;
         case kBell: {  // BellBlock.neighborChanged: a rising edge rings it
             const bool power = hasNeighborSignal(x, y, z);
             if (power == isTrue(b, "powered")) return;
@@ -1153,6 +1157,7 @@ void Redstone::runScheduled(int x, int y, int z) {
             return;
         case kDispenser:
         case kCrafter:
+        case kMaster:
             if (host_.dispense) host_.dispense(x, y, z);
             return;
         case kStoneButton:

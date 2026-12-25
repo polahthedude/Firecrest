@@ -80,6 +80,7 @@ void GameOptions::save(OptionsFile& f) const {
     f.set("hideSplashTexts", hideSplashTexts);
     keyBindings.save(f);
     f.set("skipMultiplayerWarning", skipMultiplayerWarning);
+    f.set("tutorialStep", tutorialStep);
     f.set("lastServer", lastServer);
     f.set("narratorHotkey", narratorHotkey);
     f.set("rotateWithMinecart", rotateWithMinecart);
@@ -113,6 +114,7 @@ void GameOptions::save(OptionsFile& f) const {
     f.set("cutoutLeaves", cutoutLeaves);
     f.set("dynamicLights", dynamicLights);
     f.set("improvedTransparency", improvedTransparency);
+    f.set("improvedFog", improvedFog);
     f.set("textureFiltering", static_cast<int>(textureFiltering));
     f.set("maxAnisotropyBit", maxAnisotropyBit);
     f.set("weatherRadius", weatherRadius);
@@ -232,6 +234,7 @@ void GameOptions::load(const OptionsFile& f) {
     keyBindings.load(f);
 #endif
     skipMultiplayerWarning = f.getBool("skipMultiplayerWarning", skipMultiplayerWarning);
+    tutorialStep = f.getString("tutorialStep", tutorialStep);
     lastServer = f.getString("lastServer", lastServer);
     narratorHotkey = f.getBool("narratorHotkey", narratorHotkey);
     rotateWithMinecart = f.getBool("rotateWithMinecart", rotateWithMinecart);
@@ -270,6 +273,7 @@ void GameOptions::load(const OptionsFile& f) {
     cutoutLeaves = f.getBool("cutoutLeaves", cutoutLeaves);
     dynamicLights = f.getBool("dynamicLights", dynamicLights);
     improvedTransparency = f.getBool("improvedTransparency", improvedTransparency);
+    improvedFog = f.getBool("improvedFog", improvedFog);
     textureFiltering = readEnum(f, "textureFiltering", textureFiltering, 3);
     maxAnisotropyBit = std::clamp(f.getInt("maxAnisotropyBit", maxAnisotropyBit), 1, 3);
     weatherRadius = std::clamp(f.getInt("weatherRadius", weatherRadius), 3, 10);

@@ -58,7 +58,11 @@ BlockLoot::~BlockLoot() = default;
 
 const json* BlockLoot::table(const std::string& path) const {
     auto it = tables_.find(path);
-    if (it == tables_.end()) it = tables_.emplace(path, readJson(root_ / "data" / "minecraft" / "loot_table" / (path + ".json"))).first;
+    if (it == tables_.end()) {
+        const std::filesystem::path file = std::filesystem::path("data") / "minecraft" / "loot_table" / (path + ".json");
+        std::error_code ec;
+        it = tables_.emplace(path, readJson((!pack.empty() && std::filesystem::exists(pack / file, ec) ? pack : root_) / file)).first;
+    }
     return it->second.get();
 }
 

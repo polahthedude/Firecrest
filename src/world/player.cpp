@@ -33,7 +33,7 @@ Block Player::inBlockState() {
     return inBlock_;
 }
 
-Aabb Player::boundingBox() const { return makeBox(x, y, z, dimensionsOf(pose_)); }
+Aabb Player::boundingBox() const { return makeBox(x, y, z, dimensionsOf(pose_, attributes.scale)); }
 
 void Player::collectColliders(const Aabb& box, std::vector<Collider>& out) const {
     forEachCollider<Collider>(*level_, box, [&](const Collider& c) {
@@ -66,7 +66,7 @@ bool Player::isFree(double dx, double dy, double dz) const {
     return true;
 }
 
-bool Player::canFitIn(PlayerPose p) const { return noCollision(makeBox(x, y, z, dimensionsOf(p)).deflated(1.0E-7)); }
+bool Player::canFitIn(PlayerPose p) const { return noCollision(makeBox(x, y, z, dimensionsOf(p, attributes.scale)).deflated(1.0E-7)); }
 
 // Level.findSupportingBlock: of the blocks the probe touches, the one whose middle is closest to the player; a tie goes
 // to the one with the larger (y, z, x).
@@ -539,7 +539,7 @@ void Player::baseTick() {
 void Player::setPose(PlayerPose p) {
     if (p == pose_) return;
     pose_ = p;
-    eyeHeight_ = dimensionsOf(p).eye;  // refreshDimensions: the body changes at once; the camera eases
+    eyeHeight_ = dimensionsOf(p, attributes.scale).eye;  // refreshDimensions: the body changes at once; the camera eases
 }
 
 // Player.updatePlayerPose: crouch while shift is held (or while there is no room to stand), swim when swimming, and
@@ -565,6 +565,7 @@ void Player::updatePlayerPose() {
 void Player::tick(const PlayerInput& input, const Level& level) {
     level_ = &level;
     // Camera.tick: the camera's eye height eases halfway to the body's every tick.
+    if (sized_ != attributes.scale) sized_ = attributes.scale, eyeHeight_ = dimensionsOf(pose_, sized_).eye;
     cameraEyeHeightOld_ = cameraEyeHeight_;
     cameraEyeHeight_ += (eyeHeight_ - cameraEyeHeight_) * 0.5f;
     // Entity.commonTick: remember where we were.

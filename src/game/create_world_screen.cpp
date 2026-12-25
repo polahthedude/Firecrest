@@ -1,4 +1,6 @@
 #include "falcon/game/create_world_screen.hpp"
+#include "falcon/game/progress_screens.hpp"
+#include "falcon/game/world_customize_screens.hpp"
 #include "falcon/util/log.hpp"
 
 #include "falcon/util/text_util.hpp"
@@ -170,10 +172,9 @@ CycleButton& CreateWorldScreen::addToggle(const Rect& rect, bool on, std::functi
 
 void CreateWorldScreen::init() {
     layout_ = computeCreateWorldLayout(width_, height_);
-    if (consoleStyle) {  // LCE's: two tabs over one panel, Create at its foot (B cancels; the More tab's screens do not exist here)
+    if (consoleStyle) {  // LCE's: tabs over one panel, Create at its foot (B cancels)
         const Rect f = consoleFrame();
-        tab_ = std::min(tab_, static_cast<int>(kWorldTab));
-        addConsoleTabs(f, {text("createWorld.tab.game.title"), text("createWorld.tab.world.title")}, tab_, [this](int tab) { requestTab(tab, true); });
+        addConsoleTabs(f, {text("createWorld.tab.game.title"), text("createWorld.tab.world.title"), text("createWorld.tab.more.title")}, tab_, [this](int tab) { requestTab(tab, true); });
         addButton(text("selectWorld.create"), {f.x + 12, f.y + f.height - 30, f.width - 24, 20}, [this] { create(); });
         contentStart_ = widgets_.size();
         buildContent();
@@ -198,7 +199,6 @@ void CreateWorldScreen::buildContent() {
     nameEdit_ = nullptr;
     modeButton_ = difficultyButton_ = cheatsButton_ = typeButton_ = structuresButton_ = bonusChestButton_ = nullptr;
     customizeButton_ = nullptr;
-    customizeLocked_ = nullptr;
 
     if (consoleStyle) {
         buildConsoleTab();
@@ -231,13 +231,15 @@ void CreateWorldScreen::buildConsoleTab() {
         y += kTick + 1;
         return button;
     };
+    if (tab_ == kMoreTab) return addMoreButtons({x, y, w, 20}, 24);
     if (tab_ == kWorldTab) {
         box("selectWorld.enterSeed", settings_.seedText, [this](const std::string& value) { settings_.seedText = value; });
         addLabel(text("selectWorld.seedInfo"), x, y - 2, kConsoleLabel);
         y += 11;
-        typeButton_ = &addCycle({x, y, w, kBar}, 5, static_cast<int>(settings_.type),
+        typeButton_ = &addCycle({x, y, w - 84, kBar}, 5, static_cast<int>(settings_.type),
                                 [this](int i) { return optionLabel("selectWorld.mapType", text(std::string("generator.minecraft.") + kTypeIds[i])); },
                                 [this](int i) { settings_.type = static_cast<NewWorldType>(i); });
+        customizeButton_ = &addButton(text("selectWorld.customizeType"), {x + w - 80, y - 1, 80, kBar + 2}, [this] { customize(); });
         y += kBarStep;
         structuresButton_ = &tick("selectWorld.mapFeatures", settings_.generateStructures, [this](bool on) { settings_.generateStructures = on; });
         bonusChestButton_ = &tick("selectWorld.bonusItems", settings_.effectiveBonusChest(), [this](bool on) { settings_.bonusChest = on; });
@@ -286,12 +288,7 @@ void CreateWorldScreen::buildWorldTab(const Rect& g) {
                             [this](int i) { return optionLabel("selectWorld.mapType", text(std::string("generator.minecraft.") + kTypeIds[i])); },
                             [this](int i) { settings_.type = static_cast<NewWorldType>(i); });
 
-    // Customize opens the Superflat / Single Biome editors in the game. Neither editor exists here: for
-    // those two types the button is shown padlocked, for every other type it is the plain grey button.
-    const Rect customize{g.x + 160, g.y, 150, 20};
-    customizeButton_ = &addButton(text("selectWorld.customizeType"), customize);
-    customizeButton_->active = false;
-    customizeLocked_ = &addLockedButton(text("selectWorld.customizeType"), customize);
+    customizeButton_ = &addButton(text("selectWorld.customizeType"), {g.x + 160, g.y, 150, 20}, [this] { customize(); });  // (Superflat's and Single Biome's editors)
 
     addLabel(text("selectWorld.enterSeed"), g.x, g.y + 28);
     auto& seed = addEditBox({g.x, g.y + 41, 308, 20}, text("selectWorld.seedInfo"), 32);
@@ -308,10 +305,24 @@ void CreateWorldScreen::buildWorldTab(const Rect& g) {
 }
 
 void CreateWorldScreen::buildMoreTab(const Rect& g) {
-    // Game Rules, Experiments and Data Packs lead to screens this client does not have.
-    addLockedButton(text("selectWorld.gameRules"), {g.x, g.y, 210, 20});
-    addLockedButton(text("selectWorld.experiments"), {g.x, g.y + 28, 210, 20});
-    addLockedButton(text("selectWorld.dataPacks"), {g.x, g.y + 56, 210, 20});
+    addMoreButtons({g.x, g.y, 210, 20}, 28);
+}
+
+void CreateWorldScreen::addMoreButtons(Rect at, int step) {
+    addButton(text("selectWorld.gameRules"), at, [this] { navigator_.push(std::make_unique<GameRulesScreen>(navigator_, services_, &settings_.gameRules)); });
+    at.y += step;
+    addButton(text("selectWorld.experiments"), at, [this] { navigator_.push(std::make_unique<NewWorldPacksScreen>(navigator_, services_, settings_, true)); });
+    at.y += step;
+    addButton(text("selectWorld.dataPacks"), at, [this] { navigator_.push(std::make_unique<NewWorldPacksScreen>(navigator_, services_, settings_, false)); });
+}
+
+void CreateWorldScreen::customize() {
+    if (settings_.type == NewWorldType::Superflat) {
+        const FlatSettings now = settings_.flat.empty() ? FlatSettings{} : FlatSettings::parse(settings_.flat, [](const std::string&) { return true; });
+        navigator_.push(std::make_unique<FlatLayersScreen>(navigator_, services_, now, [this](const FlatSettings& s) { settings_.flat = s.text(); }));
+    } else if (settings_.type == NewWorldType::SingleBiome) {
+        navigator_.push(std::make_unique<SingleBiomeScreen>(navigator_, services_, settings_.singleBiome, [this](const std::string& biome) { settings_.singleBiome = biome; }));
+    }
 }
 
 void CreateWorldScreen::refresh() {
@@ -339,10 +350,9 @@ void CreateWorldScreen::refresh() {
         typeButton_->setValues(5, static_cast<int>(settings_.type));
         typeButton_->tooltip = settings_.type == NewWorldType::Amplified ? text("generator.minecraft.amplified.info") : "";
     }
-    if (customizeButton_ != nullptr && customizeLocked_ != nullptr) {
+    if (customizeButton_ != nullptr) {
         const bool hasEditor = settings_.type == NewWorldType::Superflat || settings_.type == NewWorldType::SingleBiome;
-        customizeButton_->visible = !hasEditor;
-        customizeLocked_->visible = hasEditor;
+        customizeButton_->active = hasEditor;
     }
     if (structuresButton_ != nullptr) {
         structuresButton_->setValues(2, settings_.generateStructures ? 0 : 1);

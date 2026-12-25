@@ -1147,10 +1147,10 @@ void StructureSystem::placeStep(int step, DecorationRegion& region, WorldgenRand
     }
 }
 
-std::shared_ptr<const StructureStart> StructureSystem::jigsawAt(const std::string& pool, const std::string& target, int depth, const std::array<int, 3>& at, StructureContext& context) const {
+std::shared_ptr<const StructureStart> StructureSystem::jigsawAt(const std::string& pool, const std::string& target, int depth, const std::array<int, 3>& at, StructureContext& context, bool keepJigsaws) const {
     Impl::Structure def;
     auto jigsaw = std::make_shared<JigsawDef>();
-    jigsaw->startPool = pool, jigsaw->startJigsaw = target, jigsaw->maxDepth = depth, jigsaw->maxHorizontal = 128;
+    jigsaw->startPool = pool, jigsaw->startJigsaw = target, jigsaw->maxDepth = depth, jigsaw->maxHorizontal = 128, jigsaw->keepJigsaws = keepJigsaws;
     def.kind = Impl::Kind::Jigsaw;
     def.jigsaw = std::move(jigsaw);
     context.anyBiome = true;
@@ -1161,6 +1161,41 @@ std::shared_ptr<const StructureStart> StructureSystem::jigsawAt(const std::strin
     start->box = start->pieces[0]->box;
     for (const auto& piece : start->pieces) start->box.encapsulate(piece->box);
     return start;
+}
+
+void StructureSystem::useWorldTemplates(const std::filesystem::path& generated) const {
+    std::lock_guard<std::mutex> lock(impl_->templateMutex);
+    impl_->worldTemplates = generated;
+}
+
+void StructureSystem::forgetTemplate(const std::string& name) const {
+    std::lock_guard<std::mutex> lock(impl_->templateMutex);
+    const auto it = impl_->templates.find(name);
+    if (it == impl_->templates.end()) return;
+    impl_->templateBytes -= std::min(impl_->templateBytes, it->second.bytes);
+    impl_->templateUse.erase(it->second.use);
+    impl_->templates.erase(it);
+}
+
+std::optional<std::array<int, 3>> StructureSystem::templateSize(const std::string& name) const {
+    const auto t = impl_->templateNamed(name);
+    return t->palettes.empty() ? std::nullopt : std::optional(t->size);
+}
+
+void StructureSystem::templateData(const std::string& name, const std::array<int, 3>& at, int rotation, int mirror, const std::function<void(const std::array<int, 3>&, const NbtTag&)>& block,
+                                   const std::function<void(const std::array<double, 3>&, const NbtTag&)>& entity) const {
+    const auto t = impl_->templateNamed(name);
+    if (t->palettes.empty()) return;
+    const std::vector<TemplateBlock>& blocks = t->palettes.front();
+    for (std::size_t i = blocks.size() - t->nbts.front().size(); i < blocks.size(); ++i) {
+        const auto data = t->nbtOf(0, i);
+        const auto p = sdetail::transformPos(blocks[i].at(), mirror, rotation, {});
+        if (data) block({at[0] + p[0], at[1] + p[1], at[2] + p[2]}, *data);
+    }
+    for (const TemplateEntity& e : t->entities) {
+        const auto p = sdetail::transformPos(e.pos, mirror, rotation, {});
+        if (e.nbt) entity({at[0] + p[0] + 0.5, static_cast<double>(at[1] + p[1]), at[2] + p[2] + 0.5}, *e.nbt);
+    }
 }
 
 std::shared_ptr<const StructureStart> StructureSystem::templateAt(const std::string& name, const std::array<int, 3>& at, int rotation, int mirror, float integrity) const {

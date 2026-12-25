@@ -47,7 +47,10 @@ public:
         }
     }
     void setPitch(std::uint64_t voice, float pitch) { engine_.setSoundPitch(voice, pitch); }
-    void setPan(std::uint64_t voice, float pan) { engine_.setSoundPan(voice, pan); }
+    void setPan(std::uint64_t voice, float pan, float behind = 0.0f) {
+        engine_.setDirectional(options_.directionalAudio);
+        engine_.setSoundPan(voice, pan, behind);
+    }
     void stop(std::uint64_t voice) { engine_.stopSound(voice); }
     [[nodiscard]] bool active(std::uint64_t voice) const { return engine_.isSoundActive(voice); }
     // SoundManager.stop(sound, source) (/stopsound): the playing sounds of an event ("" any) in a source (none: any); music too when it

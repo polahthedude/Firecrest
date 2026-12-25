@@ -256,7 +256,7 @@ public:
     [[nodiscard]] static std::unique_ptr<BiomeSource> createNether(std::shared_ptr<const BiomeRegistry> registry, const NoiseRouter& router, std::int64_t seed, std::string& error);
     [[nodiscard]] static std::unique_ptr<BiomeSource> createEnd(std::shared_ptr<const BiomeRegistry> registry, const NoiseRouter& router, std::int64_t seed, std::string& error);
     // One biome everywhere (the "single biome" world type / ns:fixed).
-    [[nodiscard]] static std::unique_ptr<BiomeSource> createFixed(std::shared_ptr<const BiomeRegistry> registry, BiomeId biome, std::int64_t seed);
+    [[nodiscard]] static std::unique_ptr<BiomeSource> createFixed(std::shared_ptr<const BiomeRegistry> registry, BiomeId biome, std::int64_t seed, const NoiseRouter* router = nullptr);
 
     [[nodiscard]] const BiomeRegistry& registry() const { return *registry_; }
     [[nodiscard]] const std::shared_ptr<const BiomeRegistry>& registryPtr() const { return registry_; }

@@ -212,6 +212,11 @@ void flatten(const NbtTag& c, TextSpan style, StyledText& out, int depth) {
     flag("italic", style.italic);
     flag("underlined", style.underlined);
     flag("strikethrough", style.strikethrough);
+    if (const NbtTag* click = field(c, "click_event"); click != nullptr && click->type == NbtTag::Type::Compound) {
+        for (const char* key : {"url", "command", "value"}) {
+            if (const NbtTag* value = field(*click, key); value != nullptr && value->type == NbtTag::Type::String) style.click = clickOf(click->getString("action"), value->text);
+        }
+    }
     TextSpan own = style;
     if (const NbtTag* text = field(c, "text"); text != nullptr && text->type == NbtTag::Type::String) own.text = text->text;
     else if (const NbtTag* tr = field(c, "translate"); tr != nullptr && tr->type == NbtTag::Type::String) own.text = translated(c, tr->text);

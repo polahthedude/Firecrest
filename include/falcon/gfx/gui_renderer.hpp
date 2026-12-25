@@ -25,6 +25,9 @@ public:
     [[nodiscard]] int guiScale() const { return guiScale_; }
     // Re-applies the GUI GL state after something else (e.g. the panorama) changed it.
     void restoreState();
+    void size(int& width, int& height) const {  // the screen in GUI units
+        width = framebufferWidth_ / guiScale_, height = framebufferHeight_ / guiScale_;
+    }
     void flush();
     void end();
 

@@ -833,10 +833,11 @@ std::unique_ptr<BiomeSource> BiomeSource::createEnd(std::shared_ptr<const BiomeR
     return s;
 }
 
-std::unique_ptr<BiomeSource> BiomeSource::createFixed(std::shared_ptr<const BiomeRegistry> registry, BiomeId biome, std::int64_t seed) {
+std::unique_ptr<BiomeSource> BiomeSource::createFixed(std::shared_ptr<const BiomeRegistry> registry, BiomeId biome, std::int64_t seed, const NoiseRouter* router) {
     std::unique_ptr<BiomeSource> s(new BiomeSource());
     s->registry_ = std::move(registry);
     s->fixed_ = biome;
+    s->router_ = router;
     s->seed_ = seed;
     s->zoomSeed_ = obfuscateSeed(seed);
     s->id_ = g_nextSourceId.fetch_add(1);

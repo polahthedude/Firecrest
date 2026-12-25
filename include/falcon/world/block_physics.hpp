@@ -87,6 +87,7 @@ public:
         std::function<void(int, int, int)> infestedBreak;  // an infested block broke in a blast: its silverfish comes out there (InfestedBlock.spawnAfterBreak)
         std::function<long long()> dayTime;
         std::function<int()> difficulty;                    // 0 peaceful .. 3 hard: fire catches faster the harder it is (none: normal)
+        std::function<bool()> inTheEnd;                      // (bedrock burns for ever there: #infiniburn_end)
         std::function<bool(int, int, int)> dampBiome;       // gameplay/increased_fire_burnout there: what burns goes sooner and fire catches half as easily
         std::function<void(int, int, int)> portalTick;  // a random tick of a nether portal's block
         std::function<bool(int, int, int)> rainingAt;                                             // Level.isRainingAt (fire goes out, farmland stays wet)                                              // a sapling at x, y, z grows its tree (TreeGrower); false: it could not
@@ -155,6 +156,8 @@ public:
     // The game rule randomTickSpeed (3): how many blocks of each section get a random tick every game tick.
     void setRandomTickSpeed(int speed) { randomTickSpeed_ = std::max(0, speed); }
     [[nodiscard]] int randomTickSpeed() const { return randomTickSpeed_; }
+
+    void frostedIceGone(int x, int y, int z);  // a piece of frosted ice there has gone: its lone neighbours melt
 
 private:
     void schedule(int x, int y, int z, int delay);

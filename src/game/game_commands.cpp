@@ -7,18 +7,22 @@
 
 namespace falcon {
 
-namespace {
 // The block entity a block keeps its data in: a container's, or a sign's, a banner's, a pot's (what /data and /setblock reach).
-StorageKind blockEntityKind(std::string_view name) {
+StorageKind blockEntityKindOf(std::string_view name) {
     if (const StorageKind k = storageKindOf(name); k != StorageKind::None) return k;
     if (name.ends_with("_sign")) return StorageKind::Sign;
     if (name.ends_with("_banner")) return StorageKind::Banner;
     if (name == "spawner") return StorageKind::Spawner;
     if (name == "campfire" || name == "soul_campfire") return StorageKind::Campfire;
+    if (name == "player_head" || name == "player_wall_head") return StorageKind::Skull;
+    if (name == "vault") return StorageKind::Vault;
+    if (name.ends_with("command_block")) return StorageKind::Command;
+    if (name == "structure_block") return StorageKind::Structure;
+    if (name == "jigsaw") return StorageKind::Jigsaw;
     return name == "decorated_pot" ? StorageKind::Pot : StorageKind::None;
 }
 
-
+namespace {
 // The game rules the game has, with the values a new world starts with.
 const std::map<std::string, std::string>& gameRuleDefaults() {
     static const std::map<std::string, std::string> rules = {
@@ -84,7 +88,7 @@ void CommandRunner::run() {
     if (command == "kill") return kill();
     if (command == "tag") return tagCommand();
     if (command == "team") return teamCommand();
-    if (command == "data" && !(has("get") && has("block") && find("path") == nullptr)) return dataCommand();
+    if (command == "data") return dataCommand();
     if (command == "gamemode") return gamemode();
     if (command == "defaultgamemode") {
         const std::string mode = arg("gamemode");
@@ -131,25 +135,6 @@ void CommandRunner::run() {
     if (command == "title") return titleCommand();
     if (command == "bossbar") return bossbarCommand();
     if (command == "damage") return damageCommand();
-    if (command == "data" && has("get") && has("block") && find("path") == nullptr &&  // DataCommands, the whole block: a container's Items
-        storageKindOf(s.registry_->type(s.renderer_.level().block(static_cast<int>(position(arg("target"), true).x), static_cast<int>(position(arg("target"), true).y), static_cast<int>(position(arg("target"), true).z))).name) != StorageKind::None) {
-        const Pos at = position(arg("target"), true);
-        if (!at.ok) return;
-        const std::array<int, 3> pos = {static_cast<int>(at.x), static_cast<int>(at.y), static_cast<int>(at.z)};
-        const StorageKind kind = storageKindOf(s.registry_->type(s.renderer_.level().block(pos[0], pos[1], pos[2])).name);
-        if (kind == StorageKind::None) return fail(tr("commands.data.block.invalid"));
-        std::string items;
-        if (BlockStorage* storage = s.storages_.find(pos)) {
-            for (int i = 0; i < storage->items.size(); ++i) {
-                const ItemStack& st = storage->items.item(i);
-                if (st.isEmpty()) continue;
-                items += std::string(items.empty() ? "" : ", ") + "{Slot: " + std::to_string(i) + "b, count: " + std::to_string(st.count) + ", id: \"minecraft:" + st.type().name + "\"" +
-                         (st.components.empty() ? std::string() : ", components: " + st.components) + "}";
-            }
-        }
-        const std::string data = "{x: " + std::to_string(pos[0]) + ", y: " + std::to_string(pos[1]) + ", z: " + std::to_string(pos[2]) + ", Items: [" + items + "]}";
-        return say(tr("commands.data.block.query", {std::to_string(pos[0]), std::to_string(pos[1]), std::to_string(pos[2]), data}));
-    }
     if (command == "particle") {  // ParticleCommand.sendParticles: count 0 is one moving by delta x speed; else count spread by delta, moving by speed
         std::string name = arg("name");
         if (name.rfind("minecraft:", 0) == 0) name.erase(0, 10);
@@ -328,8 +313,9 @@ void CommandRunner::placeMade() {
         const std::string pool = withNamespace(arg("pool"));
         const std::vector<std::string>& pools = s.commandContext().names("minecraft:worldgen/template_pool");
         if (std::find(pools.begin(), pools.end(), pool) == pools.end()) return fail(tr("commands.place.jigsaw.invalid", {pool}));
-        if (!pipeline->placeJigsaw(pool, withNamespace(arg("target")), std::atoi(arg("max_depth").c_str()), from, read, writes, error)) return fail(tr(error));
+        if (!pipeline->placeJigsaw(pool, withNamespace(arg("target")), std::atoi(arg("max_depth").c_str()), from, read, writes, error, keepJigsaws)) return fail(tr(error));
     } else {
+        (void)s.structures();  // (the world's own templates are looked for too)
         const std::string name = withNamespace(arg("template")), rotation = arg("rotation"), mirror = arg("mirror");
         const int turn = rotation == "clockwise_90" ? 1 : rotation == "180" ? 2 : rotation == "counterclockwise_90" ? 3 : 0;
         const float integrity = find("integrity") != nullptr ? static_cast<float>(std::atof(arg("integrity").c_str())) : 1.0f;
@@ -341,6 +327,10 @@ void CommandRunner::placeMade() {
         if (s.renderer_.level().isLoaded(w.x, w.z)) (void)s.setBlock(w.x, w.y, w.z, w.block);
     }
     s.renderer_.endBatch();
+    if (!has("jigsaw")) {
+        const std::string rotation = arg("rotation"), mirror = arg("mirror");
+        s.fillTemplate(words.front(), from, rotation == "clockwise_90" ? 1 : rotation == "180" ? 2 : rotation == "counterclockwise_90" ? 3 : 0, mirror == "left_right" ? 1 : mirror == "front_back" ? 2 : 0, withEntities);
+    }
     for (const int v : from) words.push_back(std::to_string(v));
     say(tr(has("jigsaw") ? "commands.place.jigsaw.success" : "commands.place.template.success", words));
 }
@@ -537,10 +527,11 @@ std::optional<CommandRunner::DataTarget> CommandRunner::dataTarget(const std::st
         if (!p.ok) return std::nullopt;
         t.kind = 'b';
         t.pos = {static_cast<int>(p.x), static_cast<int>(p.y), static_cast<int>(p.z)};
-        if (blockEntityKind(s.registry_->type(s.renderer_.level().block(t.pos[0], t.pos[1], t.pos[2])).name) == StorageKind::None) {
+        if (blockEntityKindOf(s.registry_->type(s.renderer_.level().block(t.pos[0], t.pos[1], t.pos[2])).name) == StorageKind::None) {
             fail(tr("commands.data.block.invalid"));
             return std::nullopt;
         }
+        (void)s.masterData(t.pos[0], t.pos[1], t.pos[2]);  // (a command, structure or jigsaw block nobody opened yet: its defaults)
         return t;
     }
     const Selector sel = selector(text);
@@ -651,7 +642,9 @@ NbtTag CommandRunner::readData(const DataTarget& t) {
                 const ItemStack& st = storage->items.item(k);
                 if (st.isEmpty()) continue;
                 NbtTag e = NbtTag::compound();
-                e.put("Slot", NbtTag::ofInteger(NbtTag::Type::Byte, k)).put("id", NbtTag::ofString("minecraft:" + st.type().name)).put("count", NbtTag::ofInteger(NbtTag::Type::Int, st.count));
+                e.put("Slot", NbtTag::ofInteger(NbtTag::Type::Byte, k));
+                for (auto& [key, value] : stackToNbt(st).fields) e.put(key, std::move(value));
+                e.put("id", NbtTag::ofString("minecraft:" + st.type().name));
                 items.push_back(std::move(e));
             }
             if (storage->items.size() > 0) out.put("Items", NbtTag::ofList(std::move(items)));
@@ -671,18 +664,24 @@ bool CommandRunner::writeData(const DataTarget& t, const NbtTag& data) {
         return true;
     }
     if (t.kind == 'b') {
-        BlockStorage& storage = s.storages_.ensure(t.pos, blockEntityKind(s.registry_->type(s.renderer_.level().block(t.pos[0], t.pos[1], t.pos[2])).name));
+        BlockStorage& storage = s.storages_.ensure(t.pos, blockEntityKindOf(s.registry_->type(s.renderer_.level().block(t.pos[0], t.pos[1], t.pos[2])).name));
         for (const auto& [key, value] : data.fields) {
             if (key == "Items") {
                 for (int k = 0; k < storage.items.size(); ++k) storage.items.item(k) = ItemStack();
                 for (const NbtTag& e : value.items) {
                     const int slot = static_cast<int>(e.getInt("Slot"));
-                    const auto it = itemRegistry().find(stripNamespace(e.getString("id")));
-                    if (it && slot >= 0 && slot < storage.items.size()) storage.items.item(slot) = ItemStack(*it, std::max(1, static_cast<int>(e.getInt("count", 1))));
+                    if (slot < 0 || slot >= storage.items.size()) continue;
+                    NbtTag plain = e;
+                    plain.put("id", NbtTag::ofString(stripNamespace(e.getString("id"))));
+                    storage.items.item(slot) = stackFromNbt(plain);
                 }
             } else if (key != "x" && key != "y" && key != "z" && key != "id") {
                 storage.data.put(key, value);
             }
+        }
+        if (storage.kind == StorageKind::Skull) {  // (another head: its skin is looked up anew)
+            std::erase_if(storage.data.fields, [](const auto& f) { return f.first == "skin" || f.first == "skin_of"; });
+            s.wantHeadSkin(storage);
         }
         s.renderer_.remeshBlock(t.pos[0], t.pos[1], t.pos[2]);  // (a sign's text, a banner's patterns)
         return true;
@@ -1032,7 +1031,7 @@ void CommandRunner::kill() {
         if (!s.dead_) {
             s.vitals_.health = 0.0f;
             s.hurtCause_ = "genericKill";
-            s.hurtByMob_ = s.hardFall_ = false;
+            s.hurtByMob_ = false;
             s.die();
         }
         ++killed;
@@ -1166,7 +1165,7 @@ void CommandRunner::setblock() {
     // BlockInput.place: the block entity takes the {...} given with the block (a sign's front_text, a chest's Items ...)
     if (const std::size_t brace = arg("block").find('{'); brace != std::string::npos) {
         if (const auto patch = parseSnbt(arg("block").substr(brace)); patch && patch->type == NbtTag::Type::Compound) {
-            if (const StorageKind kind = blockEntityKind(s.registry_->type(*block).name); kind != StorageKind::None) (void)s.storages_.ensure({x, y, z}, kind);
+            if (const StorageKind kind = blockEntityKindOf(s.registry_->type(*block).name); kind != StorageKind::None) (void)s.storages_.ensure({x, y, z}, kind);
             if (const auto target = dataTarget("block", std::to_string(x) + " " + std::to_string(y) + " " + std::to_string(z))) {
                 NbtTag data = readData(*target);
                 for (const auto& [key, value] : patch->fields) data.put(key, value);
@@ -2328,7 +2327,15 @@ void CommandRunner::messageCommands() {
     }
     if (command == "tellraw") {
         if (!picksPlayer(arg("targets"))) return;
-        return tell(component(arg("message")));
+        const std::string raw = arg("message");
+        nlohmann::json parsed = nlohmann::json::parse(raw, nullptr, false);
+        if (parsed.is_discarded()) {
+            const auto tag = parseSnbt(raw);
+            if (!tag || (tag->type != NbtTag::Type::Compound && tag->type != NbtTag::Type::List)) return tell(raw);
+            parsed = nbtToJson(*tag);
+        }
+        s.addChatMessage(parseChatComponent(resolved(parsed)));
+        return;
     }
     // TeamMsgCommand: to the speaker's own team, of which only the player can read it
     const Mob* speaker = src.mob != 0 && s.mobSim_ ? s.mobSim_->find(src.mob) : nullptr;
@@ -2957,6 +2964,10 @@ void CommandRunner::perform(GameSession& s, const std::string& text, const Sourc
     if (frame != nullptr) context.cheats = true;  // (functions run as a game master, whatever the world allows its player)
     const CommandParse parse = parseCommand(*s.commands_, context, text);
     if (!parse.complete) {
+        if (frame != nullptr && frame->said != nullptr) {  // (a command block keeps the mistake as its output)
+            *frame->said = std::string(kSection) + "c" + (parse.error.rfind("command.", 0) == 0 ? s.services_.language.get(parse.error) : parse.error);
+            return;
+        }
         if (frame != nullptr) {  // ponytail: the game does not load a function with a mistake in it at all; here that line is left out
             falcon::log::line("function line \"%s\": %s\n", text.c_str(), parse.error.c_str());
             return;
@@ -3091,28 +3102,49 @@ void GameSession::applyGameRule(const std::string& rule, const std::string& valu
     else if (rule == "lava_source_conversion") lavaFluids_.setMakesSources(on);
 }
 
+namespace {
+std::string mobName(const Mob& m, const Language& language) { return !m.customName.empty() ? m.customName : language.get("entity.minecraft." + std::string(m.species->id)); }
+}  // namespace
+
+// Who a blow comes from: the mob, or for a shot whose shooter is gone (or the dispenser's) the shot itself.
+void GameSession::hurtFrom(int id) {
+    const Mob* by = mobSim_ && id != 0 ? mobSim_->find(id) : nullptr;
+    const Projectile* shot = mobSim_ ? mobSim_->shot() : nullptr;
+    if (id == 0 && shot == nullptr) return;
+    playerHurtBy_ = id, playerHurtAt_ = gameTime_;
+    hurtWho_.clear(), hurtWith_.clear();
+    if (by != nullptr) {
+        hurtWho_ = mobName(*by, services_.language);
+        if (const auto item = itemRegistry().find(by->mainHand); item) {
+            ItemStack weapon(*item, 1);
+            weapon.components = gearComponentsOf(*by, 0);
+            if (weapon.components.find("custom_name") != std::string::npos) hurtWith_ = "[" + itemDisplayName(weapon, services_.language) + "]";
+        }
+    } else if (shot != nullptr) {
+        hurtWho_ = services_.language.get(std::string("entity.minecraft.") + session::shotType(*shot));
+    }
+}
+
 // CombatTracker.getDeathMessage: what killed the player, told in the chat unless the game rule show_death_messages is off. A mob's blow
 // names it, and its weapon when that has a name of its own; anything else names the mob that hit the player in the last five seconds.
-// ponytail: a mob that is gone by now is not named, nor two of them in one fall ("finished by").
 void GameSession::tellDeath() {
     std::string key = std::string("death.attack.") + hurtCause_;
     std::vector<std::string> values = {services_.playerName};
-    const Mob* by = mobSim_ && playerHurtBy_ != 0 && gameTime_ - playerHurtAt_ <= 100 ? mobSim_->find(playerHurtBy_) : nullptr;
-    if (by == nullptr && (hurtByMob_ || std::string_view(hurtCause_) == "mob")) key = "death.attack.generic";
-    if (by != nullptr) {
-        values.push_back(!by->customName.empty() ? by->customName : services_.language.get("entity.minecraft." + std::string(by->species->id)));
-        const ItemStack weapon = gearStack(*by, 4);
-        const bool named = !weapon.isEmpty() && weapon.components.find("custom_name") != std::string::npos;
-        if (hurtByMob_ && named) values.push_back("[" + itemDisplayName(weapon, services_.language) + "]");
-        if (hurtByMob_) key += named ? ".item" : "";
-        else key += ".player";
+    const std::string_view cause = hurtCause_;
+    CombatLog::Words fell = cause == "fall" ? combat_.fell() : CombatLog::Words{};
+    if (!fell.key.empty()) {
+        key = std::move(fell.key);
+        for (std::string& v : fell.values) values.push_back(std::move(v));
+    } else if (hurtByMob_) {  // (named even when it is gone)
+        values.push_back(hurtWho_);
+        if (!hurtWith_.empty()) values.push_back(hurtWith_), key += ".item";
+    } else if (const Mob* by = mobSim_ && playerHurtBy_ != 0 && gameTime_ - playerHurtAt_ <= 100 ? mobSim_->find(playerHurtBy_) : nullptr; by != nullptr && !by->dead()) {
+        values.push_back(mobName(*by, services_.language));  // (LivingEntity.getKillCredit)
+        key += ".player";
+    } else if (cause == "mob") {
+        key = "death.attack.generic";
     }
-    if (hardFall_ && std::string_view(hurtCause_) == "fall") {
-        const std::string_view from = fellFrom_;
-        const bool own = from == "ladder" || from == "vine" || from == "scaffolding" || from.starts_with("weeping_vines") || from.starts_with("twisting_vines");
-        key = by != nullptr ? "death.fell.assist" : from.empty() ? "death.fell.accident.generic" : !own ? "death.fell.accident.other_climbable"
-            : from == "vine" ? "death.fell.accident.vines" : "death.fell.accident." + std::string(from.substr(0, from.find("_plant")));
-    }
+    combat_.clear();
     deathMessage_ = fill(services_.language.get(key), values);
     if (gameRuleOn("show_death_messages")) addChatMessage(deathMessage_);
 }

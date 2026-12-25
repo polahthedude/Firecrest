@@ -39,6 +39,7 @@ inline std::string format(const char* pattern, ...) {
 
 // The potion of a stack, from its potion_contents component ("harming"); empty when it has none (game_session_effects.cpp).
 std::string potionOf(const ItemStack& stack);
+const char* shotType(const Projectile& p);  // the entity type a shot is, by name ("spectral_arrow"); empty for none
 using falcon::effectColor;
 using falcon::potionColor;
 int mapIdOf(const ItemStack& stack);  // a filled map's map_id, -1 for none (game_session_maps.cpp)

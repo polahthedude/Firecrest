@@ -84,6 +84,7 @@ struct WorldSave {
     NbtTag mobs;                                   // the mobs and the chunks that had their animals (Mobs::toNbt); type End: none stored
     bool seenCredits = false;                      // the end poem has been shown
     int dragonState = 0;                           // 0 the Ender Dragon has not been met, 1 it is in the End, 2 it was killed
+    int dragonPillars = 0;                         // pillars still to be built again by a dragon's return (a bit each)
     int dragonGateways = 0;                        // the fight's gateways placed: how many deaths each took one from the seed's shuffled ring
     std::vector<std::array<int, 6>> gatewayExits;  // the End gateways found or made in play: where each stands, and where it leads
     int dimension = 0;                             // the dimension the player is in: 0 Overworld, 1 Nether, 2 End

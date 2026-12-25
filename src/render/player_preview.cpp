@@ -133,27 +133,6 @@ void collect(const EntityPart& part, const Xf& parent, const Xf& toView, const s
 
 }  // namespace
 
-std::unique_ptr<PlayerPreview> PlayerPreview::create(const ResourceManager& resources, const std::filesystem::path& dir, std::string& error) {
-    auto out = std::unique_ptr<PlayerPreview>(new PlayerPreview());
-    auto model = loadEntityModel(dir, "minecraft:player#main", error);
-    if (!model) return nullptr;
-    out->model_ = std::move(*model);
-    const auto bytes = resources.readBytes(ResourceLocation("minecraft", "textures/entity/player/wide/steve.png"));
-    auto skin = bytes ? decodePng(*bytes) : std::nullopt;
-    if (!skin || skin->empty()) {
-        error = "the default skin (entity/player/wide/steve.png) is not readable";
-        return nullptr;
-    }
-    out->skin_ = std::move(*skin);
-    out->resources_ = &resources;
-    static const char* const kLayers[4] = {"minecraft:player#helmet", "minecraft:player#chestplate", "minecraft:player#leggings", "minecraft:player#boots"};
-    for (std::size_t i = 0; i < 4; ++i) {
-        std::string armorError;
-        out->armorModels_[i] = loadEntityModel(dir, kLayers[i], armorError);
-    }
-    return out;
-}
-
 namespace {
 // Fill the faces with a depth test, no culling, nearest texels and the picture's transparency cut out; a later layer at the same depth draws
 // over (the coat's markings, the armour).
@@ -224,69 +203,6 @@ Image PlayerPreview::renderModel(const std::vector<Layer>& layers, const View& v
         rasterize(image, depth, faces, *layer.texture, layer.tint);
     }
     return image;
-}
-
-Image PlayerPreview::render(const View& view) {
-    // The follow-the-mouse numbers of InventoryScreen.extractEntityInInventoryFollowsMouse.
-    const float cx = static_cast<float>(view.x0 + view.x1) / 2.0f;
-    const float cy = static_cast<float>(view.y0 + view.y1) / 2.0f;
-    const float xAngle = std::atan((cx - view.mouseX) / 40.0f);
-    const float yAngle = std::atan((cy - view.mouseY) / 40.0f);
-    const float degrees = kPi / 180.0f;
-    const float headYawDegrees = xAngle * 20.0f;       // the head's turn against the body (state.yRot)
-    const float headPitchDegrees = -yAngle * 20.0f;    // state.xRot
-
-    // The pose of the figure in the game: LivingEntityRenderer turns it (180 - bodyRot about Y), flips the model's y-down, mirrored space
-    // to the world (scale(-1, -1, 1)), shrinks the player to 0.9375 and drops it by 1.501; the GUI then puts a half-turn about Z and
-    // the tilt about X (the mouse's up and down) on it and moves it by half the player's height (1.8) plus the box's offset.
-    EntityPart model = model_;
-    if (EntityPart* head = model.find("head")) {
-        head->rotation[1] = headYawDegrees * degrees;
-        head->rotation[0] = headPitchDegrees * degrees;
-    }
-    // HumanoidModel's idle sway of the arms (AnimationUtils.bobModelPart): they drift a little out and forward and back.
-    const float age = static_cast<float>(view.ageTicks);
-    if (EntityPart* right = model.find("right_arm")) {
-        right->rotation[2] += std::cos(age * 0.09f) * 0.05f + 0.05f;
-        right->rotation[0] += std::sin(age * 0.067f) * 0.05f;
-    }
-    if (EntityPart* left = model.find("left_arm")) {
-        left->rotation[2] -= std::cos(age * 0.09f) * 0.05f + 0.05f;
-        left->rotation[0] -= std::sin(age * 0.067f) * 0.05f;
-    }
-    std::vector<Layer> layers = {{&model, &skin_}};
-    std::array<EntityPart, 4> worn;
-    for (std::size_t slot = 0; slot < 4; ++slot) {  // the armour, as PlayerBodyRenderer wears it (ponytail: no glint on the enchanted)
-        const std::size_t cut = view.armor[slot].rfind('_');
-        if (cut == std::string::npos || !armorModels_[slot]) continue;
-        std::string material = view.armor[slot].substr(0, cut);
-        if (material == "golden") material = "gold";
-        if (material == "turtle") material = "turtle_scute";
-        const std::string layer = slot == 2 ? "humanoid_leggings" : "humanoid";
-        const auto picture = [&](const std::string& name, bool trim) -> const Image* {
-            const std::string key = layer + "/" + name + (trim ? "/" + material : "");
-            auto it = pictures_.find(key);
-            if (it == pictures_.end()) {
-                std::optional<Image> image;
-                if (trim) {
-                    image = entity_draw::trimImage(*resources_, layer, name, material);
-                } else if (const auto bytes = resources_->readBytes(ResourceLocation("minecraft", "textures/entity/equipment/" + key + ".png"))) {
-                    image = decodePng(*bytes);
-                }
-                it = pictures_.emplace(key, std::move(image)).first;
-            }
-            return it->second ? &*it->second : nullptr;
-        };
-        worn[slot] = *armorModels_[slot];
-        for (EntityPart& part : worn[slot].children) {
-            if (const EntityPart* src = model.find(part.name)) part.offset = src->offset, part.rotation = src->rotation, part.scale = src->scale;
-        }
-        const bool leather = material == "leather";
-        layers.push_back({&worn[slot], picture(material, false), leather ? static_cast<std::uint32_t>(view.dye[slot] >= 0 ? view.dye[slot] : 0xA06540) : 0xFFFFFFu});
-        if (leather) layers.push_back({&worn[slot], picture("leather_overlay", false)});
-        if (!view.trim[slot].empty()) layers.push_back({&worn[slot], picture(view.trim[slot], true)});
-    }
-    return renderModel(layers, view, 1.8f, 0.9375f);
 }
 
 }  // namespace falcon

@@ -852,6 +852,7 @@ void Window::takeCursorDelta(double& dx, double& dy) {
     lookX = lookY = 0.0;
 }
 bool Window::focused() const { return true; }
+bool Window::minimized() const { return false; }
 void Window::openFolder(const std::string&) {}
 
 }  // namespace falcon

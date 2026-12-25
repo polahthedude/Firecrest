@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -29,13 +30,21 @@ public:
     static constexpr std::size_t kMaxSentHistory = 100;
     static constexpr std::size_t kMaxMessageLength = 256;
 
-    // Adds a message to the log (word-wrapped). The text may use section-sign colour codes.
-    void addMessage(const std::string& text, const Font& font, const GameOptions& options);
-    // One game tick: ages the messages for the fade.
-    void tick() { ++clock_; }
+    // Adds a message to the log (word-wrapped).
+    void addMessage(StyledText text, const Font& font, const GameOptions& options);
+    // What a player said, which waits its turn while the Chat Delay option is on.
+    void addPlayerMessage(StyledText text, const Font& font, const GameOptions& options);
+    // One game tick: ages the messages for the fade, and shows one that waited long enough.
+    void tick(const Font& font, const GameOptions& options);
+    [[nodiscard]] std::size_t waiting() const { return queue_.size(); }
+    // What a click there does while the chat is open (TextSpan::click), "queue" on the line that says how many wait; empty: nothing.
+    [[nodiscard]] std::string clickAt(double x, double y, const Font& font, int guiHeight, const GameOptions& options) const;
+    void showNextWaiting(const Font& font, const GameOptions& options);
+    std::function<std::string(std::size_t)> queueText;  // "[+3 pending line(s)]"
+    std::string draft;  // what was typed and not sent (Save Chat Drafts)
 
     // Draws the log. `focused` (the chat screen is open) shows every line at full brightness with a scrollbar.
-    void render(GuiGraphics& g, int guiWidth, int guiHeight, const GameOptions& options, bool focused) const;
+    void render(GuiGraphics& g, int guiWidth, int guiHeight, const GameOptions& options, bool focused);
 
     // Scrolling while the chat is open.
     void scroll(int lines, const GameOptions& options);
@@ -51,13 +60,23 @@ public:
     void remember(const std::string& sent);
     [[nodiscard]] const std::vector<std::string>& history() const { return sentHistory_; }
 
-    void clear() { lines_.clear(); scrollPos_ = 0; }
+    void clear() { lines_.clear(), messages_.clear(), queue_.clear(); scrollPos_ = 0; }
 
 private:
     struct Line {
         StyledText text;  // one wrapped line, its colour runs kept
         int addedClock = 0;
     };
+    struct Message {
+        StyledText text;
+        int addedClock = 0;
+    };
+    void wrap(const Message& message, const Font& font);
+    [[nodiscard]] static int wrapWidth(const GameOptions& options);
+    std::deque<Message> messages_;       // as they came: the lines are made again when the chat's width changes
+    int wrappedAt_ = 0;                  // the width the lines are for
+    std::deque<StyledText> queue_;       // the ones that wait (Chat Delay)
+    int lastShown_ = -100000;            // the tick the last player's message was shown
     std::deque<Line> lines_;             // wrapped lines, oldest at the front, newest at the back
     std::vector<std::string> sentHistory_;
     int clock_ = 0;

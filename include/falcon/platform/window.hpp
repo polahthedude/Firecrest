@@ -93,6 +93,7 @@ public:
     void takeCursorDelta(double& dx, double& dy);
     // Whether the window has the keyboard focus.
     [[nodiscard]] bool focused() const;
+    [[nodiscard]] bool minimized() const;
     // Opens a folder in the system file manager.
     static void openFolder(const std::string& path);
 

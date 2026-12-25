@@ -70,6 +70,7 @@ int main() {
     test_world_border();
     test_status_effects();
     test_world_save();
+    test_world_customising();
     test_world_edit();
     test_end_credits();
     test_ownership_answers();

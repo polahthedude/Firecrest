@@ -170,9 +170,17 @@ NbtTag buildLevelDat(const NewWorldSettings& settings, std::int64_t seed, std::i
         .put("generate_features", NbtTag::ofBool(settings.generateStructures))
         .put("bonus_chest", NbtTag::ofBool(settings.effectiveBonusChest()));
 
-    // This client's own note of the chosen world preset; nothing generates a world from it yet.
+    // This client's own note of what the player chose.
     NbtTag falconNote = NbtTag::compound();
-    falconNote.put("world_type", NbtTag::ofString(typeName(settings.type)));
+    falconNote.put("world_type", NbtTag::ofString(typeName(settings.type))).put("types", NbtTag::ofBool(true));
+    if (settings.type == NewWorldType::Superflat && !settings.flat.empty()) falconNote.put("flat", NbtTag::ofString(settings.flat));
+    if (settings.type == NewWorldType::SingleBiome) falconNote.put("biome", NbtTag::ofString(settings.singleBiome));
+    if (settings.tradeRebalance) falconNote.put("trade_rebalance", NbtTag::ofBool(true));
+    if (!settings.gameRules.empty()) {
+        NbtTag rules = NbtTag::compound();
+        for (const auto& [rule, value] : settings.gameRules) rules.put(rule, NbtTag::ofString(value));
+        falconNote.put("game_rules", std::move(rules));
+    }
 
     NbtTag data = NbtTag::compound();
     data.put("version", NbtTag::ofInteger(Type::Int, 19133))
@@ -189,6 +197,10 @@ NbtTag buildLevelDat(const NewWorldSettings& settings, std::int64_t seed, std::i
     NbtTag root = NbtTag::compound();
     root.put("Data", std::move(data));
     return root;
+}
+
+namespace {
+bool copyFolder(const fs::path& from, const fs::path& to);
 }
 
 bool createWorldFolder(const fs::path& savesDir, const std::string& folder, const NewWorldSettings& settings,
@@ -214,6 +226,11 @@ bool createWorldFolder(const fs::path& savesDir, const std::string& folder, cons
     const std::vector<unsigned char> levelDat = gzipStored(serializeNbt(buildLevelDat(settings, seed, nowMillis)));
     if (!writeFile(dir / "level.dat", levelDat)) return fail("level.dat");
     // session.lock holds writeUTF("☃") (the snowman), as the game writes it.
+    for (const fs::path& pack : settings.dataPacks) {
+        const fs::path to = dir / "datapacks" / pack.filename();
+        fs::create_directories(to, ec);
+        if (ec || !copyFolder(pack, to)) return fail("a data pack");
+    }
     if (!writeFile(dir / "session.lock", {0x00, 0x03, 0xE2, 0x98, 0x83})) return fail("session.lock");
     return true;
 }
@@ -325,16 +342,112 @@ bool updateWorldVersion(const fs::path& worldDir) {
     return replaceLevelDat(worldDir, *root);
 }
 
+namespace {
+
+// A zip file written a piece at a time, its entries stored as they are: a world's files are compressed already.
+// ponytail: no zip64, so a world of 4 GB or 65535 files does not fit (add() says false).
+class ZipWriter {
+public:
+    explicit ZipWriter(const fs::path& file) : out_(file, std::ios::binary | std::ios::trunc) {}
+    bool add(const fs::path& from, const std::string& name) {
+        std::ifstream in(from, std::ios::binary);
+        if (!in || !out_ || count_ == 0xFFFF) return false;
+        const std::uint64_t at = at_;
+        header(false, name, 0, 0, 0);
+        std::uint32_t crc = 0;
+        std::uint64_t size = 0;
+        std::vector<unsigned char> piece;
+        while (in) {
+            piece.resize(16 * 1024);
+            in.read(reinterpret_cast<char*>(piece.data()), static_cast<std::streamsize>(piece.size()));
+            piece.resize(static_cast<std::size_t>(in.gcount()));
+            crc = crc32(piece, crc), size += piece.size();
+            out_.write(reinterpret_cast<const char*>(piece.data()), in.gcount());
+        }
+        at_ += size;
+        if (!in.eof() || at_ > 0xFFFFFFFFull) return false;
+        out_.seekp(static_cast<std::streamoff>(at) + 14);  // (the crc and the sizes, known only now)
+        put(crc, 4), put(size, 4), put(size, 4);
+        out_.seekp(static_cast<std::streamoff>(at_));
+        std::string keep;
+        std::swap(keep, buffer_), header(true, name, crc, size, at), directory_ += buffer_, buffer_ = std::move(keep);
+        ++count_;
+        return static_cast<bool>(out_);
+    }
+    bool finish() {
+        const std::uint64_t size = directory_.size();
+        if (at_ + size > 0xFFFFFFFFull) return false;
+        out_.write(directory_.data(), static_cast<std::streamsize>(size));
+        put(0x06054B50u, 4), put(0, 4), put(count_, 2), put(count_, 2), put(size, 4), put(at_, 4), put(0, 2);
+        out_.close();
+        return static_cast<bool>(out_);
+    }
+
+private:
+    static void add(std::string& to, std::uint64_t v, int bytes) {
+        for (int i = 0; i < bytes; ++i) to.push_back(static_cast<char>(v >> (8 * i) & 0xFF));
+    }
+    void put(std::uint64_t v, int bytes) {
+        std::string s;
+        add(s, v, bytes);
+        out_.write(s.data(), bytes);
+    }
+    // An entry's header: before its bytes, or in the directory at the end (into buffer_).
+    void header(bool central, const std::string& name, std::uint32_t crc, std::uint64_t size, std::uint64_t at) {
+        std::string h;
+        add(h, central ? 0x02014B50u : 0x04034B50u, 4);
+        if (central) add(h, 20, 2);
+        add(h, 20, 2), add(h, 0x0800, 2), add(h, 0, 2);     // version, "names are UTF-8", stored
+        add(h, 0, 2), add(h, 0x21, 2);                      // the time: 1980-01-01, zip's zero
+        add(h, crc, 4), add(h, size, 4), add(h, size, 4), add(h, name.size(), 2), add(h, 0, 2);
+        if (central) add(h, 0, 2), add(h, 0, 2), add(h, 0, 2), add(h, 0, 4), add(h, at, 4);
+        h += name;
+        if (central) {
+            buffer_ = std::move(h);
+        } else {
+            out_.write(h.data(), static_cast<std::streamsize>(h.size()));
+            at_ += h.size();
+        }
+    }
+    std::ofstream out_;
+    std::string directory_, buffer_;
+    std::uint64_t at_ = 0;
+    unsigned count_ = 0;
+};
+
+bool zipFolder(ZipWriter& zip, const fs::path& from, const std::string& prefix) {
+    std::error_code ec;
+    for (fs::directory_iterator it(from, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code entry;
+        if (it->is_symlink(entry)) continue;  // (not followed: it may lead anywhere)
+        const std::string name = prefix + utf8FromPath(it->path().filename());
+        if (it->is_directory(entry)) {
+            if (!zipFolder(zip, it->path(), name + "/")) return false;
+        } else if (it->path().filename() != "session.lock" && !zip.add(it->path(), name)) {
+            return false;
+        }
+    }
+    return !ec;
+}
+
+}  // namespace
+
 std::optional<std::string> backupWorld(const fs::path& worldDir, const fs::path& backupsDir, const std::string& stamp) {
     std::error_code ec;
     if (!fs::is_directory(worldDir, ec)) return std::nullopt;
     fs::create_directories(backupsDir, ec);
     if (!fs::is_directory(backupsDir, ec)) return std::nullopt;
-    const std::string name = findAvailableWorldFolder(backupsDir, stamp + "_" + utf8FromPath(worldDir.filename()), "Backup");
+    const std::string folder = utf8FromPath(worldDir.filename());
+    std::string name = stamp + "_" + folder + ".zip";
+    for (int i = 1; fs::exists(backupsDir / pathFromUtf8(name), ec); ++i) name = stamp + "_" + folder + "-" + std::to_string(i) + ".zip";
     const fs::path to = backupsDir / pathFromUtf8(name);
-    if (!fs::create_directory(to, ec) || ec) return std::nullopt;  // an existing folder is never written into
-    if (!copyFolder(worldDir, to)) {
-        fs::remove_all(to, ec);  // only the folder created just above
+    bool good = false;
+    {
+        ZipWriter zip(to);
+        good = zipFolder(zip, worldDir, folder + "/") && zip.finish();
+    }
+    if (!good) {
+        fs::remove(to, ec);  // only the file made just above
         return std::nullopt;
     }
     return name;
@@ -376,6 +489,22 @@ std::optional<NewWorldSettings> readWorldSettings(const fs::path& worldDir) {
         for (int i = 0; i < 5; ++i) {
             if (type == typeName(static_cast<NewWorldType>(i))) s.type = static_cast<NewWorldType>(i);
         }
+        s.flat = own->getString("flat");
+        s.singleBiome = own->getString("biome", "minecraft:plains");
+        s.tradeRebalance = own->getBool("trade_rebalance");
+        if (const NbtTag* rules = own->get("game_rules")) {
+            for (const auto& [rule, value] : rules->fields) s.gameRules[rule] = value.text;
+        }
+    }
+    if (const auto save = readWhole(worldDir / "falcon_save.dat")) {  // the rules as they are now, once it has been played
+        const auto played = parseNbt(*save);
+        if (const NbtTag* rules = played ? played->get("gameRules") : nullptr) {
+            for (const auto& [rule, value] : rules->fields) s.gameRules[rule] = value.text;
+        }
+    }
+    std::error_code ec;
+    for (fs::directory_iterator it(worldDir / "datapacks", ec), end; !ec && it != end; it.increment(ec)) {
+        if (fs::exists(it->path() / "pack.mcmeta")) s.dataPacks.push_back(it->path());
     }
     return s;
 }

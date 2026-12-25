@@ -187,13 +187,15 @@ bool ShapelessRecipe::matches(const CraftingInput& input) const {
 }
 
 bool TransmuteRecipe::matches(const CraftingInput& grid) const {
-    if (grid.ingredientCount != 2) return false;
-    std::vector<const ItemStack*> stacks;
+    if (grid.ingredientCount < 2 || grid.ingredientCount > 1 + mostMaterial) return false;
+    int inputs = 0, materials = 0;
     for (const ItemStack& s : grid.items) {
-        if (!s.isEmpty()) stacks.push_back(&s);
+        if (s.isEmpty()) continue;
+        if (inputs == 0 && input.test(s.item)) ++inputs;
+        else if (material.test(s.item)) ++materials;
+        else return false;
     }
-    if (stacks.size() != 2) return false;
-    return (input.test(stacks[0]->item) && material.test(stacks[1]->item)) || (input.test(stacks[1]->item) && material.test(stacks[0]->item));
+    return inputs == 1 && materials > 0;
 }
 
 namespace {
@@ -497,9 +499,10 @@ std::optional<CraftingMatch> RecipeManager::findMatch(const CraftingInput& input
     for (const TransmuteRecipe& r : transmute_) {
         if (!r.matches(input)) continue;
         // The result item takes over the components (and name) of the item that was transmuted.
-        ItemStack out(r.result, 1);
+        ItemStack out(r.result, r.materialCounts ? input.ingredientCount : 1);
         for (const ItemStack& s : input.items) {
             if (!s.isEmpty() && r.input.test(s.item)) {
+                if (r.result == Item::Air) out.item = s.item;
                 out.customName = s.customName;
                 out.components = s.components;
                 break;
@@ -514,7 +517,7 @@ std::optional<CraftingMatch> RecipeManager::findMatch(const CraftingInput& input
 // Loading
 
 namespace {
-constexpr char kRecipeCacheMagic[4] = {'F', 'R', 'C', 'A'};  // (A: what the results carry; 9: campfire cooking; 5: little-endian on every platform, so a PC can make the Wii's; 6: the groups; 7: the book's categories; 8: the transmute recipes' groups and categories)
+constexpr char kRecipeCacheMagic[4] = {'F', 'R', 'C', 'B'};  // (B: map cloning; A: what the results carry; 9: campfire cooking; 5: little-endian on every platform, so a PC can make the Wii's; 6: the groups; 7: the book's categories; 8: the transmute recipes' groups and categories)
 }  // namespace
 
 class RecipeBuilder {
@@ -671,6 +674,8 @@ public:
             put(out, indexOf(r.input));
             put(out, indexOf(r.material));
             put(out, itemId(r.result));
+            put(out, r.mostMaterial);
+            put(out, static_cast<std::uint8_t>(r.materialCounts));
         }
         put(out, static_cast<std::uint32_t>(m.cooking_.size()));
         for (const CookingRecipe& r : m.cooking_) {
@@ -753,9 +758,11 @@ public:
         for (std::uint32_t k = 0; k < count; ++k) {
             TransmuteRecipe r;
             std::uint32_t a = 0, b = 0;
+            std::uint8_t counts = 0;
             std::uint16_t result = 0;
-            if (!getString(in, r.id) || !getString(in, r.group) || !get(in, r.category) || !get(in, a) || !get(in, b) || !get(in, result) || !ingredientAt(a, r.input) || !ingredientAt(b, r.material)) return false;
+            if (!getString(in, r.id) || !getString(in, r.group) || !get(in, r.category) || !get(in, a) || !get(in, b) || !get(in, result) || !get(in, r.mostMaterial) || !get(in, counts) || !ingredientAt(a, r.input) || !ingredientAt(b, r.material)) return false;
             r.result = static_cast<Item>(result);
+            r.materialCounts = counts != 0;
             m.transmute_.push_back(std::move(r));
         }
         if (!get(in, count) || count > 100000) return false;
@@ -899,8 +906,11 @@ public:
         r.group = doc.value("group", std::string());
         r.category = bookCategory(doc);
         ItemStack out;
-        if (!result(doc.value("result", json()), out)) return;
+        const json made = doc.value("result", json::object());
+        if (made.contains("id") && !result(made, out)) return;
         r.result = out.item;
+        r.materialCounts = doc.value("add_material_count_to_result", false);
+        if (const auto most = doc.find("material_count"); most != doc.end()) r.mostMaterial = static_cast<std::uint8_t>(std::clamp(most->is_number() ? most->get<int>() : most->value("max", 1), 1, 8));
         m_.transmute_.push_back(std::move(r));
     }
 
@@ -1154,7 +1164,7 @@ void unlockByIngredients(const RecipeManager& recipes, const std::vector<Item>& 
         if (r.kind != CookingKind::Stonecutting && wanted(r.ingredient)) unlock(r.id, r.result);
     }
     for (const TransmuteRecipe& r : recipes.transmute()) {
-        if (wanted(r.input) || wanted(r.material)) unlock(r.id, ItemStack(r.result));
+        if (wanted(r.input) || wanted(r.material)) unlock(r.id, r.shown());
     }
 }
 

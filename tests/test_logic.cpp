@@ -26,6 +26,7 @@ int main() {
     testArrows();
     testCreaking();
     testDragonPerch();
+    testDragonStrafe();
     testDragonPoints();
     testDragonDeath();
     testDragonLastFlight();

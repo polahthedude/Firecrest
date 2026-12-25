@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(Falcon
-    VERSION 0.10.0
+    VERSION 0.11.0
     DESCRIPTION "Firecrest - a C++ block-world sandbox client"
     LANGUAGES CXX C
 )
@@ -450,6 +450,7 @@ add_library(falcon_core
     src/game/lighting_audit.cpp
     src/game/reference_compare.cpp
     src/game/chat.cpp
+    src/game/social_screen.cpp
     src/game/chat_screen.cpp
     src/game/gamemode_switcher_screen.cpp
     src/game/block_placement.cpp
@@ -481,6 +482,10 @@ add_library(falcon_core
     src/game/game_session_sleep.cpp
     src/game/game_session_sculk.cpp
     src/game/game_session_trial.cpp
+    src/game/game_session_master.cpp
+    src/game/game_session_hud.cpp
+    src/game/hud_extras.cpp
+    src/game/master_block_screen.cpp
     src/game/game_session_spawners.cpp
     src/game/game_session_raids.cpp
     src/game/game_session_containers.cpp
@@ -501,6 +506,7 @@ add_library(falcon_core
     src/game/recipe_book_component.cpp
     src/game/commands_screen.cpp
     src/game/create_world_screen.cpp
+    src/game/world_customize_screens.cpp
     src/game/join_multiplayer_screen.cpp
     src/game/server_screens.cpp
     src/game/accounts_screen.cpp

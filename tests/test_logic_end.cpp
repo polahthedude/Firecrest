@@ -104,6 +104,7 @@ void testVaultKeys() {
     LCHECK(vaultUse("ominous_trial_key", true, false) == VaultUse::Unlock);
     LCHECK(vaultUse("stone", false, false) == VaultUse::WrongKey);
     LCHECK(vaultUse("trial_key", false, true) == VaultUse::Rewarded);
+    LCHECK(vaultUse("stick", true, false, "stick") == VaultUse::Unlock && vaultUse("trial_key", false, false, "stick") == VaultUse::WrongKey);  // (its config's key_item)
 }
 
 void testAdvancementEvents() {

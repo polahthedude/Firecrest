@@ -85,6 +85,8 @@ public:
     void bindTextures(unsigned unit) const;
     // Main thread: the Mipmap Levels option (0..4), applied to the array now and whenever it is made again.
     void setMipmapLevels(int levels);
+    void setAnisotropy(int samples);
+    void setBiomeBlend(int radius) { biomeBlend_ = radius; }  // (the sections must be made again)
     [[nodiscard]] std::size_t gpuBytes() const { return array_.gpuBytes(); }
 
     // ---- tints ----
@@ -249,6 +251,8 @@ private:
     Image grassMap_, foliageMap_, dryFoliageMap_;
     bool mapsDropped_ = false;
     std::uint32_t plainsGrass_ = 0, plainsFoliage_ = 0, dryFoliage_ = 0xAE9F57;  // (where no biomes are known)
+    int anisotropy_ = 1;
+    std::atomic<int> biomeBlend_{2};
     std::vector<BiomeColor> biomeColors_;  // by biome id; empty: no biomes, plains colours everywhere
 };
 

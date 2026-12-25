@@ -127,6 +127,19 @@ const Texture2D& PlayerBodyRenderer::skinTexture(int index) {
     return it->second ? *it->second : skin_;
 }
 
+UiModels::UiModels() {
+    auto& f = entity_draw::fogState;
+    fog_ = {f.start, f.end, f.envStart, f.envEnd};
+    f.start = f.end = f.envStart = f.envEnd = 0.0f;
+    entity_draw::uiLight = true;
+}
+
+UiModels::~UiModels() {
+    auto& f = entity_draw::fogState;
+    f.start = fog_[0], f.end = fog_[1], f.envStart = fog_[2], f.envEnd = fog_[3];
+    entity_draw::uiLight = false;
+}
+
 // The picture of the elytra (textures/entity/equipment/wings/elytra.png); null when the game has none.
 const Texture2D* PlayerBodyRenderer::elytraTexture() {
     if (!elytraTextureTried_) {
@@ -357,7 +370,8 @@ void PlayerBodyRenderer::render(const Matrix4f& viewProj, const std::array<doubl
     }
     if (pose.deathAngle > 0.0f) entity = mul(rotZ(static_cast<double>(pose.deathAngle) * static_cast<double>(kDegrees)), entity);  // (a dying body falls over on its side)
     if (!pose.sleeping) entity = mul(rotY((180.0 - static_cast<double>(pose.bodyYaw)) * static_cast<double>(kDegrees)), entity);
-    entity = mul(translation({pose.position[0] - cam[0], pose.position[1] - cam[1] + crouchDrop, pose.position[2] - cam[2]}), entity);
+    if (pose.scale != 1.0f) entity = mul(scaling({pose.scale, pose.scale, pose.scale}), entity);
+    entity = mul(translation({pose.position[0] - cam[0], pose.position[1] - cam[1] + crouchDrop * pose.scale, pose.position[2] - cam[2]}), entity);
     if (hands != nullptr && rightArm != nullptr && leftArm != nullptr) {  // the arms as they are posed: what an item in the hand is placed from
         const auto column = [](const Xf& f, std::array<double, 16>& out) {
             for (int c = 0; c < 3; ++c) {

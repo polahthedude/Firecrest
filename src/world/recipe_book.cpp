@@ -39,7 +39,7 @@ std::vector<RecipeCollection> recipeBookCollections(const RecipeManager& recipes
         }
         // TransmuteRecipe.display: the input, then the material, shapeless; the result is the input's kind dyed.
         for (const TransmuteRecipe& r : recipes.transmute()) {
-            if (known(r.id)) found.push_back({r.group, r.category, {r.id, ItemStack(r.result), 0, 0, {r.input, r.material}}});
+            if (known(r.id)) found.push_back({r.group, r.category, {r.id, r.shown(), 0, 0, {r.input, r.material}}});
         }
     } else {
         const CookingKind kind = book == RecipeBookType::Furnace ? CookingKind::Smelting : book == RecipeBookType::BlastFurnace ? CookingKind::Blasting : CookingKind::Smoking;

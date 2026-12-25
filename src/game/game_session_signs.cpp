@@ -1,3 +1,4 @@
+#include "falcon/assets/snbt.hpp"
 #include "falcon/game/game_session.hpp"
 
 #include "falcon/render/block_entity_quads.hpp"
@@ -119,7 +120,20 @@ void GameSession::blockEntityPlaced(const std::array<int, 3>& at, Block placed, 
         if (!from.customName.empty()) storages_.ensure(at, StorageKind::Statue).data.put("CustomName", NbtTag::ofString(from.customName));
         return;
     }
-    if (isSignBlock(name)) {
+    if (isMasterBlock(placed)) {  // CommandBlock.setPlacedBy: a chain one is always active, and the output is kept when commands answer at all
+        BlockStorage* s = masterData(at[0], at[1], at[2]);
+        if (s->kind == StorageKind::Command) s->data.put("TrackOutput", NbtTag::ofBool(gameRuleOn("send_command_feedback"))).put("auto", NbtTag::ofBool(name == "chain_command_block"));
+        return;
+    }
+    if (name == "player_head" || name == "player_wall_head") {  // SkullBlockEntity: whose head it is (the item's profile)
+        const std::string profile = componentValue(from.components, "profile");
+        auto parsed = profile.empty() ? std::nullopt : parseSnbt(profile);
+        if (!parsed) return;
+        BlockStorage& head = storages_.ensure(at, StorageKind::Skull);
+        head.data.put("profile", std::move(*parsed));
+        wantHeadSkin(head);
+        renderer_.remeshBlock(at[0], at[1], at[2]);
+    } else if (isSignBlock(name)) {
         storages_.ensure(at, StorageKind::Sign);
         signEdit_ = SignEditRequest{at, true, SignSideText{}, isHangingSign(name), signWood(name), name.find("_wall_") != std::string::npos};
     } else if (name == "beehive" || name == "bee_nest") {  // a silk-touched hive: its honey (block_state) and its bees (bees) come back
@@ -159,11 +173,11 @@ void GameSession::blockEntityReplaced(Block old, Block now, int x, int y, int z)
     if (registry_->state(old).block == registry_->state(now).block) return;
     BlockStorage* s = storages_.find({x, y, z});
     if (s != nullptr && remote_) return storages_.take({x, y, z}), void();  // (the server sends what the new block holds)
-    if (s == nullptr || (s->kind != StorageKind::Sign && s->kind != StorageKind::Banner && s->kind != StorageKind::Pot && s->kind != StorageKind::Statue)) return;
+    if (s == nullptr || (s->kind != StorageKind::Sign && s->kind != StorageKind::Banner && s->kind != StorageKind::Pot && s->kind < StorageKind::Skull)) return;
     if (s->kind == StorageKind::Statue) {  // (scraped, waxed or a stage older it is the same statue; its item keeps the name)
         if (registry_->type(now).name.ends_with("copper_golem_statue")) return;
         brokenStorage_ = {{x, y, z}, s->data.getString("CustomName"), {}};
-    } else if (s->kind != StorageKind::Sign) brokenBanner_ = std::make_pair(std::array<int, 3>{x, y, z}, s->data);
+    } else if (s->kind != StorageKind::Sign && s->kind <= StorageKind::Skull) brokenBanner_ = std::make_pair(std::array<int, 3>{x, y, z}, s->data);
     storages_.take({x, y, z});
 }
 

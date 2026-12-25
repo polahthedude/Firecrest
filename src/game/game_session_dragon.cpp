@@ -91,8 +91,11 @@ void GameSession::tickDragonFight() {
         checkExitPortal();
         ++dragonGatewaysUsed_;  // the gateway of this death: the next spot of the seed's shuffled ring (EnderDragonFight.killDragon)
         pendingGatewayPos_ = endGatewayRingPos(info_.seed, dragonGatewaysUsed_);
-        pendingGateway_ = true;
+        pendingGateway_ = true;  // (looked at again once its chunks are in: one that was being made just now has missed it)
+        placeGatewayAt(pendingGatewayPos_[0], pendingGatewayPos_[1], pendingGatewayPos_[2]);
         advancementEvent("player_killed_entity", "ender_dragon");
+        addStat("custom/mob_kills");
+        addStat("killed/ender_dragon");
         falcon::log::line("the Ender Dragon is dead: the exit portal is open, a gateway is due at %d %d %d\n", pendingGatewayPos_[0], pendingGatewayPos_[1], pendingGatewayPos_[2]);
     }
 }
@@ -147,7 +150,6 @@ void GameSession::tickDragonRespawn() {
         if (c != nullptr && !c->dead()) continue;
         unshield();  // one of the four was broken: it is off, and the portal is lit again
         dragonRespawn_.reset();
-        pendingSpikes_ = 0;
         makeExitPortal(true);
         return;
     }
@@ -158,7 +160,16 @@ void GameSession::tickDragonRespawn() {
         const EndSpike& s = spikes[static_cast<std::size_t>(step.beam)];
         dragonRespawn_->beam = std::array<double, 3>{static_cast<double>(s.centerX), s.height + 1.0, static_cast<double>(s.centerZ)};
     }
-    if (step.rebuild >= 0) pendingSpikes_ |= 1u << step.rebuild;
+    if (step.rebuild >= 0) {
+        const EndSpike& s = spikes[static_cast<std::size_t>(step.rebuild)];
+        // Its blocks wait for its chunks where they are not in; its crystal is there at once, and counts and heals.
+        for (const Mob& m : mobSim_->mobs()) {
+            if (!m.dead() && std::string_view(m.species->id) == "end_crystal" && std::abs(m.x - s.centerX - 0.5) < 1.0 && std::abs(m.z - s.centerZ - 0.5) < 1.0) mobSim_->discard(m.id);
+        }
+        pendingSpikes_ |= 1u << step.rebuild;
+        rebuildPendingSpikes(step.rebuild);
+        if (Mob* crystal = mobSim_->spawn("end_crystal", s.centerX + 0.5, s.height + 1.0, s.centerZ + 0.5, true)) crystal->shielded = true;
+    }
     if (step.growl) {
         const std::array<double, 3> at = {0.5, 128.5, 0.5};
         playWorldSound("entity.ender_dragon.growl", SoundSource::Hostile, 64.0f, 0.8f + randomFloat() * 0.3f, &at);
@@ -180,7 +191,7 @@ void GameSession::tickDragonRespawn() {
 
 // DragonRespawnStage.SUMMONING_PILLARS at the end of a beam: the space round the top is cleared, it blows up, and the pillar is made
 // again (the game's end_spike feature) with a crystal that nothing hurts until the dragon is there.
-void GameSession::rebuildPendingSpikes() {
+void GameSession::rebuildPendingSpikes(int now) {
     if (pendingSpikes_ == 0 || !mobSim_) return;
     const auto pipeline = dims_[static_cast<std::size_t>(dimension_)].pipeline;
     if (!pipeline) return;
@@ -191,10 +202,7 @@ void GameSession::rebuildPendingSpikes() {
         const int x = s.centerX, z = s.centerZ, h = s.height;
         if ((pendingSpikes_ & (1u << i)) == 0 || !level.isLoaded(x - 10, z - 10) || !level.isLoaded(x + 10, z - 10) || !level.isLoaded(x - 10, z + 10) || !level.isLoaded(x + 10, z + 10)) continue;
         pendingSpikes_ &= ~(1u << i);
-        falcon::log::line("end pillar %d is built again\n", static_cast<int>(i));
-        for (const Mob& m : mobSim_->mobs()) {
-            if (!m.dead() && std::string_view(m.species->id) == "end_crystal" && std::abs(m.x - x - 0.5) < 1.0 && std::abs(m.z - z - 0.5) < 1.0) mobSim_->discard(m.id);
-        }
+        falcon::log::line("end pillar %d is built again%s\n", static_cast<int>(i), static_cast<int>(i) == now ? "" : ", now that its chunks are in");
         portalEdit_ = true;
         renderer_.beginBatch();
         for (int y = h - 10; y <= h + 10; ++y) {
@@ -204,7 +212,7 @@ void GameSession::rebuildPendingSpikes() {
                 }
             }
         }
-        if (physics_) physics_->explode(x + 0.5, h, z + 0.5, 5.0f, true, false);
+        if (physics_ && static_cast<int>(i) == now) physics_->explode(x + 0.5, h, z + 0.5, 5.0f, true, false);
         const WorldPipeline::ChunkReader read = [this](int cx, int cz) -> const Chunk* { return renderer_.level().chunk({cx, cz}); };
         std::vector<DecorationRegion::Write> writes;
         if (pipeline->placeFeatures(x, z, {{"minecraft:end_spike", x, h, z}}, {}, read, writes) != 0) {
@@ -214,7 +222,6 @@ void GameSession::rebuildPendingSpikes() {
         }
         renderer_.endBatch();
         portalEdit_ = false;
-        if (Mob* crystal = mobSim_->spawn("end_crystal", x + 0.5, h + 1.0, z + 0.5, true)) crystal->shielded = dragonRespawn_.has_value();
     }
 }
 
@@ -224,6 +231,7 @@ void GameSession::placeGatewayAt(int x, int y, int z) {
     const std::optional<Block> bedrock = registry_->find("bedrock"), gateway = registry_->find("end_gateway");
     if (!bedrock || !gateway) return;
     portalEdit_ = true;
+    const auto& edits = dims_[static_cast<std::size_t>(dimension_)].edits;
     for (int pz = z - 1; pz <= z + 1; ++pz) {
         for (int py = y - 2; py <= y + 2; ++py) {
             for (int px = x - 1; px <= x + 1; ++px) {
@@ -231,7 +239,8 @@ void GameSession::placeGatewayAt(int x, int y, int z) {
                 Block s = Block::Air;
                 if (onX && onY && onZ) s = *gateway;
                 else if (!onY && ((cap && onX && onZ) || (!cap && (onX || onZ)))) s = *bedrock;
-                setBlock(px, py, pz, s);
+                if (renderer_.level().isLoaded(px, pz)) setBlock(px, py, pz, s);
+                else if (edits) edits->set(px, py, pz, s);  // (its chunk comes with it)
             }
         }
     }

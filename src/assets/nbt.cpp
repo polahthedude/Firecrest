@@ -670,7 +670,9 @@ void writePayload(Writer& out, const NbtTag& tag) {
     }
 }
 
-std::uint32_t crc32(const std::vector<unsigned char>& data, std::uint32_t before = 0) {  // (`before`: of the bytes that came first)
+}  // namespace
+
+std::uint32_t crc32(const std::vector<unsigned char>& data, std::uint32_t before) {  // (`before`: of the bytes that came first)
     static const auto table = [] {
         std::array<std::uint32_t, 256> t{};
         for (std::uint32_t n = 0; n < 256; ++n) {
@@ -684,6 +686,8 @@ std::uint32_t crc32(const std::vector<unsigned char>& data, std::uint32_t before
     for (const unsigned char b : data) crc = table[(crc ^ b) & 0xFFu] ^ (crc >> 8);
     return crc ^ 0xFFFFFFFFu;
 }
+
+namespace {
 
 void littleEndian32(std::vector<unsigned char>& out, std::uint32_t v) {
     for (int i = 0; i < 4; ++i) out.push_back(static_cast<unsigned char>((v >> (8 * i)) & 0xFF));

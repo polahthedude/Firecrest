@@ -99,7 +99,6 @@ std::uint64_t countOccurrences(const std::filesystem::path& dir, const std::stri
 }
 
 void test_creative_tabs_real(const std::filesystem::path& dataDir, const ItemRegistry& items);
-void test_player_preview_real(const std::filesystem::path& assetsRoot);
 void test_item_names_real(const std::filesystem::path& assetsRoot);
 void test_item_icons_real(const std::filesystem::path& assetsRoot, const std::shared_ptr<const BlockRegistry>& blocks);
 
@@ -360,7 +359,15 @@ void test_item_registry_and_recipes_real(const std::filesystem::path& dataDir) {
     const std::filesystem::path recipeDir = dataDir / "data" / "minecraft" / "recipe";
     CHECK(recipes->shaped().size() == countOccurrences(recipeDir, "\"minecraft:crafting_shaped\""));
     CHECK(recipes->shapeless().size() == countOccurrences(recipeDir, "\"minecraft:crafting_shapeless\""));
-    CHECK(recipes->transmute().size() + 1 == countOccurrences(recipeDir, "\"minecraft:crafting_transmute\""));  // (map_cloning has no fixed result)
+    CHECK(recipes->transmute().size() == countOccurrences(recipeDir, "\"minecraft:crafting_transmute\""));
+    {  // map cloning: a filled map and one to eight empty ones, that many copies more of the same map
+        ItemStack chart(itemNamed("filled_map"), 1);
+        chart.components = "[map_id=7]";
+        const ItemStack blank(itemNamed("map"), 1);
+        const auto made = recipes->find(CraftingInput::fromGrid(3, 1, {blank, chart, blank}));
+        CHECK(made && made->result.item == chart.item && made->result.count == 3 && made->result.components == chart.components);
+        CHECK(!recipes->find(CraftingInput::fromGrid(3, 1, {chart, chart, blank})));
+    }
     CHECK(recipes->tags().contains("planks") && recipes->tags().items("minecraft:planks").size() >= 12);
     CHECK(recipes->tags().items("logs").size() > 40);  // nested tags are resolved
 
@@ -569,7 +576,6 @@ void test_item_registry_and_recipes_real(const std::filesystem::path& dataDir) {
     // The creative tabs, the names and the pictures from the game's files.
     test_creative_tabs_real(dataDir, *items);
     test_block_support_real(dataDir, *blocks);
-    test_player_preview_real(dataDir / "assets");
     test_item_names_real(dataDir / "assets");
     test_item_icons_real(dataDir / "assets", blocks);
 }

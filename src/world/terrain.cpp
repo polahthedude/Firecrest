@@ -40,7 +40,21 @@ double gradient(int hash, double x, double z) {
 
 }  // namespace
 
-TerrainGenerator::TerrainGenerator(std::int64_t seed, TerrainStyle style) : style_(style) {
+TerrainGenerator::TerrainGenerator(std::int64_t seed, TerrainStyle style, const FlatSettings* flat, std::shared_ptr<const BiomeGrid> biomes)
+    : style_(style), flatBiomes_(std::move(biomes)) {
+    if (style == TerrainStyle::Flat && flat != nullptr) {
+        const BlockRegistry& registry = blockRegistry();
+        flatTop_ = kMinY - 1;
+        int y = kMinY;
+        for (const FlatSettings::Layer& l : flat->layers) {
+            const Block block = registry.find(l.block).value_or(Block::Air);
+            layers_.emplace_back(block, l.height);
+            y += l.height;
+            if (!registry.isAir(block)) flatTop_ = y - 1;
+        }
+        platform_ = flat->biome == "minecraft:the_void";
+        if (platform_) flatTop_ = std::max(flatTop_, kFlatSurface);
+    }
     std::array<std::uint8_t, 256> p{};
     std::iota(p.begin(), p.end(), std::uint8_t{0});
     std::mt19937_64 rng(splitmix(static_cast<std::uint64_t>(seed)));
@@ -66,7 +80,7 @@ double TerrainGenerator::noise(double x, double z) const {
 }
 
 int TerrainGenerator::surfaceHeight(int x, int z) const {
-    if (style_ == TerrainStyle::Flat) return kFlatSurface;
+    if (style_ == TerrainStyle::Flat) return std::max(flatTop_, kMinY);
     // Four octaves of noise: wide rolling land with smaller bumps on it.
     double sum = 0.0;
     double amplitude = 1.0;
@@ -90,12 +104,29 @@ std::shared_ptr<Chunk> TerrainGenerator::generate(int chunkX, int chunkZ) const 
     const std::uint64_t seedMix = 0x5EEDu;
 
     if (style_ == TerrainStyle::Flat) {
-        // Section 0 holds y -64..-49: bedrock, 2 dirt, grass, then air.
-        SectionBuilder b;
-        b.fillLayers(0, 1, cb.bedrock);
-        b.fillLayers(1, 3, cb.dirt);
-        b.fillLayers(3, 4, cb.grassBlock);
-        chunk->sections[0] = b.build();
+        chunk->biomes = flatBiomes_;
+        const std::vector<std::pair<Block, int>> classic = {{cb.bedrock, 1}, {cb.dirt, 2}, {cb.grassBlock, 1}};
+        const auto& layers = layers_.empty() && !platform_ && flatTop_ == kFlatSurface ? classic : layers_;
+        const bool platform = platform_ && chunkX >= -1 && chunkX <= 1 && chunkZ >= -1 && chunkZ <= 1;
+        const int top = std::max(flatTop_, kMinY);
+        for (int sy = 0; sy < kSectionCount && kMinY + sy * 16 <= top; ++sy) {
+            SectionBuilder b;
+            int from = -sy * 16;  // (the layer's lowest block, counted from this section's)
+            for (const auto& [block, height] : layers) {
+                const int lo = std::max(from, 0), hi = std::min(from + height, 16);
+                if (lo < hi && !blockRegistry().isAir(block)) b.fillLayers(lo, hi, block);
+                from += height;
+            }
+            if (platform && sy == 0) {  // VoidStartPlatformFeature: round 8, 8; cobblestone in the middle
+                for (int z = 0; z < 16; ++z) {
+                    for (int x = 0; x < 16; ++x) {
+                        const int dx = chunkX * 16 + x - 8, dz = chunkZ * 16 + z - 8;
+                        if (std::abs(dx) <= 16 && std::abs(dz) <= 16) b.set(x, kFlatSurface - kMinY, z, dx == 0 && dz == 0 ? blockRegistry().find("cobblestone").value_or(cb.stone) : cb.stone);
+                    }
+                }
+            }
+            chunk->sections[static_cast<std::size_t>(sy)] = b.build();
+        }
         return chunk;
     }
 
@@ -151,7 +182,7 @@ std::shared_ptr<Chunk> TerrainGenerator::generate(int chunkX, int chunkZ) const 
 }
 
 TerrainGenerator::Spawn TerrainGenerator::findSpawn() const {
-    if (style_ == TerrainStyle::Flat) return {0.5, kFlatSurface + 1.0, 0.5};
+    if (style_ == TerrainStyle::Flat) return {0.5, std::max(flatTop_, kMinY) + 1.0, 0.5};
     // The nearest dry land to the origin: look at rings of growing radius.
     for (int radius = 0; radius < 400; radius += 8) {
         for (int step = 0; step < std::max(1, radius * 2); step += 4) {

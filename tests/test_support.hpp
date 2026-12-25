@@ -231,6 +231,7 @@ void test_tick_queue();
 void test_world_border();
 void test_status_effects();
 void test_world_save();
+void test_world_customising();
 void test_world_edit();
 void test_end_credits();
 void test_ownership_answers();

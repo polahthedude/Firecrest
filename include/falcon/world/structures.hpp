@@ -4,6 +4,7 @@
 // in a chunk, and their pieces, placed chunk by chunk in the decoration steps before the features (ChunkGenerator
 // .applyBiomeDecoration). Horizon is a behaviour reference only (LGPL): nothing here is translated from it.
 
+#include "falcon/assets/nbt.hpp"
 #include "falcon/world/block_registry.hpp"
 #include "falcon/worldgen/biome.hpp"
 #include "falcon/worldgen/json_tree.hpp"
@@ -125,9 +126,16 @@ public:
     // context.anyBiome to skip its biome check too). Null when it cannot stand there.
     [[nodiscard]] std::shared_ptr<const StructureStart> generateStart(int structure, int chunkX, int chunkZ, StructureContext& context) const;
     // /place jigsaw: the pieces laid out from a template pool, its jigsaw block named `target` at `at`. Null when the pool has none.
-    [[nodiscard]] std::shared_ptr<const StructureStart> jigsawAt(const std::string& pool, const std::string& target, int depth, const std::array<int, 3>& at, StructureContext& context) const;
+    [[nodiscard]] std::shared_ptr<const StructureStart> jigsawAt(const std::string& pool, const std::string& target, int depth, const std::array<int, 3>& at, StructureContext& context, bool keepJigsaws = false) const;
     // /place template: one template with its corner at `at`; rotation in quarter turns, mirror 0 none, 1 left-right, 2 front-back. Null: no such template.
     [[nodiscard]] std::shared_ptr<const StructureStart> templateAt(const std::string& name, const std::array<int, 3>& at, int rotation, int mirror, float integrity) const;
+    // The templates a world has of its own (<world>/generated/<namespace>/structures), found before the game's; one written anew is forgotten here first.
+    void useWorldTemplates(const std::filesystem::path& generated) const;
+    void forgetTemplate(const std::string& name) const;
+    [[nodiscard]] std::optional<std::array<int, 3>> templateSize(const std::string& name) const;  // (none: no such template)
+    // The data of the template's block entities and its entities, each at the place it has when the template lies at `at`.
+    void templateData(const std::string& name, const std::array<int, 3>& at, int rotation, int mirror, const std::function<void(const std::array<int, 3>&, const NbtTag&)>& block,
+                      const std::function<void(const std::array<double, 3>&, const NbtTag&)>& entity) const;
     // The pieces of one start that reach the region's middle chunk, whatever their decoration step.
     void placeStart(const StructureStart& start, DecorationRegion& region, WorldgenRandom& random, const std::function<worldgen::BiomeId(int, int, int)>& biomeAt,
                     const std::function<bool(const std::string&, WorldgenRandom&, int, int, int)>& placeFeature) const;

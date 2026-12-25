@@ -72,6 +72,14 @@ private:
     void drawLoom(GuiGraphics& graphics, int mouseX, int mouseY);
     void scrollCutsTo(float offs);
     void drawCuts(GuiGraphics& graphics, int mouseX, int mouseY);
+    struct SmithingIcons {
+        const std::vector<const char*>* list = nullptr;
+        int from = 0;  // the change it began with
+    };
+    [[nodiscard]] std::string_view smithingTemplate() const;  // "netherite_upgrade", "armor_trim", or nothing
+    void drawSmithing(GuiGraphics& graphics);
+    std::array<SmithingIcons, 3> smithingIcons_;
+    double smithingSince_ = -1.0;
     RemoteMenu& menu_;
     std::string title_;
     EditBox* rename_ = nullptr;  // the anvil's name box

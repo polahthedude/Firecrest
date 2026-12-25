@@ -112,7 +112,7 @@ struct EntitySkyLight {
     float factor = 1.0f;
     std::array<float, 3> color{1.0f, 1.0f, 1.0f};
     std::array<float, 3> ambient{0.0f, 0.0f, 0.0f};
-    float darkness = 0.0f, darknessBlend = 0.0f;
+    float darkness = 0.0f, darknessBlend = 0.0f, boss = 0.0f;
 };
 EntitySkyLight g_entitySky;
 
@@ -127,8 +127,8 @@ std::array<float, 3> lightMapColor(int sky, int block, float gamma) {
     std::array<float, 3> c{};
     for (int i = 0; i < 3; ++i) {
         const float tint = kTint[static_cast<std::size_t>(i)] + (1.0f - kTint[static_cast<std::size_t>(i)]) * (0.9f * parabolic);
-        c[static_cast<std::size_t>(i)] = std::clamp(g_entitySky.ambient[static_cast<std::size_t>(i)] + g_entitySky.color[static_cast<std::size_t>(i)] * skyBrightness + tint * blockBrightness -
-                                                        g_entitySky.darkness, 0.0f, 1.0f);
+        const float lit = g_entitySky.ambient[static_cast<std::size_t>(i)] + g_entitySky.color[static_cast<std::size_t>(i)] * skyBrightness + tint * blockBrightness;
+        c[static_cast<std::size_t>(i)] = std::clamp(lit * (1.0f - (i == 0 ? 0.3f : 0.4f) * g_entitySky.boss) - g_entitySky.darkness, 0.0f, 1.0f);
     }
     gamma = std::max(0.0f, gamma - g_entitySky.darknessBlend);
     const float m = std::max({c[0], c[1], c[2]});
@@ -1235,6 +1235,8 @@ void setEntityDarkness(float scale, float blend) {
     g_entitySky.darkness = scale;
     g_entitySky.darknessBlend = blend;
 }
+
+void setEntityBossDarkness(float amount) { g_entitySky.boss = amount; }
 
 void setEntitySkyLight(float factor, const std::array<float, 3>& color, const std::array<float, 3>& ambient) {
     g_entitySky.factor = factor;

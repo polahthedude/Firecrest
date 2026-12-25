@@ -357,28 +357,34 @@ void FluidSimulator::update(const Level& level, const SetBlock& setBlock, const 
     spread(level, setBlock, p, water, changes);
 }
 
-std::optional<double> bubbleColumnPush(const Level& level, const Aabb& box, double vy) {
+void eachBubbleColumn(const Level& level, const Aabb& box, const std::function<void(bool drag, bool top)>& see) {
     static const BlockRegistry* known = nullptr;
     static int column = -1;
     const BlockRegistry& registry = blockRegistry();
     if (known != &registry) known = &registry, column = registry.findBlock("bubble_column").value_or(-1);
-    if (column < 0) return std::nullopt;
+    if (column < 0) return;
     const auto cell = [](double v) { return static_cast<int>(std::floor(v)); };
-    bool any = false;
     for (int x = cell(box.minX + 1.0e-5); x <= cell(box.maxX - 1.0e-5); ++x) {
         for (int y = cell(box.minY + 1.0e-5); y <= cell(box.maxY - 1.0e-5); ++y) {
             for (int z = cell(box.minZ + 1.0e-5); z <= cell(box.maxZ - 1.0e-5); ++z) {
                 const Block b = level.block(x, y, z);
                 if (registry.state(b).block != column) continue;
-                any = true;
                 const Block over = level.block(x, y + 1, z);
                 const StateInfo& above = registry.state(over);
                 const bool top = !above.has(kStateWater) && !above.has(kStateLava) && collisionShapes().shape(over).empty();
-                if (registry.get(b, "drag") == "true") vy = std::max(top ? -0.9 : -0.3, vy - 0.03);
-                else vy = top ? std::min(1.8, vy + 0.1) : std::min(0.7, vy + 0.06);
+                see(registry.get(b, "drag") == "true", top);
             }
         }
     }
+}
+
+std::optional<double> bubbleColumnPush(const Level& level, const Aabb& box, double vy) {
+    bool any = false;
+    eachBubbleColumn(level, box, [&](bool drag, bool top) {
+        any = true;
+        if (drag) vy = std::max(top ? -0.9 : -0.3, vy - 0.03);
+        else vy = top ? std::min(1.8, vy + 0.1) : std::min(0.7, vy + 0.06);
+    });
     return any ? std::optional<double>(vy) : std::nullopt;
 }
 

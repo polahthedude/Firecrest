@@ -661,7 +661,6 @@ void Particles::hitBurst(const char* type, double x, double y, double z, double 
 }
 
 // FallingLeavesParticle: a leaf off the underside of leaves, drifting down and off to one side for 15 seconds at most.
-// ponytail: it does not spin (a square here is always upright), and four of each tree's twelve pictures are used.
 void Particles::addLeaf(const std::string& leaves, double x, double y, double z, std::array<std::uint8_t, 3> rgb) {
     if (live_.size() >= kMaxParticles) return;
     const bool cherry = leaves == "cherry_leaves", pale = leaves == "pale_oak_leaves", poplar = leaves.find("poplar") != std::string::npos;
@@ -1164,12 +1163,18 @@ bool Particles::spawn(const std::string& type, double x, double y, double z, dou
     else if (type == "angry_villager") addHeart(x, y + 0.5, z, angryLayer_);
     else if (type == "fishing") addWater(Particle::Kind::Wake, x, y, z, xd, yd, zd);
     else if (type == "splash") addWater(Particle::Kind::Splash, x, y, z, xd, yd, zd);
-    else if (type == "bubble_column_up" || type == "current_down") {  // BubbleColumnUpParticle (lighter than water), WaterCurrentDownParticle (ponytail: straight down, the game's spirals)
+    else if (type == "bubble_column_up" || type == "current_down") {  // BubbleColumnUpParticle (lighter than water), WaterCurrentDownParticle (round and round on its way down)
         addWater(Particle::Kind::Bubble, x, y, z, xd, yd, zd);
         if (live_.size() == before) return true;
         Particle& p = live_.back();
-        p.gravity = type == "current_down" ? 0.05f : -0.125f;
-        p.lifetime = static_cast<int>((type == "current_down" ? 30.0 : 40.0) / (random() * 0.8 + 0.2));
+        if (type == "current_down") {
+            p.phase = 1;  // (`sx`: how far round it is)
+            p.xd = p.zd = 0.0, p.yd = -0.05;
+            p.lifetime = static_cast<int>(random() * 60.0) + 30;
+            return true;
+        }
+        p.gravity = -0.125f;
+        p.lifetime = static_cast<int>(40.0 / (random() * 0.8 + 0.2));
         return true;
     }
     else if (type == "bubble") addWater(Particle::Kind::Bubble, x, y, z, xd, yd, zd);
@@ -1526,11 +1531,19 @@ void Particles::tick(const WorldRenderer& world, double px, double py, double pz
             continue;
         }
         if (p.kind == Particle::Kind::Bubble) {
-            p.yd += p.gravity == 0.0f ? 0.002 : -0.04 * static_cast<double>(p.gravity);
-            move(world, p);
-            p.xd *= 0.85;
-            p.yd *= 0.85;
-            p.zd *= 0.85;
+            if (p.phase == 1) {
+                p.xd = (p.xd + 0.6 * std::cos(p.sx)) * 0.07;
+                p.zd = (p.zd + 0.6 * std::sin(p.sx)) * 0.07;
+                p.sx += 0.08;
+                move(world, p);
+                if (p.onGround) p.age = p.lifetime;
+            } else {
+                p.yd += p.gravity == 0.0f ? 0.002 : -0.04 * static_cast<double>(p.gravity);
+                move(world, p);
+                p.xd *= 0.85;
+                p.yd *= 0.85;
+                p.zd *= 0.85;
+            }
             const Block in = world.level().block(static_cast<int>(std::floor(p.x)), static_cast<int>(std::floor(p.y)), static_cast<int>(std::floor(p.z)));
             if (!blockRegistry().state(in).has(kStateWater)) p.age = p.lifetime;
             continue;
@@ -1627,7 +1640,7 @@ void Particles::tick(const WorldRenderer& world, double px, double py, double pz
         if (c == nullptr) return;
         const Block b = c->at(x & 15, y, z & 15);
         if (mayAnimate(b)) animateTick(world, x, y, z);
-        if (airChance_ > 0.0 && random() < airChance_ && !blockRegistry().state(b).has(kStateFullCollision)) (void)spawn(air_, x + random(), y + random(), z + random(), 0.0, 0.0, 0.0);
+        if (airChance_ > 0.0 && live_.size() < kMaxParticles / 4 * 3 && random() < airChance_ && !blockRegistry().state(b).has(kStateFullCollision)) (void)spawn(air_, x + random(), y + random(), z + random(), 0.0, 0.0, 0.0);
     };
     for (int i = 0; i < 667; ++i) tryOne(16), tryOne(32);
     // CampfireBlockEntity.particleTick: now and then two or three puffs, anywhere in the two blocks above it.
@@ -1927,6 +1940,7 @@ struct Particles::WeatherGl {
     gl::GLint uProj = -1, uLight = -1, uSkin = -1, uTint = -1, uHurt = -1;
     Texture2D rain, snow, forcefield, beam, beacon, crystalBeam, white;
     Texture2D shadow;  // (read when first drawn)
+    std::array<Texture2D, 2> wind;  // (a conduit's, read when one is first active: 22 pictures one under the other, across and up and down)
     Texture2D gatewayBeam, endSky, endPortal;  // (read when first drawn: only the End and strongholds need them)
     std::vector<unsigned char> clouds;  // clouds.png: 1 where a cell has a cloud (256 x 256 when it loaded)
     int cloudSize = 0;
@@ -2597,7 +2611,59 @@ void Particles::renderBeaconBeams(WorldRenderer& world, const Camera& camera, co
     gl::Disable(gl::BLEND);
 }
 
-// ponytail: the game fades each ray from white to clear magenta; here a ray is one pale magenta that fades (a tint is per draw).
+void Particles::renderConduitWind(WorldRenderer& world, const Camera& camera, const std::vector<std::array<int, 3>>& conduits, long long ticks) {
+    if (conduits.empty()) return;
+    ensureWeatherGl();
+    WeatherGl& w = *weatherGl_;
+    const int phase = static_cast<int>(ticks / 66 % 3);
+    Texture2D& picture = w.wind[phase == 1 ? 1 : 0];
+    if (picture.width() == 0) picture = repeatingPicture(phase == 1 ? "textures/entity/conduit/wind_vertical.png" : "textures/entity/conduit/wind.png");
+    if (picture.width() == 0 || picture.height() < 32) return;
+    const int frames = std::max(1, picture.height() / 32), frame = static_cast<int>(ticks / 3 % frames);
+    std::vector<entity_draw::Vertex> quads;
+    // One box of 16 pixels, its faces laid out in the picture as every entity box's are; `turn` puts a corner where it goes.
+    const auto box = [&](const std::array<int, 3>& pos, double half, const auto& turn) {
+        const auto face = [&](std::array<std::array<double, 3>, 4> c, int u, int v) {
+            std::array<entity_draw::Vertex, 4> q;
+            for (std::size_t i = 0; i < 4; ++i) {
+                const std::array<double, 3> at = turn(c[i]);
+                const int du = i == 0 || i == 3 ? 16 : 0, dv = i >= 2 ? 16 : 0;
+                q[i] = {static_cast<float>(pos[0] + 0.5 + at[0] * half - camera.x), static_cast<float>(pos[1] + 0.5 + at[1] * half - camera.y), static_cast<float>(pos[2] + 0.5 + at[2] * half - camera.z),
+                        static_cast<float>(u + du) / 64.0f, static_cast<float>(frame * 32 + v + dv) / static_cast<float>(frames * 32), 1.0f};
+            }
+            quads.insert(quads.end(), {q[0], q[1], q[2], q[0], q[2], q[3]});
+        };
+        face({{{1, -1, 1}, {-1, -1, 1}, {-1, -1, -1}, {1, -1, -1}}}, 16, 0);
+        face({{{1, 1, -1}, {-1, 1, -1}, {-1, 1, 1}, {1, 1, 1}}}, 32, 0);
+        face({{{-1, -1, -1}, {-1, -1, 1}, {-1, 1, 1}, {-1, 1, -1}}}, 0, 16);
+        face({{{1, -1, -1}, {-1, -1, -1}, {-1, 1, -1}, {1, 1, -1}}}, 16, 16);
+        face({{{1, -1, 1}, {1, -1, -1}, {1, 1, -1}, {1, 1, 1}}}, 32, 16);
+        face({{{-1, -1, 1}, {1, -1, 1}, {1, 1, 1}, {-1, 1, 1}}}, 48, 16);
+    };
+    for (const auto& pos : conduits) {
+        box(pos, 0.5, [&](const std::array<double, 3>& c) {
+            return phase == 1 ? std::array<double, 3>{c[0], -c[2], c[1]} : phase == 2 ? std::array<double, 3>{-c[1], c[0], c[2]} : c;  // (a quarter turn about x, about z)
+        });
+        box(pos, 0.4375, [](const std::array<double, 3>& c) { return std::array<double, 3>{-c[0], c[1], -c[2]}; });
+    }
+    gl::Enable(gl::DEPTH_TEST);
+    gl::Disable(gl::CULL_FACE);
+    gl::Disable(gl::BLEND);
+    w.shader.use();
+    gl::UniformMatrix4fv(w.uProj, 1, 0, world.viewProjection().m.data());
+    gl::Uniform1i(w.uSkin, 0);
+    gl::Uniform3f(w.uLight, 1.0f, 1.0f, 1.0f);  // (an active conduit is lit by itself)
+    gl::Uniform3f(w.uTint, 1.0f, 1.0f, 1.0f);
+    gl::Uniform1f(w.uHurt, 0.0f);
+    gl::Uniform1f(w.shader.uniform("uShadeIsAlpha"), 0.0f);
+    picture.bind(0);
+    gl::BindVertexArray(w.vao);
+    gl::BindBuffer(gl::ARRAY_BUFFER, w.vbo);
+    gl::BufferData(gl::ARRAY_BUFFER, static_cast<gl::GLsizeiptr>(quads.size() * sizeof(entity_draw::Vertex)), quads.data(), gl::STREAM_DRAW);
+    gl::DrawArrays(gl::TRIANGLES, 0, static_cast<gl::GLsizei>(quads.size()));
+    gl::BindVertexArray(0);
+}
+
 void Particles::renderDragonRays(WorldRenderer& world, const Camera& camera, const std::array<double, 3>& at, float progress) {
     ensureWeatherGl();
     WeatherGl& w = *weatherGl_;

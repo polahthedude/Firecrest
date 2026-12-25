@@ -2,6 +2,9 @@
 #include "falcon/game/chat_screen.hpp"
 
 #include "falcon/game/game_session.hpp"
+#include "falcon/platform/clipboard.hpp"
+#include "falcon/platform/dialog.hpp"
+#include "falcon/ui/confirm_screen.hpp"
 #include "falcon/ui/keyboard_screen.hpp"
 #include "falcon/text/styled_text.hpp"
 #include "falcon/util/text_util.hpp"
@@ -38,8 +41,46 @@ void ChatScreen::onClose() {
         services_.session->leaveBed();
         return;
     }
-    if (services_.session != nullptr) services_.session->chat().resetScroll();
+    if (services_.session != nullptr) {
+        services_.session->chat().resetScroll();
+        services_.session->chat().draft = services_.options.saveChatDrafts ? encodeUtf8(input_) : std::string();
+    }
     navigator_.pop();
+}
+
+void ChatScreen::setInput(const std::string& text) {
+    input_.clear();
+    for (const char32_t cp : decodeUtf8(text)) input_.push_back(cp);
+    cursor_ = highlight_ = input_.size();
+    historyPos_ = -1;
+    refreshCommand();
+}
+
+bool ChatScreen::mouseClicked(double x, double y, int button) {
+    if (Screen::mouseClicked(x, y, button)) return true;
+    if (button != 0 || services_.session == nullptr) return false;
+    follow(services_.session->chat().clickAt(x, y, font(), height_, services_.options));
+    return true;
+}
+
+// Screen.defaultHandleGameClickEvent.
+void ChatScreen::follow(const std::string& click) {
+    if (click == "queue") return services_.session->chat().showNextWaiting(font(), services_.options);
+    const std::size_t colon = click.find(':');
+    if (colon == std::string::npos) return;
+    const std::string action = click.substr(0, colon), value = click.substr(colon + 1);
+    if (action == "suggest_command") return setInput(value);
+    if (action == "copy_to_clipboard") return setClipboardText(value);
+    if (action == "run_command") {
+        services_.session->chatInput(value.starts_with("/") ? value : "/" + value);
+        return onClose();
+    }
+    if (!services_.options.chatLinks) return;
+    if (!services_.options.chatLinksPrompt) return void(openFolderInFileManager(value));  // (the system opens a web address the same way)
+    navigator_.push(std::make_unique<ConfirmScreen>(navigator_, services_.language.get("chat.link.confirm"), value + "\n\n" + services_.language.get("chat.link.warning"),
+                                                    services_.language.get("chat.link.open"), services_.language.get("gui.cancel"), [value](bool yes) {
+        if (yes) openFolderInFileManager(value);
+    }));
 }
 
 bool ChatScreen::focusFirst() {
@@ -65,6 +106,7 @@ void ChatScreen::send() {
         refreshCommand();
         return;
     }
+    input_.clear();  // (nothing is left for a draft)
     const std::function<void()> then = afterSend;
     onClose();
     navigator_.popBeneath();
@@ -108,7 +150,7 @@ void ChatScreen::refreshCommand() {
     commandError_.clear();
     selected_ = 0;
     firstShown_ = 0;
-    hidden_ = false;
+    hidden_ = !services_.options.autoSuggestions && !consoleStyle;  // (the on-screen keyboard's list stays)
     if (services_.session == nullptr || input_.empty() || input_[0] != U'/') return;
     const CommandTree* tree = services_.session->commandTree();
     if (tree == nullptr) return;
@@ -205,6 +247,9 @@ bool ChatScreen::keyPressed(int key, int mods) {
                 const bool shift = (mods & 1) != 0;
                 if (shift) cycleSuggestion(-1);
                 applySuggestion();
+                hidden_ = false;
+            } else {
+                hidden_ = false;  // (Command Suggestions off: Tab shows them)
             }
             return true;
         case kEscape:

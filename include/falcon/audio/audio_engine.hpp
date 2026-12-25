@@ -79,7 +79,11 @@ public:
     void setSoundVolume(std::uint64_t id, float volume);
     void setSoundPitch(std::uint64_t id, float pitch);  // (the same scale as playSound's)
     // Where it is heard: -1 on the left, 0 before or behind (as every sound starts), 1 on the right.
-    void setSoundPan(std::uint64_t id, float pan);
+    // `behind`: 0 before the listener, 1 straight behind (only Directional Audio tells them apart).
+    void setSoundPan(std::uint64_t id, float pan, float behind = 0.0f);
+    // Directional Audio: a panned sound reaches the far ear later and duller, and one behind is duller in both.
+    // ponytail: a simple head (a delay and a low-pass an ear), not measured HRTFs as OpenAL has; nothing tells above from below.
+    void setDirectional(bool on) { directional_ = on; }
     [[nodiscard]] bool isSoundActive(std::uint64_t id) const;
 
     // Starts streaming music, replacing whatever music was playing.
@@ -112,6 +116,9 @@ private:
         float pitch = 1.0f;     // what `step` was made with
         float volume = 1.0f;
         float left = 1.0f, right = 1.0f;  // (setSoundPan)
+        // Directional Audio, by ear (left, right): how many output frames later it hears, how much of each new sample it takes in, and what it hears now.
+        bool shaped = false;
+        float late[2] = {0.0f, 0.0f}, open[2] = {1.0f, 1.0f}, heard[2] = {0.0f, 0.0f};
         bool loop = false;
     };
 
@@ -125,6 +132,7 @@ private:
     void enumerateDevices();
     void switchDevice(const std::string& name);
 
+    std::atomic<bool> directional_{false};
     mutable std::mutex mutex_;  // the mixer: voices_, music_ and the steps that depend on the rate
     std::vector<Voice> voices_;
     std::unique_ptr<Voice> music_;  // a streamed voice

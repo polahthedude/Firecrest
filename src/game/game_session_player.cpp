@@ -98,6 +98,7 @@ void GameSession::tickPlayer(double seconds, bool steering) {
                     const Aimed aimed(player_, aimLook());  // (a bow, crossbow, trident or rod lets go through the Wii Remote's crosshair)
                     tickUsingItem();
                     tickBow();
+                    tickBundle();
                     tickCrossbow();
                     tickTrident();
                     tickFishing();
@@ -196,6 +197,19 @@ void GameSession::tickPlayer(double seconds, bool steering) {
             // Soul Speed (boots) on a soul sand or soul soil block under the feet, and Swift Sneak (leggings) for the sneaking speed.
             const std::string& under = registry_->type(renderer_.level().block(static_cast<int>(std::floor(player_.x)), static_cast<int>(std::floor(player_.y - 0.500001)), static_cast<int>(std::floor(player_.z)))).name;
             const bool onSoul = !dead_ && (under == "soul_sand" || under == "soul_soil");
+            // (soul_speed's tick effects: every 5 ticks on the move a soul leaves the boots, one time in three with its sound)
+            if (onSoul && gameTime_ % 5 == 0 && player_.onGround && !player_.flying && enchantmentLevel(inventory_.item(Inventory::kFeet), "soul_speed") > 0) {
+                const double mx = player_.x - player_.xo, mz = player_.z - player_.zo;
+                if (std::hypot(mx, mz) * 20.0 >= 1.0e-5) {
+                    const double px = player_.x + (static_cast<double>(randomFloat()) - 0.5) * 0.6;
+                    const double pz = player_.z + (static_cast<double>(randomFloat()) - 0.5) * 0.6;
+                    (void)particles_.spawn("soul", px, player_.y + 0.1, pz, mx * -0.2, 0.1, mz * -0.2);
+                    if (randomFloat() < 0.35f) {
+                        const float pitch = 0.6f + randomFloat() * 0.4f;
+                        playWorldSound("particle.soul_escape", SoundSource::Players, 0.6f, pitch);
+                    }
+                }
+            }
             player_.attributes.movementEfficiency = std::clamp(equipment().apply(Attribute::MovementEfficiency, onSoul ? soulSpeedEfficiency(enchantmentLevel(inventory_.item(Inventory::kFeet), "soul_speed")) : 0.0), 0.0, 1.0);
             player_.attributes.sneakingSpeed = std::clamp(equipment().apply(Attribute::SneakingSpeed, sneakingSpeedFor(enchantmentLevel(inventory_.item(Inventory::kLegs), "swift_sneak"))), 0.0, 1.0);
         }
@@ -227,6 +241,7 @@ void GameSession::tickPlayer(double seconds, bool steering) {
             tickFrozen();
         }
         if (camera_ != 0) followCamera(input.shift);
+        tickTutorial();
         const float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - began).count();
         if (cmd_.tickMillis.size() < 100) cmd_.tickMillis.push_back(ms);
         else cmd_.tickMillis[cmd_.tickAt++ % 100] = ms;
@@ -248,6 +263,18 @@ void GameSession::tickFrozen() {
 
 // Spectating a mob: the eyes are where its are, until it is gone or the player sneaks.
 void GameSession::followCamera(bool leave) {
+    if (remote_) {
+        const net::RemotePlayer* e = remote_->entity(camera_);
+        if (e == nullptr || info_.gameType != 3) return;  // (the server says when it is over)
+        float w = 0.6f, h = 1.8f;
+        if (const std::string* kind = remote_->isPlayerEntity(*e) ? nullptr : remote_->mobName(e->type)) (void)MobRenderer::sizeOf(*kind, w, h);
+        const double up = h * 0.9 - (player_.eyeY() - player_.y);
+        player_.xo = e->xo, player_.yo = e->yo + up, player_.zo = e->zo;
+        player_.x = e->x, player_.y = e->y + up, player_.z = e->z;
+        player_.vx = player_.vy = player_.vz = 0.0;
+        player_.yaw = e->headYaw, player_.pitch = std::clamp(e->pitch, -90.0f, 90.0f);
+        return;
+    }
     const Mob* m = mobSim_ ? mobSim_->find(camera_) : nullptr;
     if (leave || m == nullptr || m->dead() || info_.gameType != 3) {
         camera_ = 0;
@@ -297,13 +324,9 @@ void GameSession::tickWorldOnce(bool withPlayer) {
     if (ready_ && !remote_) {  // ServerLevel.tick: the scheduled block ticks first, in the game's order, then the fluids
         renderer_.beginBatch();  // (lit and meshed once a tick, however many parts change)
         blockTicks_.tick([this](TickQueue::Owner owner, const TickQueue::Pos& p) {
-            if (!renderer_.level().isLoaded(p[0], p[2])) {  // (it waits for its chunk to come back)
-                (void)blockTicks_.schedule(p, owner, 20);
-                return;
-            }
             if (owner == TickQueue::kPhysics && physics_) physics_->runScheduled(p[0], p[1], p[2]);
             else if (owner == TickQueue::kRedstone && redstone_) redstone_->runScheduled(p[0], p[1], p[2]);
-        });
+        }, [this](int x, int z) { return renderer_.level().isLoaded(x, z); });
         renderer_.endBatch();
     }
     if (!remote_) tickFluids();
@@ -411,6 +434,7 @@ void GameSession::tickMobs() {
     in.playerLook = Look{player_.yaw, player_.pitch}.forward();
     in.night = dimension_ == 0 && in.darkSteps >= 4.0f;
     in.mount = mount_;
+    in.trading = tradingWith_;
     in.mountForward = mountForward_;
     in.mountStrafe = mountStrafe_;
     in.mountJump = mountJump_;
@@ -504,7 +528,7 @@ bool GameSession::shieldBlocks(double fromX, double fromZ, float amount) {
 }
 
 void GameSession::mobHitsPlayer(float amount, double fromX, double fromZ, float knockback) {
-    if (const int by = mobSim_ == nullptr ? 0 : mobSim_->attacker() != 0 ? mobSim_->attacker() : mobSim_->shooter(); by != 0) playerHurtBy_ = by, playerHurtAt_ = gameTime_;  // (LivingEntity.lastHurtByMob)
+    if (const int by = mobSim_ == nullptr ? 0 : mobSim_->attacker() != 0 ? mobSim_->attacker() : mobSim_->shooter(); by != 0 || (mobSim_ && mobSim_->shot() != nullptr)) hurtFrom(by);  // (LivingEntity.lastHurtByMob)
     if (shieldBlocks(fromX, fromZ, amount)) {
         if (const int attacker = mobSim_ ? mobSim_->attacker() : 0; attacker != 0) {
             if (const Mob* m = mobSim_->find(attacker)) {
@@ -556,7 +580,7 @@ void GameSession::tickHud(double seconds) {
     for (int i = 0; i < std::min(due, kMaxTicksPerFrame); ++i) {
         highlight_.tick(inventory_.selectedItem(), services_.options.notificationDisplayTime);
         hand_.tick(inventory_.selectedItem(), inventory_.offhand(), player_.yaw, player_.pitch);
-        chat_.tick();  // ages chat messages for the fade
+        if (chatFont_ != nullptr) chat_.tick(*chatFont_, services_.options);  // ages chat messages for the fade
         if (titleTime_ > 0 && --titleTime_ == 0) title_.clear(), subtitle_.clear();  // (Gui.tick)
         if (actionBarTime_ > 0) --actionBarTime_;
     }
@@ -618,7 +642,7 @@ std::uint64_t GameSession::startWorldSound(const std::string& event, SoundSource
     static const bool log = std::getenv("FALCON_SOUND_LOG") != nullptr;  // (for tests, which run muted: what would have been heard)
     if (log) falcon::log::line("sound %s volume %.2f pitch %.2f%s\n", event.c_str(), static_cast<double>(volume), static_cast<double>(pitch), remoteMs > 0 ? " (Wii Remote)" : "");
     const std::uint64_t voice = services_.sounds.play(event, source, volume, pitch, false, remoteMs);
-    if (at != nullptr && !onPlayer) services_.sounds.setPan(voice, panTo((*at)[0], (*at)[2]));  // ponytail: where it was as it began (but for followingSounds_)
+    if (at != nullptr && !onPlayer) services_.sounds.setPan(voice, panTo((*at)[0], (*at)[2]), behindMe((*at)[0], (*at)[2]));  // ponytail: where it was as it began (but for followingSounds_)
     return voice;
 }
 
@@ -626,6 +650,11 @@ float GameSession::panTo(double x, double z) const {
     const double dx = x - player_.x, dz = z - player_.z, away = std::hypot(dx, dz), turn = static_cast<double>(player_.yaw) * 3.14159265358979 / 180.0;
     if (away < 1.0e-6) return 0.0f;
     return static_cast<float>(-(dx * std::cos(turn) + dz * std::sin(turn)) / away * std::min(1.0, away));  // (facing south, west is on the right)
+}
+
+float GameSession::behindMe(double x, double z) const {
+    const double dx = x - player_.x, dz = z - player_.z, away = std::hypot(dx, dz), turn = static_cast<double>(player_.yaw) * 3.14159265358979 / 180.0;
+    return away < 1.0e-6 ? 0.0f : static_cast<float>(std::max(0.0, (dx * std::sin(turn) - dz * std::cos(turn)) / away));
 }
 
 void GameSession::playBlockSound(Block block, const char* kind, SoundMix mix, SoundSource source, const std::array<double, 3>* at) {
@@ -667,6 +696,12 @@ void GameSession::footsteps(bool sneakKey) {
             }
             const BlockType& stepType = registry_->type(sounding);
             playBlockSound(sounding, "step", stepMix(stepType.soundVolume, stepType.soundPitch), SoundSource::Players);
+            if (crystalSoundBlock(type.name) && gameTime_ >= crystalStepAt_ + 20) {
+                float volume = 0.0f, pitch = 0.0f;
+                crystalStep(crystalIntensity_, static_cast<int>(std::min<long long>(gameTime_ - crystalStepAt_, 100000)), randomFloat(), volume, pitch);
+                crystalStepAt_ = gameTime_;
+                playWorldSound("block.amethyst_block.chime", SoundSource::Players, volume, pitch);
+            }
         }
     } else if (player_.inWater) {
         stepClock_.played();
@@ -786,8 +821,9 @@ bool GameSession::hurt(float amount, bool bypassCooldown, bool bypassArmor, Dama
     }
     vitals_.health = std::max(0.0f, vitals_.health - applied);
     hurtCause_ = cause != nullptr ? cause : kind == DamageKind::Fall ? "fall" : kind == DamageKind::Fire ? "onFire" : kind == DamageKind::Explosion ? "explosion" : kind == DamageKind::Void ? "outOfWorld" : "generic";
-    hurtByMob_ = playerHurtBy_ != 0 && playerHurtAt_ == gameTime_ && cause != nullptr && kind != DamageKind::Fall && kind != DamageKind::Fire;
-    hardFall_ = kind == DamageKind::Fall && raw > 2.0f;
+    hurtByMob_ = !hurtWho_.empty() && playerHurtAt_ == gameTime_ && cause != nullptr && kind != DamageKind::Fall && kind != DamageKind::Fire;
+    combat_.add({kind == DamageKind::Fall, kind == DamageKind::Void, kind == DamageKind::Fall ? static_cast<double>(raw) + player_.attributes.safeFallDistance : player_.fallDistance, applied,
+                 fellFrom_, hurtByMob_ ? hurtWho_ : std::string(), hurtByMob_ ? hurtWith_ : std::string()}, gameTime_);
     if (vitals_.health <= 0.0f && (kind == DamageKind::Void || !useTotem())) die();
     if (!dead_ && mobSim_) mobSim_->infestedHurt(effects_, player_.x, player_.y + 0.9, player_.z);
     return true;
@@ -802,6 +838,10 @@ void GameSession::tickStatistics(bool jumped) {
         fellFrom_ = registry_->isAir(on) ? std::string() : registry_->type(on).name;
     } else if (player_.onGround || player_.inWater) {
         fellFrom_.clear();
+    }
+    if (mobSim_) {
+        addStat("custom/damage_dealt_resisted", std::lround(std::exchange(mobSim_->dealtResisted, 0.0f) * 10.0f));
+        addStat("custom/damage_dealt_absorbed", std::lround(std::exchange(mobSim_->dealtAbsorbed, 0.0f) * 10.0f));
     }
     ++stats_["custom/play_time"];
     ++stats_["custom/total_world_time"];
@@ -829,6 +869,7 @@ void GameSession::tickStatistics(bool jumped) {
                 if (kind.ends_with("minecart")) add("custom/minecart_one_cm", far * 100.0);
                 else if (kind.ends_with("boat") || kind.ends_with("raft")) add("custom/boat_one_cm", far * 100.0);
                 else if (kind == "pig") add("custom/pig_one_cm", far * 100.0);
+                else if (kind == "nautilus" || kind == "zombie_nautilus") add("custom/nautilus_one_cm", far * 100.0);
                 else if (kind == "strider") add("custom/strider_one_cm", far * 100.0);
                 else if (kind == "happy_ghast") add("custom/happy_ghast_one_cm", far * 100.0);
                 else if (kind.ends_with("horse") || kind == "donkey" || kind == "mule" || kind == "camel" || kind == "camel_husk") add("custom/horse_one_cm", far * 100.0);
@@ -864,6 +905,15 @@ void GameSession::tickStatistics(bool jumped) {
     if (gameTime_ % 20 == 0) checkAdvancements();
 }
 
+bool GameSession::recipeSeen(const std::string& id) {
+    if (!remote_) return newRecipes_.erase(id) != 0;
+    const auto it = serverRecipes_.find(std::atoi(id.c_str()));
+    if (it == serverRecipes_.end() || (it->second.flags & 2) == 0) return false;
+    it->second.flags &= ~2;
+    remote_->sendRecipeSeen(it->first);
+    return true;
+}
+
 // The recipes the held items open. ponytail: checked once a second (and as the crafting screen opens), not at each pickup.
 void GameSession::unlockRecipes() {
     if (remote_) return;
@@ -872,7 +922,10 @@ void GameSession::unlockRecipes() {
         if (!inventory_.item(slot).isEmpty()) held.push_back(inventory_.item(slot).item);
     }
     std::vector<Item> fresh;
+    std::set<std::string> before;
+    if (!recipes_.empty()) before = recipes_;
     if (const auto recipes = currentRecipeManager()) unlockByIngredients(*recipes, held, recipes_, &fresh);
+    if (!fresh.empty()) std::set_difference(recipes_.begin(), recipes_.end(), before.begin(), before.end(), std::inserter(newRecipes_, newRecipes_.end()));
     if (!fresh.empty()) recipeToast_.add(fresh);
 }
 
@@ -985,7 +1038,7 @@ void GameSession::tickDetectorRails() {
 // gets off beside it.
 void GameSession::tickMount(const PlayerInput& input) {
     const Mob* m = mobSim_ ? mobSim_->find(mount_) : nullptr;
-    if (m == nullptr || m->dead() || input.shift || dead_) {
+    if (m == nullptr || m->dead() || input.shift || dead_ || (m->boat && m->boat->sunk)) {
         dismount();
         return;
     }
@@ -1031,6 +1084,10 @@ void GameSession::dismount() {
         if (!m->dead()) playWorldSound("entity.cushion.get_up", SoundSource::Players, 1.0f, 1.0f, &at);
         return;
     }
+    if (!remote_ && std::string_view(m->species->id) == "happy_ghast" && !m->dead()) {  // (HappyGhast.removePassenger)
+        const std::array<double, 3> at = {m->x, m->y, m->z};
+        playWorldSound("entity.happy_ghast.harness_goggles_up", SoundSource::Neutral, 1.0f, 1.0f, &at);
+    }
     // (DismountHelper, simplified: beside it, to the left of where it faces, on the ground there)
     const double yaw = static_cast<double>(m->yaw) * 3.14159265358979 / 180.0;
     const double x = m->x + std::cos(yaw) * (static_cast<double>(m->width) / 2.0 + 0.5), z = m->z + std::sin(yaw) * (static_cast<double>(m->width) / 2.0 + 0.5);
@@ -1053,8 +1110,8 @@ void GameSession::tickAir() {
     const bool under = player_.isUnderWater() && !bubbles;  // (LivingEntity.baseTick: a bubble column has air to breathe)
     if (under && !breathing && effects_.level("breath_of_the_nautilus") >= 0) return;  // (the nautilus's breath keeps the air as it is)
     if (under && survivalBars() && !breathing) {
-        const int bonus = enchantmentLevel(inventory_.item(Inventory::kHead), "respiration");  // (oxygen_bonus: LivingEntity.decreaseAirSupply)
-        if (bonus <= 0 || std::uniform_int_distribution<int>(0, bonus)(rng_) == 0) --airSupply_;
+        const double bonus = std::clamp(equipment().apply(Attribute::OxygenBonus, enchantmentLevel(inventory_.item(Inventory::kHead), "respiration")), 0.0, 1024.0);
+        if (bonus <= 0.0 || randomFloat() < 1.0 / (bonus + 1.0)) --airSupply_;  // (LivingEntity.decreaseAirSupply)
         if (airSupply_ <= -20) {
             airSupply_ = 0;
             if (gameRuleOn("drowning_damage")) hurt(2.0f, false, true, DamageKind::Generic, "drown");  // (drowning ignores armor)
@@ -1149,10 +1206,10 @@ void GameSession::tickBurning() {
     }
     const bool fireDamage = gameRuleOn("fire_damage") && effects_.level("fire_resistance") < 0;
     if (player_.isInLava()) {
-        burnTicks_ = 300;
+        ignitePlayer(300);
         if (fireDamage) hurt(4.0f, false, false, DamageKind::Fire, "lava");
     } else if (inFire) {
-        burnTicks_ = std::max(burnTicks_, 160);
+        ignitePlayer(160);
         if (fireDamage) hurt(inSoulFire ? 2.0f : 1.0f, false, false, DamageKind::Fire, "inFire");
     }
     if (burnTicks_ > 0) {

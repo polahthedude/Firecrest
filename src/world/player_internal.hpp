@@ -101,7 +101,12 @@ inline std::uint32_t traitsOf(const BlockRegistry& registry, Block b) {
 struct Dims {
     float width, height, eye;
 };
-inline Dims dimensionsOf(PlayerPose pose) {
+inline Dims dimensionsOf(PlayerPose pose, double scale = 1.0) {
+    if (scale != 1.0) {
+        const Dims d = dimensionsOf(pose);
+        const float by = static_cast<float>(scale);
+        return {d.width * by, d.height * by, d.eye * by};
+    }
     switch (pose) {
         case PlayerPose::Crouching: return {0.6f, 1.5f, 1.27f};
         case PlayerPose::Swimming:

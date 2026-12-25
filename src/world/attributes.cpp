@@ -10,7 +10,9 @@ namespace {
 
 constexpr const char* kNames[] = {"armor", "armor_toughness", "knockback_resistance", "attack_damage", "attack_speed", "max_health", "movement_speed", "sneaking_speed",
                                   "step_height", "jump_strength", "gravity", "safe_fall_distance", "fall_damage_multiplier", "movement_efficiency",
-                                  "water_movement_efficiency", "block_break_speed", "block_interaction_range", "entity_interaction_range", "mining_efficiency"};
+                                  "water_movement_efficiency", "block_break_speed", "block_interaction_range", "entity_interaction_range", "mining_efficiency",
+                                  "attack_knockback", "burning_time", "submerged_mining_speed", "sweeping_damage_ratio", "explosion_knockback_resistance", "luck",
+                                  "oxygen_bonus", "scale", "max_absorption", "bounciness", "camera_distance", "air_drag_modifier", "friction_modifier"};
 static_assert(std::size(kNames) == static_cast<std::size_t>(Attribute::Count));
 
 std::string_view bare(std::string_view id) {

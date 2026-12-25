@@ -29,6 +29,7 @@ class WorldRenderer;
 void setEntitySkyLight(float factor, const std::array<float, 3>& color, const std::array<float, 3>& ambient);
 // The darkness effect on that light (as WorldRenderer::setDarkness): `scale` off every level, `blend` off the Brightness option.
 void setEntityDarkness(float scale, float blend);
+void setEntityBossDarkness(float amount);  // (as WorldRenderer::setBossDarkness)
 // The Glint Speed and Glint Strength options, for the enchantment glint on items and armour in the world: set each frame.
 void setGlintOptions(float speed, float strength);
 

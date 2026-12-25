@@ -87,7 +87,7 @@ void GameSession::soundVibration(const std::string& event, SoundSource source, f
 }
 
 // SculkCatalystBlockEntity's listener: something died within 8 blocks of a catalyst. The nearest one blooms (8 ticks) and its spreader takes
-// the experience as charges of 1000 at most, starting half a block above where it died. ponytail: the charges are not saved with the world.
+// the experience as charges of 1000 at most, starting half a block above where it died.
 bool GameSession::catalystTakes(int points, double x, double y, double z) {
     const int block = registry_->findBlock("sculk_catalyst").value_or(-1);
     if (remote_ || block < 0) return false;
@@ -115,6 +115,51 @@ bool GameSession::catalystTakes(int points, double x, double y, double z) {
     playWorldSound("block.sculk_catalyst.bloom", SoundSource::Blocks, 2.0f, 0.6f + randomFloat() * 0.4f, &at);
     for (int i = 0; i < 2; ++i) (void)particles_.generic("sculk_soul", at[0] + (randomFloat() - 0.5f) * 0.4, at[1] + 0.65, at[2] + (randomFloat() - 0.5f) * 0.4, 0.0, 0.05, 0.0);
     return true;
+}
+
+// SculkSpreader.save / load: the charges of each catalyst (the game keeps them in its block entity).
+NbtTag GameSession::catalystsToNbt() const {
+    const auto num = [](int v) { return NbtTag::ofInteger(NbtTag::Type::Int, v); };
+    std::vector<NbtTag> list;
+    for (const Catalyst& c : catalysts_) {
+        std::vector<NbtTag> cursors;
+        for (const SculkCursor& k : c.cursors) {
+            NbtTag t = NbtTag::compound();
+            t.put("x", num(k.pos[0])).put("y", num(k.pos[1])).put("z", num(k.pos[2])).put("charge", num(k.charge)).put("update_delay", num(k.updateDelay)).put("decay_delay", num(k.decayDelay));
+            if (k.hasFacings) {
+                int bits = 0;
+                for (const int f : k.facings) bits |= 1 << f;
+                t.put("facings", num(bits));
+            }
+            cursors.push_back(std::move(t));
+        }
+        NbtTag t = NbtTag::compound();
+        t.put("x", num(c.pos[0])).put("y", num(c.pos[1])).put("z", num(c.pos[2])).put("bloom", num(c.bloom)).put("cursors", NbtTag::ofList(std::move(cursors)));
+        list.push_back(std::move(t));
+    }
+    return NbtTag::ofList(std::move(list));
+}
+
+void GameSession::catalystsFromNbt(const NbtTag& mobs) {
+    catalysts_.clear();
+    const NbtTag* list = mobs.type == NbtTag::Type::Compound ? mobs.get("Catalysts") : nullptr;
+    if (list == nullptr) return;
+    const auto num = [](const NbtTag& t, const char* key) { return static_cast<int>(t.getInt(key)); };
+    for (const NbtTag& t : list->items) {
+        Catalyst c{{num(t, "x"), num(t, "y"), num(t, "z")}, num(t, "bloom"), {}};
+        if (const NbtTag* cursors = t.get("cursors")) {
+            for (const NbtTag& k : cursors->items) {
+                SculkCursor& cursor = c.cursors.emplace_back();
+                cursor.pos = {num(k, "x"), num(k, "y"), num(k, "z")};
+                cursor.charge = num(k, "charge"), cursor.updateDelay = num(k, "update_delay"), cursor.decayDelay = num(k, "decay_delay");
+                cursor.hasFacings = k.contains("facings");
+                for (int f = 0; f < 6; ++f) {
+                    if ((num(k, "facings") >> f & 1) != 0) cursor.facings.push_back(f);
+                }
+            }
+        }
+        catalysts_.push_back(std::move(c));
+    }
 }
 
 // SculkSpreader.updateCursors for every catalyst that has charges: each moves over the sculk and turns what it can into more.

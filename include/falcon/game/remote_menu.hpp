@@ -85,6 +85,7 @@ public:
     std::function<bool(const ItemStack&)> isFuel;
     std::function<bool(const ItemStack&)> canSmelt;
     [[nodiscard]] int groundOff() const { return groundOff_; }  // what the enchantments the grindstone last took off were worth
+    bool quickTaking = false;  // (during onOutputTaken: with a shift click)
     std::function<void()> onOutputTaken;  // (a villager's window played here: the result was taken, the trade is made)
 
     // The stonecutter, the loom, the grindstone, the smithing table and the cartography table of a server: what they make comes from the server, and so

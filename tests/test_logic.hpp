@@ -24,6 +24,7 @@ void testRiding();
 void testArrows();
 void testCreaking();
 void testDragonPerch();
+void testDragonStrafe();
 void testDragonPoints();
 void testDragonDeath();
 void testDragonLastFlight();

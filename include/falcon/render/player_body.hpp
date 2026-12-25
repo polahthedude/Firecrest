@@ -21,6 +21,7 @@ enum class ArmPose : std::uint8_t { Empty, Item, Block, BowAndArrow, ThrowTriden
 // How the player's body stands and moves this frame (what the game's player renderer and PlayerModel.setupAnim work from).
 struct BodyPose {
     std::array<double, 3> position{};  // the feet, in world coordinates
+    float scale = 1.0f;                // the attribute's
     float bodyYaw = 0.0f;              // degrees: where the body faces (it follows the movement, the head turns against it)
     float headYaw = 0.0f;              // the head's turn against the body, degrees
     float headPitch = 0.0f;            // degrees, positive looks down
@@ -81,6 +82,18 @@ struct BodyHands {
     std::array<double, 16> head{};  // (a mob's head: what it wears there, CustomHeadLayer)
     bool valid = false;
     bool hasHead = false;
+};
+
+// While one is there, the bodies and mobs are drawn as a screen shows them: lit from before, without the world's fog.
+class UiModels {
+public:
+    UiModels();
+    ~UiModels();
+    UiModels(const UiModels&) = delete;
+    UiModels& operator=(const UiModels&) = delete;
+
+private:
+    std::array<float, 4> fog_{};
 };
 
 // The player seen from outside (F5): the game's real player model (entity-models.json) in the default skin, in the world, animated the way the

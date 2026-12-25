@@ -167,6 +167,26 @@ void test_spawn_info() {
         client.injectPlayPacket(play_in::Respawn, w.data, h);
         CHECK(seen.called && seen.dimension == "minecraft:overworld" && !seen.death && mode == 2);
     }
+    {  // a waypoint of the locator bar: followed, moved, gone
+        const auto tell = [&](int operation, int x) {
+            Writer w;
+            w.varint(operation);
+            w.boolean(false);
+            w.string("camp");
+            w.string("minecraft:bowtie");
+            w.boolean(true);
+            w.u8(0x12), w.u8(0x34), w.u8(0x56);
+            w.varint(1);
+            w.varint(x), w.varint(64), w.varint(-7);
+            client.injectPlayPacket(play_in::Waypoint, w.data, h);
+        };
+        tell(0, 5);
+        CHECK(client.waypoints().size() == 1 && client.waypoints()[0].color == 0x123456 && client.waypoints()[0].z == -7);
+        tell(2, 9);
+        CHECK(client.waypoints().size() == 1 && client.waypoints()[0].x == 9 && client.waypoints()[0].style == "minecraft:bowtie");
+        tell(1, 9);
+        CHECK(client.waypoints().empty());
+    }
 }
 
 // A level_chunk_with_light's block entities: the beacons among them (by the chunk's block at each) reach the handler with their place; a chunk of stone has none.
@@ -599,6 +619,25 @@ void test_boat() {
         CHECK(boat.status() == BoatStatus::InWater);
         CHECK(closeTo(boat.y, -51.0 + 8.0 / 9.0 - 0.65 * 0.5625, 0.005));
         CHECK(std::abs(boat.vy) < 1e-3 && std::abs(boat.x - 0.5) < 1e-9 && std::abs(boat.z - 20.5) < 1e-9);
+    }
+    if (const auto column = falcon::blockRegistry().parse("bubble_column[drag=true]")) {  // 60 ticks over a whirlpool: it is pulled under and its riders thrown out
+        BoatBody boat = settled();
+        const auto pool = [&](falcon::Block b) {
+            for (int y = -60; y <= -51; ++y) level.setBlock(0, y, 20, b);
+        };
+        pool(*column);
+        int sunkAt = -1;
+        for (int i = 0; i < 80 && sunkAt < 0; ++i) {
+            boat.tick(level, {});
+            if (boat.sunk) sunkAt = i;
+        }
+        CHECK(sunkAt >= 59 && sunkAt <= 62 && boat.vy < -0.5);
+        pool(falcon::blockRegistry().with(*column, "drag", "false"));
+        BoatBody up = settled();
+        double best = -1.0;
+        for (int i = 0; i < 62; ++i) up.tick(level, {}), best = std::max(best, up.vy);
+        CHECK(best > 0.5);
+        pool(falcon::commonBlocks().water);
     }
     {  // forward: 0.04 added a tick against a drag of 0.9, so 0.4 blocks a tick at the end, straight ahead (yaw 0 is south, +Z)
         BoatBody boat = settled();

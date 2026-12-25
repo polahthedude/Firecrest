@@ -340,16 +340,16 @@ void test_key_mappings() {
     using falcon::KeyId;
     const auto& mappings = falcon::keyMappings();
 
-    // The registry: 62 actions in the game's eight categories, each name once.
-    CHECK(mappings.size() == 62);
+    // The registry: 63 actions in the game's eight categories, each name once.
+    CHECK(mappings.size() == 63);
     std::array<int, 8> perCategory{};
     std::set<std::string> names;
     for (const auto& m : mappings) {
         ++perCategory[static_cast<std::size_t>(m.category)];
         names.insert(m.name);
     }
-    CHECK(names.size() == 62);
-    CHECK((perCategory == std::array<int, 8>{7, 8, 5, 3, 12, 2, 2, 23}));  // movement, misc, multiplayer, gameplay, ...
+    CHECK(names.size() == 63);
+    CHECK((perCategory == std::array<int, 8>{7, 8, 5, 3, 13, 2, 2, 23}));  // movement, misc, multiplayer, gameplay, ...
 
     // Key names in the options file are the game's.
     CHECK(KeyId::keyboard(GLFW_KEY_SPACE).optionName() == "key.keyboard.space");
@@ -450,7 +450,7 @@ void test_key_mappings() {
         {"key.drop", "Drop Selected Item"}, {"key.hotbar.1", "Hotbar Slot 1"}, {"key.hotbar.2", "Hotbar Slot 2"},
         {"key.hotbar.3", "Hotbar Slot 3"}, {"key.hotbar.4", "Hotbar Slot 4"}, {"key.hotbar.5", "Hotbar Slot 5"},
         {"key.hotbar.6", "Hotbar Slot 6"}, {"key.hotbar.7", "Hotbar Slot 7"}, {"key.hotbar.8", "Hotbar Slot 8"},
-        {"key.hotbar.9", "Hotbar Slot 9"}, {"key.inventory", "Open/Close Inventory"}, {"key.swapOffhand", "Swap Item With Off Hand"},
+        {"key.hotbar.9", "Hotbar Slot 9"}, {"key.inventory", "Open/Close Inventory"}, {"key.repeatRecipeOrTrade", "Repeat Recipe/Trade"}, {"key.swapOffhand", "Swap Item With Off Hand"},
         {"key.loadToolbarActivator", "Load Hotbar Activator"}, {"key.saveToolbarActivator", "Save Hotbar Activator"},
         {"key.spectatorOutlines", "Highlight Players"}, {"key.spectatorHotbar", "Select On Hotbar"},
         {"key.debug.overlay", "Toggle Overlay"}, {"key.debug.modifier", "Debug Modifier Key"}, {"key.debug.clearChat", "Clear Chat"},
@@ -464,12 +464,12 @@ void test_key_mappings() {
         {"key.debug.focusPause", "Toggle Lost Focus Pause"}, {"key.debug.profilingChart", "Profiling Chart"},
         {"key.debug.fpsCharts", "Fps Charts"}, {"key.debug.networkCharts", "Network Charts"},
         {"key.debug.lightmapTexture", "Lightmap Texture"}};
-    CHECK(expected.size() == 62);
+    CHECK(expected.size() == 63);
 
     std::map<std::string, std::string> english;
     for (const auto& e : expected) english[e.id] = e.label;
     const auto order = falcon::sortedKeyMappingOrder([&](const std::string& key) { return english.at(key); });
-    CHECK(order.size() == 62);
+    CHECK(order.size() == 63);
     bool sameOrder = order.size() == expected.size();
     for (std::size_t i = 0; sameOrder && i < order.size(); ++i) sameOrder = std::string(mappings[order[i]].name) == expected[i].id;
     CHECK(sameOrder);

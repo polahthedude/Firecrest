@@ -296,6 +296,7 @@ private:
     std::u32string chars_;
     TextSelection selection_;  // the caret and what is selected
     bool dragging_ = false;
+    int shift_ = 0;            // how far text longer than the box is moved left, so that the caret shows
 };
 
 // A tick box with its label to the right (Checkbox): a click toggles it. The 17x17 box is drawn from the

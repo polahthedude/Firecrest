@@ -9,8 +9,10 @@
 #include "falcon/game/advancements.hpp"
 #include "falcon/game/block_predictions.hpp"
 #include "falcon/game/chat.hpp"
+#include "falcon/game/combat_log.hpp"
 #include "falcon/game/control_hints.hpp"
 #include "falcon/game/command_tree.hpp"
+#include "falcon/game/hud_extras.hpp"
 #include "falcon/game/now_playing_toast.hpp"
 #include "falcon/game/scoreboard.hpp"
 #include "falcon/world/nether_decoration.hpp"  // DragonRespawnClock
@@ -149,6 +151,9 @@ public:
     void setTitleTimes(int fadeIn, int stay, int fadeOut);
     void clearTitles(bool reset);
     void setActionBar(const std::string& text);
+    // The creative menu's Saved Hotbars tab: nine rows of nine.
+    [[nodiscard]] std::vector<ItemStack> savedHotbarItems();
+    void inventoryOpened() { tutorialInventory_ = true; }  // (a hint waits for it)
     // A sign's editor to open (a sign just put down, or a right click on one): the main loop opens SignEditScreen, whose Done calls setSignText.
     struct SignEditRequest {
         std::array<int, 3> pos{};
@@ -164,6 +169,16 @@ public:
     [[nodiscard]] std::shared_ptr<const nlohmann::json> dialogNamed(const std::string& id);
     [[nodiscard]] std::vector<std::string> dialogsNamed(const std::string& idOrTag);  // a tag's dialogs, by id
     [[nodiscard]] std::optional<SignEditRequest> consumeSignEdit() { return std::exchange(signEdit_, std::nullopt); }
+    // A command, structure or jigsaw block clicked by a game master: the main loop opens MasterBlockScreen, whose Done calls setMasterBlock.
+    struct MasterBlockRequest {
+        std::array<int, 3> pos{};
+        StorageKind kind = StorageKind::None;
+        NbtTag data;
+        std::string block;
+        bool conditional = false;
+    };
+    [[nodiscard]] std::optional<MasterBlockRequest> consumeMasterEdit() { return std::exchange(masterEdit_, std::nullopt); }
+    void setMasterBlock(const std::array<int, 3>& pos, const NbtTag& data, const std::string& block, bool conditional, const std::string& action);
     // A lectern with a book right clicked: the main loop opens LecternScreen on it. Its pages and the page it is on, turning the page (a 2-tick
     // redstone pulse; the new page is returned), and Take Book (the book goes to the player, the page back to 0).
     struct LecternRequest {
@@ -242,6 +257,10 @@ public:
     [[nodiscard]] std::vector<std::string> readRegistryNames(const std::string& registry) const;
     [[nodiscard]] bool gameRuleOn(const std::string& rule) const;
     void addChatMessage(const std::string& text);
+    void addChatMessage(StyledText text, bool fromPlayer = false);
+    // The Social Interactions screen's: the players whose chat is hidden while this is played (their names, for a server that sends chat as its own words).
+    std::map<net::Uuid, std::string> hiddenPlayers_;
+    [[nodiscard]] const net::MultiplayerClient* server() const { return remote_.get(); }
 
     // Input events the in-game screen passes on (a key was pressed, with the GLFW modifier bits; a mouse button; the wheel turned).
     void onKey(int glfwKey, int mods = 0);
@@ -279,6 +298,9 @@ public:
     // The player in the inventory screens (the game's extractEntityInInventoryFollowsMouse): the player model in the box (x0, y0)-(x1, y1) of the
     // GUI, turned towards the mouse. `scale` is GUI units per block (30 in the survival inventory, 20 in the creative one).
     void drawPlayerPreview(GuiGraphics& g, int x0, int y0, int x1, int y1, float scale, float mouseX, float mouseY);
+    // The smithing table's armour stand, wearing (or holding) what is made.
+    void drawSmithingStand(GuiGraphics& g, int x0, int y0, int x1, int y1, const ItemStack& result);
+    [[nodiscard]] double ageTicks() const { return playerAgeTicks_ + partialTick_; }
     // HorseInventoryScreen: the mount whose window is open, in the box (26, 18)-(78, 70), scale 17, following the mouse.
     // On a server the saddle and what it wears are the window's own slots.
     void drawMountPreview(GuiGraphics& g, int x0, int y0, int x1, int y1, float mouseX, float mouseY, const ItemStack& saddle, const ItemStack& body);
@@ -327,12 +349,12 @@ public:
     [[nodiscard]] std::vector<RecipeCollection> serverRecipeCollections(RecipeBookType book) const;
     [[nodiscard]] std::size_t serverRecipeCount() const { return serverRecipes_.size(); }
     void placeServerRecipe(int container, const std::string& id, bool all);
-    void serverRecipeShown(const std::string& id);
     [[nodiscard]] Ingredient serverIngredient(const std::vector<std::string>& cell) const;
     [[nodiscard]] std::optional<net::RecipeDisplayInfo> takeGhostRecipe(int container) {
         if (!ghostRecipe_ || ghostRecipe_->first != container) return std::nullopt;
         return std::exchange(ghostRecipe_, std::nullopt)->second;
     }
+    [[nodiscard]] bool recipeSeen(const std::string& id);  // the book shows this recipe: true if it is new (said once)
     void unlockRecipes();  // what the held items open, now (also when the crafting screen opens)
     // The recipe books (RecipeBookType 0-3): open or not and "show craftable only" (saved with the player; bit `book` open, bit 4 + `book` filtering).
     [[nodiscard]] bool recipeBookOpen(int book) const { return (recipeBook_ >> book & 1) != 0; }
@@ -520,6 +542,7 @@ private:
     void tickMovingLoops();
     // How far to the right of the way the player faces a place is: -1 (left) to 1.
     [[nodiscard]] float panTo(double x, double z) const;
+    [[nodiscard]] float behindMe(double x, double z) const;  // 0 before the player or beside, 1 straight behind
     bool wasUnderwaterAmbience_ = false;
     int underwaterAdditionDelay_ = 0;
     // game_session_effects.cpp: the player's status effects (LivingEntity.tickEffects and the effects' own ticks)
@@ -568,6 +591,10 @@ private:
     RandomSequences randomSequences_;  // the world's (random_sequences.dat), kept beside the weather
     void ensureVillagerTrades();
     SimpleContainer tradeSlots_{3};
+    int bundleTicks_ = -1;  // a bundle held up and shaken out: ticks so far (-1: none)
+    void tickBundle();
+    long long crystalStepAt_ = -20;  // (the player's last step that rang an amethyst block: crystalStep)
+    float crystalIntensity_ = 0.0f;
     int tradingWith_ = 0, selectedTrade_ = -1, tradeOffer_ = -1;
     long long villagerTicks_ = 0;
     // WanderingTraderSpawner: ticks to the next try (counted down in steps of 1200) and the chance of that try, in percent.
@@ -610,6 +637,8 @@ private:
         std::vector<SculkCursor> cursors;
     };
     std::vector<Catalyst> catalysts_;
+    [[nodiscard]] NbtTag catalystsToNbt() const;
+    void catalystsFromNbt(const NbtTag& mobs);  // (kept with the dimension's mobs, as its redstone is)
     bool catalystTakes(int points, double x, double y, double z);
     void tickCatalysts();
     std::vector<std::array<int, 3>> sculkSensors_;
@@ -791,7 +820,7 @@ private:
         std::array<int, 3> pos;
         std::vector<Particles::BeaconSegment> segments;  // (the beam's colours, Particles::beaconBeamSegments)
     };
-    std::set<std::array<int, 3>> remoteBeacons_;  // on a server: the beacons the chunks and block updates showed (tickBeacons drops one whose block has gone)
+    std::set<std::array<int, 3>> remoteBeacons_;  // on a server: the beacons and conduits the chunks and block updates showed (tickBeacons drops one whose block has gone)
     long long remoteTicks_ = 0;                   // on a server: the ticks that time the beams (the game time there is the server's, not counted here)
     std::vector<BeaconSpot> beaconBeams_;  // the beacons whose pyramid and sky make a beam (found every 80 ticks)
     void tickContainers();
@@ -812,6 +841,25 @@ private:
     std::map<std::string, std::vector<std::string>> bannerPatternTags_;
     void blockExtras(int cx, int sy, int cz, std::vector<BlockExtra>& out);
     std::optional<SignEditRequest> signEdit_;
+    // game_session_master.cpp: command, structure and jigsaw blocks
+    std::optional<MasterBlockRequest> masterEdit_;
+    [[nodiscard]] bool isMasterBlock(Block b) const;
+    [[nodiscard]] bool canUseMasterBlocks() const;
+    BlockStorage* masterData(int x, int y, int z);  // (null: no such block there)
+    bool useMasterBlock(int x, int y, int z);
+    bool commandConditionMet(int x, int y, int z);
+    void masterPower(int x, int y, int z, bool power);
+    void tickCommandBlock(int x, int y, int z);
+    void runCommandBlocks(int x, int y, int z);
+    bool performCommandBlock(int x, int y, int z);
+    [[nodiscard]] const StructureSystem* structures() const;
+    [[nodiscard]] std::string structureNameOf(const NbtTag& data) const;
+    void setStructureMode(const std::array<int, 3>& pos, const std::string& mode);
+    bool saveStructure(const std::array<int, 3>& pos, bool toFile);
+    void loadStructure(const std::array<int, 3>& pos);
+    void fillTemplate(const std::string& name, const std::array<int, 3>& at, int rotation, int mirror, bool entities);
+    bool detectStructure(const std::array<int, 3>& pos);
+    [[nodiscard]] std::vector<std::array<double, 6>> structureBoxes();
     std::optional<LecternRequest> lectern_;
     std::optional<BookEditRequest> bookEdit_;
     bool bookOffHand_ = false;  // the book being written is in the off hand
@@ -1080,7 +1128,8 @@ private:
     // The dimension whose sky and air are round the player (on a server `dimension_` stays 0 and the server says which it is; a data pack's own: the Overworld's).
     [[nodiscard]] int skyDimension() const { return remote_ ? std::max(0, remoteDimension_) : dimension_; }
     // The biome at a place: the generator's, or on a server what its chunk says. Null (and "") when it is not known.
-    [[nodiscard]] const worldgen::BiomeRegistry* biomes() const { return remote_ ? serverBiomes_.get() : activeGenerator() != nullptr ? &activeGenerator()->biomes() : nullptr; }
+    [[nodiscard]] const worldgen::BiomeRegistry* biomes() const { return remote_ ? serverBiomes_.get() : activeGenerator() != nullptr ? &activeGenerator()->biomes() : dimension_ == 0 ? flatWorld_.registry.get() : nullptr; }
+    [[nodiscard]] worldgen::BiomeId madeBiomeAt(int x, int y, int z) const;  // as the world was made, without /fillbiome
     std::shared_ptr<const worldgen::BiomeRegistry> serverBiomes_;  // (a server's world has no generator here to ask)
     [[nodiscard]] const worldgen::BiomeInfo* biomeAt(int x, int y, int z) const;
     [[nodiscard]] std::string_view biomeNameAt(int x, int y, int z) const;
@@ -1110,7 +1159,7 @@ private:
     bool placeEndCrystal(const BlockHit& hit);  // EndCrystalItem.useOn
     void tryRespawnDragon();                    // a crystal on each side of the exit portal brings the dragon back
     void tickDragonRespawn();
-    void rebuildPendingSpikes();
+    void rebuildPendingSpikes(int now = -1);
     void drawPortalOverlay(GuiGraphics& g, int guiWidth, int guiHeight);
     void drawSpyglassOverlay(GuiGraphics& g, int guiWidth, int guiHeight);
     void drawBossBar(GuiGraphics& g, int guiWidth, int guiHeight);
@@ -1144,7 +1193,45 @@ private:
     bool packsRead_ = false, packsStale_ = false, loadedPacks_ = false, packsTick_ = false;
     int commandsRun_ = 0;              // function lines run this tick (max_command_sequence_length)
     std::ofstream* trace_ = nullptr;   // /debug function: where it writes
-    int camera_ = 0;                   // the mob the player looks through (/spectate; 0: none)
+    int camera_ = 0;                   // the mob a spectator looks through (a click on it, /spectate; 0: none), on a server the entity it says
+    // ---- the HUD's occasional parts (game_session_hud.cpp) ----
+    struct LocatorDot {
+        std::array<double, 3> at{};
+        double distance = 0.0;
+        std::optional<float> yaw;  // only the direction is known
+        bool level = false;        // its height is not
+        bool bowtie = false;
+        std::uint32_t color = 0;
+    };
+    struct TutorialToast {
+        Tutorial::Hint hint = Tutorial::Hint::None;
+        double since = 0.0;  // when it began to slide in, or out
+        bool leaving = false;
+        float bar = 0.0f;
+    };
+    void remoteChat(const StyledText& text, const net::ChatSource& from);
+    static std::string toLegacyText(const StyledText& text);
+    void tellRemoteOptions();
+    SavedHotbars& savedHotbars();
+    void useSavedHotbar(int number, bool save);
+    [[nodiscard]] std::string keyLabel(const char* action) const;
+    void tickTutorial();
+    void renderTutorial(GuiGraphics& g, int guiWidth, float y, double now);
+    [[nodiscard]] std::vector<LocatorDot> locatorDots();
+    void drawLocatorBar(GuiGraphics& g, const std::vector<LocatorDot>& dots, int guiWidth, int guiHeight);
+    void openSpectatorMenu();
+    void useSpectatorSlot(int slot);
+    void drawSpectatorMenu(GuiGraphics& g, int guiWidth, int guiHeight);
+    void drawPlayerFace(GuiGraphics& g, const net::Uuid& id, int x, int y, int size, std::uint32_t tint);
+    SavedHotbars savedHotbars_;
+    Tutorial tutorial_;
+    TutorialToast tutorialToast_;
+    std::array<float, 2> tutorialLook_{};
+    bool tutorialStarted_ = false, tutorialInventory_ = false, tutorialDug_ = false;
+    SpectatorMenu spectatorMenu_;
+    float progressSeen_ = 0.0f;
+    double progressAt_ = -1.0e9;  // when experience last came
+    bool locatorShown_ = false;
     double openedAt_ = 0.0;
     std::shared_ptr<const nlohmann::json> dialog_;  // a dialog to show
     bool dialogClosed_ = false;
@@ -1222,17 +1309,26 @@ private:
     ItemStack totemShown_;
     void weaveCobwebs(double x, double y, double z);
     void refreshMaxHealth();  // 20, and 4 a level of health boost
+    [[nodiscard]] int wornLevels(const char* enchantment);  // over the four pieces of armour
+    void ignitePlayer(int ticks);
     void tellDeath();
     std::string deathMessage_;
     const char* hurtCause_ = "generic";  // the last hurt's damage type, by its message id ("death.attack.<id>")
     bool hurtByMob_ = false;             // (dealt by playerHurtBy_, not by the world)
-    bool hardFall_ = false;              // (a fall of more than five blocks)
+    CombatLog combat_;
+    std::string hurtWho_, hurtWith_;     // who dealt it, by name, and the named thing they held (they may be gone by the time it matters)
+    void hurtFrom(int mob);              // remembers the mob a blow comes from
     std::string fellFrom_;               // what the player last climbed, until they stand on the ground
     int nausea_ = 0;                     // 0..150: how far the view's sway has come in
     // A sound the whole world hears (Level.globalLevelEvent), or with the game rule global_sound_events off only who is near.
     void globalSound(const std::string& event, SoundSource source, float volume, const std::array<double, 3>& at);
     bool useVault(int x, int y, int z);
     void tickVaults();
+    struct VaultRules {
+        std::string loot, shown, key;  // the tables it gives from and shows from, and the item that opens it
+        double near = 4.0, far = 4.5;  // (how close a player wakes it, and how far off it shuts)
+    };
+    [[nodiscard]] VaultRules vaultRules(const std::array<int, 3>& pos, bool ominous);
     void tickServerVaults();
     struct OpenVault {  // one with a player at it, or giving out its reward
         int timer = 0;
@@ -1277,7 +1373,7 @@ private:
     void drawAttackIndicator(GuiGraphics& g, int x, int y);   // under the crosshair whose middle is at (x, y)
     void attackMob(int id);  // the player hits a mob: the damage the held item and the attack cooldown give, the knockback, the sounds
     void mobHitsPlayer(float amount, double fromX, double fromZ, float knockback);
-    int playerHurtBy_ = 0;          // the mob that last hurt the player, and when (counts for 100 ticks: /execute on attacker)
+    int playerHurtBy_ = 0;          // the mob that last hurt the player (hurtFrom), and when (counts for 100 ticks: /execute on attacker)
     long long playerHurtAt_ = -1000;
     // ItemStack.hurtAndBreak for the player's own things: `amount` points of wear less Unbreaking's (l / (l + 1) a point for tools, 0.4 l / (l + 1)
     // for armour); a worn-out stack breaks with its sound.
@@ -1363,13 +1459,21 @@ private:
     LevelInfo info_;
     std::shared_ptr<const BlockRegistry> registry_;
     std::shared_ptr<const BlockSupport> support_;  // what plants and double blocks need to stay (null: the game files are missing)
-    std::unique_ptr<PlayerPreview> playerPreview_;  // the player model drawn in the inventory screens (null if the game files lack it)
     double playerAgeTicks_ = 0.0;                    // game ticks since the world opened (the arms of the player in the inventory sway with it)
     BlockModels models_;
     ItemIcons itemIcons_;
     HandRenderer hand_;
     Particles particles_{models_};  // block bits and campfire smoke (render/particles.hpp)
     std::shared_ptr<WorldPipeline> pipeline_;  // the game's features and structures on overworld_ (null: the old decoration)
+    // A Superflat world: its layers, and its one biome everywhere (the registry is null in any other world, or when the biomes cannot be read).
+    struct FlatWorld {
+        FlatSettings settings;
+        std::shared_ptr<const worldgen::BiomeRegistry> registry;
+        worldgen::BiomeId biome = 0;
+        std::shared_ptr<const BiomeGrid> grid;
+    };
+    [[nodiscard]] static FlatWorld makeFlatWorld(const ResourceManager& resources, const LevelInfo& info);
+    FlatWorld flatWorld_;
     std::shared_ptr<const worldgen::OverworldGenerator> overworld_;  // the game-exact terrain (null: Superflat or the simple fallback)
     WorldRenderer renderer_;
     Player player_;
@@ -1414,12 +1518,19 @@ private:
         std::optional<std::array<double, 3>> beam;
     };
     std::optional<DragonRespawn> dragonRespawn_;  // ponytail: not saved; back in the End the four crystals start it over
-    unsigned pendingSpikes_ = 0;                  // pillars to build again (a bit each), once their chunks are in
+    unsigned pendingSpikes_ = 0;                  // pillars to build again (a bit each), once their chunks are in (saved)
     bool pendingGateway_ = false;
     struct GatewayTrip {  // the player waits over `exit` until its chunks are in
         std::array<int, 3> from{}, exit{};
         bool known = false, pending = false;
     } gatewayTrip_;
+    struct IslandSearch {  // where a new gateway leads, looked for on a worker
+        GatewayTrip trip;
+        std::atomic<bool> done{false};
+    };
+    std::shared_ptr<IslandSearch> islandSearch_;
+    void searchForIsland();
+    void startGatewayTrip(GatewayTrip trip);
     struct GatewayBeam {  // TheEndGatewayRenderer's beam: 200 ticks for a new gateway, 40 for one just used
         std::array<int, 3> pos{};
         long long start = 0;
@@ -1506,11 +1617,17 @@ private:
     CloakState cloak_;                          // where the cape of the player's own body hangs from (ClientAvatarState)
     std::string localCapeHash_;                 // the cape of the signed-in account, once its picture has come
     std::unique_ptr<net::SkinFetcher> headSkins_;  // the skins of player heads standing in a server's world (made for the first one)
+    void wantHeadSkins();  // those of every head of this dimension (it was just read)
     void wantHeadSkin(BlockStorage& head);         // finds the skin its profile names; pumpHeadSkins shows it once it is here
     void pumpHeadSkins();
     std::vector<std::pair<std::string, std::string>> headsToName_;  // heads of stacks whose account's skin is being looked up: the components, and whose
     // What is worn on a head and is no helmet (a skull, a pumpkin, a banner): CustomHeadLayer.
-    void drawWornHead(const ItemStack& worn, const BodyHands& body, int sky, int block);
+    void drawWornHead(const ItemStack& worn, const BodyHands& body, int sky, int block, const Matrix4f* viewProj = nullptr);
+    [[nodiscard]] BodyPose selfPose();
+    void drawSelfItems(const Matrix4f& viewProj, const BodyHands& hands, int sky, int block);
+    // Models drawn in a screen: `scale` GUI units a block, the point (0, 0, 0) `down` blocks under the middle of the box, turned by `turn`.
+    void drawInScreen(GuiGraphics& g, int x0, int y0, int x1, int y1, float scale, float down, const Matrix4f& turn,
+                      const std::function<void(const Matrix4f& viewProj, const std::array<double, 3>& cam)>& draw);
     std::unique_ptr<Texture2D> testCape_;       // FALCON_TEST_CAPE=<png>: a cape for every body that has none (a test aid)
     [[nodiscard]] const Texture2D* capeFor(const std::string& hash);  // the picture of a cape (by its hash) or the test cape; null for none
     void tickGlide();                          // what the glide of the player asks of the game (wear on the elytra, a crash, a server told)
@@ -1590,6 +1707,7 @@ private:
     std::map<std::string, std::string> gameRules_;                           // game rules set by /gamerule (the others have their defaults)
     std::map<std::string, std::int64_t> stats_;                              // the statistics (see addStat), saved with the world
     std::set<std::string> advancements_;                                     // the advancements that are done ("story/mine_stone") and the criteria that are met ("story/mine_stone#cobblestone"), saved
+    std::set<std::string> newRecipes_;  // of those, the ones the book has not shown yet (they bounce; ponytail: not saved)
     std::set<std::string> recipes_;  // the recipes unlocked (their ids: "oak_planks"), saved with the player
     RecipeToast advancementToast_;   // "Advancement Made!": one after the other
     std::vector<AdvancementDef> toastQueue_;

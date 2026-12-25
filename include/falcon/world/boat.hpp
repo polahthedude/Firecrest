@@ -20,7 +20,7 @@ enum class BoatStatus : std::uint8_t { InWater, UnderWater, UnderFlowingWater, O
 
 // A boat (or raft) driven by the player on this machine, with the game's own motion: AbstractBoat.tick as the driver's client runs it (the status from the water and ground round
 // it, floatBoat, controlBoat and the move). The server does not move a boat that a player rides: it checks what this says.
-// Not in this port: bubble columns, the damage of a hard landing (which only the server deals), and other entities that push.
+// Not in this port: the damage of a hard landing (which only the server deals), and other entities that push.
 class BoatBody {
 public:
     static constexpr double kWidth = 1.375;
@@ -34,6 +34,12 @@ public:
     bool horizontalCollision = false;
     std::array<int, 2> strokes{};  // ticks each oar (left, right) has been rowing (AbstractBoat.paddlePositions)
     bool paddleLeft = false, paddleRight = false;  // what the paddles do (ServerboundPaddleBoatPacket)
+
+    // AbstractBoat.tickBubbleColumn: 60 ticks over the top of a bubble column and it is thrown up (soul sand) or pulled under (magma), when its
+    // riders are thrown out: `sunk` is then true for that tick. ponytail: it does not rock while that is coming.
+    int bubbleTime = 0;
+    bool overColumn = false, columnDrags = false, sunk = false;
+    bool playerRides = false;  // (a player in it: it is thrown higher)
 
     // One game tick with the keys the rider holds.
     void tick(const Level& level, const BoatInput& input);
@@ -53,6 +59,7 @@ private:
     void floatBoat(const Level& level);
     void controlBoat(const BoatInput& input);
     void move(const Level& level);
+    void tickBubbles(const Level& level);
 
     BoatStatus status_ = BoatStatus::InAir;
     BoatStatus oldStatus_ = BoatStatus::InAir;

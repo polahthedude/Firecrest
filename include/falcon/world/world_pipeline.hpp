@@ -119,7 +119,8 @@ public:
     // them must be loaded); its writes in `out`. False and `error` (a translation key) when it cannot.
     bool placeStructure(int structure, int x, int z, const ChunkReader& read, std::vector<DecorationRegion::Write>& out, std::string& error) const;
     // PlaceCommand.placeJigsaw and placeTemplate (StructureSystem::jigsawAt, templateAt).
-    bool placeJigsaw(const std::string& pool, const std::string& target, int depth, const std::array<int, 3>& at, const ChunkReader& read, std::vector<DecorationRegion::Write>& out, std::string& error) const;
+    bool placeJigsaw(const std::string& pool, const std::string& target, int depth, const std::array<int, 3>& at, const ChunkReader& read, std::vector<DecorationRegion::Write>& out, std::string& error,
+                     bool keepJigsaws = false) const;
     bool placeTemplate(const std::string& name, const std::array<int, 3>& at, int rotation, int mirror, float integrity, const ChunkReader& read, std::vector<DecorationRegion::Write>& out,
                        std::string& error) const;
     bool placeStarted(const StructureStart& start, const std::shared_ptr<const StructureStart>& stepped, const ChunkReader& read, std::vector<DecorationRegion::Write>& out, std::string& error) const;

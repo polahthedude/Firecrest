@@ -17,7 +17,7 @@ namespace falcon {
 // The blocks that hold items (the game's block entities with a container): what each one is, and so how many slots it has and which window it opens.
 // Sign, Banner and Pot (a decorated pot's sherds) hold no items: their block entity data (`BlockStorage::data`), kept here so it is saved and goes with the block; storageKindOf never
 // names them (they are no containers).
-enum class StorageKind : std::uint8_t { None, Chest, EnderChest, Barrel, Shulker, Hopper, Dispenser, Furnace, BlastFurnace, Smoker, BrewingStand, Sign, Banner, Pot, Jukebox, Brushable, Beacon, Bookshelf, Conduit, Lectern, Shelf, Campfire, Spawner, PotentSulfur, Skull, Statue };
+enum class StorageKind : std::uint8_t { None, Chest, EnderChest, Barrel, Shulker, Hopper, Dispenser, Furnace, BlastFurnace, Smoker, BrewingStand, Sign, Banner, Pot, Jukebox, Brushable, Beacon, Bookshelf, Conduit, Lectern, Shelf, Campfire, Spawner, PotentSulfur, Skull, Statue, Vault, Command, Structure, Jigsaw };
 
 // The kind of a block by its name ("chest", "trapped_chest", "barrel", "red_shulker_box", "hopper", "dropper", "blast_furnace" ...); None for any other block.
 [[nodiscard]] StorageKind storageKindOf(std::string_view blockName);

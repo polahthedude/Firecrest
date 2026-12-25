@@ -433,8 +433,7 @@ bool GameSession::growWaterPlants(int x, int y, int z, int face) {
 
 // A biome's natural spawns (attributes "minecraft:gameplay/natural_mob_spawns" of its file): per category, the species, weights and group sizes.
 const std::vector<MobSpawnChoice>* GameSession::biomeSpawns(const char* category, int x, int y, int z) {
-    const worldgen::OverworldGenerator* generator = activeGenerator();
-    if (generator == nullptr) return nullptr;
+    if (biomes() == nullptr) return nullptr;
     // NaturalSpawner.mobsAt: a structure's spawn_overrides for the category take the biome's place where they apply (its "full" box, or
     // its pieces' boxes for "piece"): a monument's guardians, a fortress's blazes and wither skeletons, a witch hut's witches, an
     // outpost's pillagers, and none at all in a trial chamber.

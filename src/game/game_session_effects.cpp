@@ -1,5 +1,6 @@
 // GameSession: the player's status effects (MobEffect and its kinds): what each does each tick or when it comes and goes, the effects a food
 // carries (the item's consumable component), and the icons in the corner of the screen (Gui.renderEffects).
+#include "falcon/world/enchantments.hpp"
 #include "falcon/game/game_session.hpp"
 #include "falcon/world/hazards.hpp"
 #include "game_session_internal.hpp"
@@ -23,7 +24,7 @@ void GameSession::addEffect(const StatusEffect& e, float scale) {
     }
     const bool fresh = effects_.level(e.id) < 0;
     if (!effects_.add(e)) return;
-    if (fresh && e.id == "freezing") playWorldSound("event.mob_effect.freezing", SoundSource::Players, 1.0f, 1.0f);  // (MobEffect.withSoundOnAdded)
+    if (fresh && (e.id == "freezing" || e.id == "bad_omen" || e.id == "raid_omen" || e.id == "trial_omen")) playWorldSound("event.mob_effect." + e.id, SoundSource::Players, 1.0f, 1.0f);  // (MobEffect.withSoundOnAdded)
     if (e.id == "absorption") absorption_ = std::max(absorption_, 4.0f * static_cast<float>(e.amplifier + 1));
     if (advancementWaits("effects_changed")) {
         AdvancementContext c;
@@ -80,7 +81,26 @@ void GameSession::tickEffects() {
     at.fallDamageMultiplier = std::max(0.0, worn.apply(Attribute::FallDamageMultiplier, base.fallDamageMultiplier));
     at.waterMovementEfficiency = std::clamp(worn.apply(Attribute::WaterMovementEfficiency, base.waterMovementEfficiency), 0.0, 1.0);
     if (effects_.level("slow_falling") >= 0) player_.fallDistance = 0.0;
-    if (effects_.level("absorption") < 0) absorption_ = 0.0f;
+    at.airDragModifier = std::clamp(worn.apply(Attribute::AirDragModifier, base.airDragModifier), 0.0, 2048.0);
+    at.frictionModifier = std::clamp(worn.apply(Attribute::FrictionModifier, base.frictionModifier), 0.0, 2048.0);
+    at.bounciness = std::clamp(worn.apply(Attribute::Bounciness, base.bounciness), 0.0, 1.0);
+    at.scale = std::clamp(worn.apply(Attribute::Scale, base.scale), 0.0625, 16.0);
+    const int absorbing = effects_.level("absorption");  // (its hearts are max_absorption's: 4 a level)
+    absorption_ = std::min(absorption_, static_cast<float>(std::clamp(worn.apply(Attribute::MaxAbsorption, absorbing >= 0 ? 4.0 * (absorbing + 1) : 0.0), 0.0, 2048.0)));
+}
+
+int GameSession::wornLevels(const char* enchantment) {
+    int levels = 0;
+    for (const int slot : {Inventory::kFeet, Inventory::kLegs, Inventory::kChest, Inventory::kHead}) {
+        if (const ItemStack& piece = inventory_.item(slot); !piece.isEmpty()) levels += enchantmentLevel(piece, enchantment);
+    }
+    return levels;
+}
+
+// LivingEntity.igniteForTicks: burning_time, which a level of Fire Protection cuts by 15 %.
+void GameSession::ignitePlayer(int ticks) {
+    const double share = std::clamp(equipment().apply(Attribute::BurningTime, 1.0) - 0.15 * wornLevels("fire_protection"), 0.0, 1024.0);
+    burnTicks_ = std::max(burnTicks_, static_cast<int>(std::ceil(ticks * share)));
 }
 
 

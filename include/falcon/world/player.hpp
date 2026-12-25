@@ -40,6 +40,7 @@ struct PlayerAttributes {
     double movementEfficiency = 0.0;
     double waterMovementEfficiency = 0.0;
     double bounciness = 0.0;
+    double scale = 1.0;  // the body's size: its box and its eyes
 };
 
 // The camera's shake from walking (GameRenderer.bobView): a shift in view space, a roll and a tilt.
@@ -96,6 +97,7 @@ public:
     bool onGround = false;
     bool flying = false;     // creative flight (abilities.flying)
     bool canFly = false;     // abilities.mayfly: creative and spectator
+    float flySpeed = 0.05f;  // Abilities.flyingSpeed (a spectator changes it with the wheel)
     bool spectator = false;  // no collision, always flying
     bool inWater = false;    // the body touches water
     bool sneaking = false;   // the pose is crouching
@@ -270,12 +272,13 @@ private:
     [[nodiscard]] Vec3 handleRelativeFrictionAndCalculateMovement(Vec3 input, float friction);
     [[nodiscard]] float frictionInfluencedSpeed(float friction) const;
     [[nodiscard]] float flyingSpeed() const;
-    [[nodiscard]] float effectiveFlyingSpeedOfAbilities() const { return 0.05f; }
+    [[nodiscard]] float effectiveFlyingSpeedOfAbilities() const { return flySpeed; }
     void updateBob();
 
     const Level* level_ = nullptr;  // only set during tick()
     PlayerPose pose_ = PlayerPose::Standing;
     float eyeHeight_ = 1.62f;
+    double sized_ = 1.0;  // the scale eyeHeight_ is for
     bool firstTick_ = true;
     bool swimming_ = false;
     bool crouching_ = false;  // LocalPlayer.crouching: the slowdown flag, one tick behind the shift key

@@ -66,10 +66,13 @@ struct TransmuteRecipe {
     std::string id;
     Ingredient input;
     Ingredient material;
-    Item result = Item::Air;
+    Item result = Item::Air;  // Air: the input's own kind (map cloning)
+    std::uint8_t mostMaterial = 1;    // how many of the material may go in,
+    bool materialCounts = false;      // and whether each makes one more of the result
     std::string group;        // the book's group ("shulker_box_dye": the sixteen colours in one button)
     std::uint8_t category = 0;
     [[nodiscard]] bool matches(const CraftingInput& input) const;
+    [[nodiscard]] ItemStack shown() const { return result != Item::Air || input.empty() ? ItemStack(result, 1) : ItemStack(static_cast<Item>(input.items.front()), materialCounts ? 2 : 1); }  // (the book's picture)
 };
 
 // smelting (a furnace), blasting (a blast furnace: ores and metal) and smoking (a smoker: food): one ingredient cooked into one result.

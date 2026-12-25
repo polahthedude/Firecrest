@@ -143,6 +143,7 @@ struct JigsawDef {
     int maxDepth = 0, maxHorizontal = 80, maxVertical = 4064;
     JigsawHeight startHeight;
     bool useExpansionHack = false, waterlogging = true;
+    bool keepJigsaws = false;  // (a jigsaw block's Generate: the pieces keep theirs)
     int projectTo = -1;  // -1 none, 0 WORLD_SURFACE_WG, 1 OCEAN_FLOOR_WG
     int paddingBottom = 0, paddingTop = 0;
     worldgen::JsonValue aliases;  // pool_aliases
@@ -231,6 +232,7 @@ struct StructureSystem::Impl {
     };
     std::shared_ptr<const StateTables> tables = std::make_shared<const StateTables>();
     mutable std::mutex templateMutex;
+    mutable std::filesystem::path worldTemplates;  // (StructureSystem::useWorldTemplates)
     struct KeptTemplate {
         std::shared_ptr<const StructureTemplate> tmpl;
         std::size_t bytes = 0;

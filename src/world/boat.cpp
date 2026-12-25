@@ -234,6 +234,25 @@ void BoatBody::tick(const Level& level, const BoatInput& input) {
     floatBoat(level);
     controlBoat(input);
     move(level);
+    tickBubbles(level);
+}
+
+void BoatBody::tickBubbles(const Level& level) {
+    sunk = false;
+    if (!overColumn) bubbleTime = 0;
+    if (bubbleTime > 0 && --bubbleTime == 0) {
+        if (columnDrags) vy -= 0.7, sunk = true;
+        else vy = playerRides ? 2.7 : 0.6;
+    }
+    overColumn = false;
+    eachBubbleColumn(level, boundingBox(), [this](bool drag, bool top) {
+        if (!top) {  // (Entity.onInsideBubbleColumn)
+            vy = drag ? std::max(-0.3, vy - 0.03) : std::min(0.7, vy + 0.06);
+            return;
+        }
+        overColumn = true, columnDrags = drag;
+        if (bubbleTime == 0) bubbleTime = 60;
+    });
 }
 
 std::array<double, 3> BoatBody::seat(bool raft, int index, int riders) const {

@@ -16,7 +16,7 @@ namespace falcon {
 // The trade data, read when first wanted; its sets draw from the world's random sequences (seeded by the world's seed).
 void GameSession::ensureVillagerTrades() {
     if (villagerTrades_) return;
-    villagerTrades_ = std::make_unique<VillagerTrades>(dataRoot_);
+    villagerTrades_ = std::make_unique<VillagerTrades>(dataRoot_, info_.tradeRebalance ? dataRoot_ / "data" / "minecraft" / "datapacks" / "trade_rebalance" : std::filesystem::path());
     villagerTrades_->exploreMap = [this](ItemStack& s, const nlohmann::json& j) { return exploreMap(s, j); };
     randomSequences_.setWorldSeed(info_.seed);  // (idempotent: the world's seed is set when the world starts too)
     villagerTrades_->sequences = &randomSequences_;
@@ -144,6 +144,10 @@ void GameSession::updateTradeResult() {
     tradeOffer_ = merchantOfferFor(v->trades, tradeSlots_.item(0), tradeSlots_.item(1), selectedTrade_);
     const bool ok = tradeOffer_ >= 0 && !v->trades[static_cast<std::size_t>(tradeOffer_)].outOfStock;
     tradeSlots_.item(2) = ok ? v->trades[static_cast<std::size_t>(tradeOffer_)].result : ItemStack();  // (not setChanged: no loop)
+    if (tradeSlots_.item(0).isEmpty() && tradeSlots_.item(1).isEmpty()) return;
+    if (v->ambientTimer <= 20 - 120) return;  // (AbstractVillager.notifyTradeUpdated: a yes or a no to what is paid, a second apart at least)
+    v->ambientTimer = -120;
+    mobSim_->say(*v, tradeSlots_.item(2).isEmpty() ? "no" : "yes");
 }
 
 // MerchantResultSlot.onTake: the payment goes, the offer is used once, and Villager.rewardTradeXp.
@@ -171,7 +175,9 @@ void GameSession::takeTrade() {
     }
     orbs_.award(v->x, v->y + 0.5, v->z, xp);
     const std::array<double, 3> at = {v->x, v->eyeY(), v->z};
-    playWorldSound(std::string_view(v->species->id) == "villager" ? "entity.villager.yes" : "entity.wandering_trader.yes", SoundSource::Neutral, 1.0f, randomFloat() * 0.2f + 0.9f, &at);
+    v->ambientTimer = -120;  // (AbstractVillager.notifyTrade: quiet for a while; only a trade taken with one click is said yes to, MerchantMenu.playTradeSound)
+    if (remoteMenu_ && remoteMenu_->quickTaking)
+        playWorldSound(std::string_view(v->species->id) == "villager" ? "entity.villager.yes" : "entity.wandering_trader.yes", SoundSource::Neutral, 1.0f, 1.0f, &at);
     if (remoteMenu_ && remoteMenu_->kind() == RemoteMenuKind::Merchant) {
         remoteMenu_->offers = v->trades;
         remoteMenu_->traderXp = v->villagerXp;
@@ -570,13 +576,11 @@ bool GameSession::biomeInTag(const std::string& biome, const std::string& tag, i
 // VariantUtils.selectVariantToSpawn / SpawnContext: the variants whose condition holds there (none: always), the highest priority, one of the ties.
 std::string GameSession::pickMobVariant(const std::string& kind, int x, int y, int z) {
     if (kind == "fox") {  // (Fox.finalizeSpawn: snow in #spawns_snow_foxes, red elsewhere)
-        const worldgen::OverworldGenerator* generator = activeGenerator();
-        return generator != nullptr && biomeInTag(std::string(biomeNameAt(x, y, z)), "minecraft:spawns_snow_foxes") ? "snow" : "red";
+        return biomeInTag(std::string(biomeNameAt(x, y, z)), "minecraft:spawns_snow_foxes") ? "snow" : "red";
     }
     const auto& all = mobVariants(kind);
     if (all.empty()) return {};
-    const worldgen::OverworldGenerator* generator = activeGenerator();
-    const std::string biome = generator != nullptr ? std::string(biomeNameAt(x, y, z)) : std::string();
+    const std::string biome(biomeNameAt(x, y, z));
     const long long day = static_cast<long long>(dayTime_ / 24000);
     static constexpr float kMoon[8] = {1.0f, 0.75f, 0.5f, 0.25f, 0.0f, 0.25f, 0.5f, 0.75f};
     const float moon = kMoon[static_cast<std::size_t>(((day % 8) + 8) % 8)];

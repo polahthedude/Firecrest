@@ -6,6 +6,7 @@
 #include "falcon/world/recipe_book.hpp"
 
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -47,6 +48,7 @@ public:
     bool mouseClicked(double x, double y, int button);
     bool keyPressed(int key, int mods);
     bool charTyped(unsigned int codePoint);
+    void repeatLast();  // the recipe placed last, once more
     [[nodiscard]] bool inside(double x, double y) const;  // the book or its tabs (a click there is not outside the window)
     void slotClicked(const Slot* slot);                    // a click on a slot: one of the grid's drops the ghost
     void addNavTargets(std::vector<NavTarget>& out) const;
@@ -62,6 +64,7 @@ private:
     void toggle();
     void setTab(int tab);
     void tryPlace(int collection, int recipe);
+    std::pair<int, int> last_{-1, -1};  // the recipe placed last (the Repeat key)
     [[nodiscard]] Rect tabRect(int visibleIndex) const;
     [[nodiscard]] Rect buttonRect(int i) const;
     [[nodiscard]] int shownRecipe(const Button& b) const;
@@ -88,6 +91,7 @@ private:
     Rect toggle_;
     int leftPos_ = 0, topPos_ = 0;
     double millis_ = 0.0;
+    std::map<std::string, double> bounce_;  // recipes shown for the first time, and when
     // The alternatives of a button (OverlayRecipeComponent), -1 when closed.
     int overlayCollection_ = -1, overlayX_ = 0, overlayY_ = 0;
     std::vector<int> overlayRecipes_;

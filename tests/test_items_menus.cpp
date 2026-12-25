@@ -1425,6 +1425,28 @@ void test_bundle_rules() {
     ItemStack many = S("ender_pearl", 20);
     CHECK(bundleAdd(bundle, many) == 16 && many.count == 4);  // 16 pearls weigh 64
     CHECK(bundleTakeLast(bundle).count == 16 && bundleTakeLast(bundle).isEmpty());
+    {  // clicks in a menu: a left click with a stack puts it in, a right click with nothing takes the last one out, and each says so
+        Inventory inventory;
+        MenuPlayer player;
+        player.inventory = &inventory;
+        std::string said;
+        player.bundleSound = [&](const char* event) { said = event; };
+        RemoteMenu table(player, RemoteMenuKind::Crafting, 0, 1, nullptr, true);
+        table.slot(10).set(S("bundle"));
+        table.slot(11).set(S("stone", 5));
+        table.clicked(11, 0, ClickType::Pickup);
+        table.clicked(10, 0, ClickType::Pickup);
+        CHECK(table.carried().isEmpty() && said == "insert" && bundleContents(table.slot(10).getItem()).size() == 1);
+        table.clicked(10, 1, ClickType::Pickup);
+        CHECK(table.carried().count == 5 && said == "remove_one" && bundleContents(table.slot(10).getItem()).empty());
+    }
+    {  // a step on amethyst: louder the more often, quieter again after a rest
+        float intensity = 0.0f, volume = 0.0f, pitch = 0.0f;
+        for (int i = 0; i < 40; ++i) crystalStep(intensity, 20, 0.5f, volume, pitch);
+        const float busy = volume;
+        crystalStep(intensity, 4000, 0.5f, volume, pitch);
+        CHECK(busy > volume && intensity <= 1.0f && volume > 0.1f && pitch > 0.5f);
+    }
     // What goes in comes out with its wear, name and components; stacks that differ in them stay apart.
     ItemStack worn = S("diamond_pickaxe", 1), plain = S("diamond_pickaxe", 1);
     worn.damage = 7, worn.customName = "The \"Old\" One", worn.components = "[enchantments={\"minecraft:efficiency\":3}]";

@@ -325,6 +325,7 @@ std::string writeWorldSave(const std::filesystem::path& file, const WorldSave& s
         root.put("dragonState", integer(save.dragonState));
     root.put("seenCredits", integer(save.seenCredits ? 1 : 0));
         root.put("dragonGateways", integer(save.dragonGateways));
+        root.put("dragonPillars", integer(save.dragonPillars));
         NbtTag exits;
         exits.type = NbtTag::Type::IntArray;
         for (const auto& g : save.gatewayExits) exits.numbers.insert(exits.numbers.end(), g.begin(), g.end());
@@ -407,6 +408,7 @@ bool readWorldSave(const std::filesystem::path& file, WorldSave& save, WorldEdit
         loaded.dragonState = static_cast<int>(root->getInt("dragonState", 0));
         loaded.seenCredits = root->getInt("seenCredits", 0) != 0;
         loaded.dragonGateways = static_cast<int>(root->getInt("dragonGateways", 0));
+        loaded.dragonPillars = static_cast<int>(root->getInt("dragonPillars", 0));
         if (const NbtTag* exits = root->get("gatewayExits"); exits != nullptr && exits->type == NbtTag::Type::IntArray) {
             for (std::size_t i = 0; i + 6 <= exits->numbers.size(); i += 6) {
                 std::array<int, 6> g{};

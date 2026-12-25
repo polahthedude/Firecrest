@@ -22,6 +22,14 @@ nlohmann::json readJson(const std::filesystem::path& p) {
     return nlohmann::json::parse(in, nullptr, false);
 }
 
+// A file of the game's data, or the one an experiment's pack has in its place (`gPack`: null outside VillagerTrades).
+const std::filesystem::path* gPack = nullptr;
+std::filesystem::path dataFile(const std::filesystem::path& root, const std::filesystem::path& file) {
+    std::error_code ec;
+    if (gPack != nullptr && !gPack->empty() && std::filesystem::exists(*gPack / "data" / "minecraft" / file, ec)) return *gPack / "data" / "minecraft" / file;
+    return root / "data" / "minecraft" / file;
+}
+
 ItemStack stackOf(const nlohmann::json& j) {
     if (!j.is_object()) return ItemStack();
     const auto item = itemRegistry().find(strip(j.value("id", std::string())));
@@ -72,7 +80,7 @@ float sampleFloat(const nlohmann::json& p, worldgen::RandomSource& random) {
 // The values of a tag of the game's data (tags/<kind>/<tag>.json), tags in it followed in place.
 void tagValues(const std::filesystem::path& root, const std::string& kind, const std::string& tag, std::vector<std::string>& out, int depth = 0) {
     if (depth > 8 || tag.find_first_of("\\.") != std::string::npos) return;
-    const nlohmann::json doc = readJson(root / "data" / "minecraft" / "tags" / kind / (tag + ".json"));
+    const nlohmann::json doc = readJson(dataFile(root, std::filesystem::path("tags") / kind / (tag + ".json")));
     if (!doc.is_object() || !doc.contains("values")) return;
     for (const auto& v : doc["values"]) {
         const std::string name = v.is_string() ? v.get<std::string>() : v.value("id", std::string());
@@ -211,7 +219,7 @@ bool applyModifiers(const std::filesystem::path& root, const nlohmann::json& lis
 const std::vector<VillagerTrades::Trade>& VillagerTrades::tagTrades(const std::string& tag) {
     if (auto it = tags_.find(tag); it != tags_.end()) return it->second;
     std::vector<Trade> out;
-    const nlohmann::json doc = readJson(root_ / "data" / "minecraft" / "tags" / "villager_trade" / (tag + ".json"));
+    const nlohmann::json doc = readJson(dataFile(root_, std::filesystem::path("tags") / "villager_trade" / (tag + ".json")));
     if (doc.is_object() && doc.contains("values")) {
         for (const auto& v : doc["values"]) {
             const std::string name = v.is_string() ? v.get<std::string>() : v.value("id", std::string());
@@ -220,7 +228,7 @@ const std::vector<VillagerTrades::Trade>& VillagerTrades::tagTrades(const std::s
                 out.insert(out.end(), inner.begin(), inner.end());
                 continue;
             }
-            nlohmann::json t = readJson(root_ / "data" / "minecraft" / "villager_trade" / (strip(name) + ".json"));
+            nlohmann::json t = readJson(dataFile(root_, std::filesystem::path("villager_trade") / (strip(name) + ".json")));
             if (!t.is_object()) t = nlohmann::json::object();
             Trade trade;
             trade.offer.costA = stackOf(t.value("wants", nlohmann::json()));
@@ -256,7 +264,11 @@ const std::vector<VillagerTrades::Trade>& VillagerTrades::tagTrades(const std::s
 // made (another villager type's, a filtered modifier failing, no price) still takes its draw. VillagerTrade.getOffer draws, in order: the
 // modifiers, the price's count, the second price's, max_uses, xp and reputation_discount.
 std::vector<net::TradeOffer> VillagerTrades::fromSet(const std::string& setPath, const std::string& variant, std::mt19937& rng) {
-    const nlohmann::json set = readJson(root_ / "data" / "minecraft" / "trade_set" / (setPath + ".json"));
+    gPack = &pack_;
+    struct Reset {
+        ~Reset() { gPack = nullptr; }
+    } reset;
+    const nlohmann::json set = readJson(dataFile(root_, std::filesystem::path("trade_set") / (setPath + ".json")));
     if (!set.is_object()) return {};
     const std::string tag = set.value("trades", std::string());
     if (tag.rfind('#', 0) != 0) return {};

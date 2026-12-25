@@ -102,7 +102,7 @@ void GameSession::connectChest(int x, int y, int z) {
 void GameSession::storageBlockReplaced(Block old, Block now, int x, int y, int z) {
     if (registry_->type(now).name == "trial_spawner" && registry_->type(old).name != "trial_spawner") trialSpawners_.try_emplace({x, y, z});  // (a placed one: no config, it only shows its flames)
     else if (registry_->type(old).name == "trial_spawner" && registry_->type(now).name != "trial_spawner") trialSpawners_.erase({x, y, z});
-    if (registry_->type(old).name == "vault" && registry_->type(now).name != "vault") vaultsUsed_.erase({x, y, z});  // (one put there later is a new one)
+    if (registry_->type(old).name == "vault" && registry_->type(now).name != "vault") vaultsUsed_.erase({x, y, z}), (void)storages_.take({x, y, z});  // (one put there later is a new one)
     if (const std::string& n = registry_->type(old).name; (n == "suspicious_sand" || n == "suspicious_gravel") && registry_->type(now).name != n) {
         (void)storages_.take({x, y, z});  // (its loot table goes with it: broken or brushed)
         return;
@@ -1123,7 +1123,7 @@ bool GameSession::useBlockContainer(int x, int y, int z) {
         log::line("[use] block %s at %d %d %d, hand %s", registry_->type(renderer_.level().block(x, y, z)).name.c_str(), x, y, z,
                   hand.isEmpty() ? "empty" : hand.type().name.c_str());
     }
-    if (useSign(x, y, z) || useBell(x, y, z) || useCake(x, y, z) || usePot(x, y, z) || useCauldron(x, y, z) || useComposter(x, y, z) || useJukebox(x, y, z) || useSlotBlock(x, y, z) || useCampfire(x, y, z) || useLectern(x, y, z) || useNoteBlock(x, y, z)) return true;
+    if (useMasterBlock(x, y, z) || useSign(x, y, z) || useBell(x, y, z) || useCake(x, y, z) || usePot(x, y, z) || useCauldron(x, y, z) || useComposter(x, y, z) || useJukebox(x, y, z) || useSlotBlock(x, y, z) || useCampfire(x, y, z) || useLectern(x, y, z) || useNoteBlock(x, y, z)) return true;
     if (teleportDragonEgg(x, y, z)) {
         swingArm();
         return true;
@@ -1406,6 +1406,10 @@ bool GameSession::useBlockContainer(int x, int y, int z) {
         case StorageKind::PotentSulfur:
         case StorageKind::Skull:
         case StorageKind::Statue:
+        case StorageKind::Vault:
+        case StorageKind::Command:
+        case StorageKind::Structure:
+        case StorageKind::Jigsaw:
         case StorageKind::Shelf: break;  // (a chiseled bookshelf and a shelf are used by useSlotBlock)
     }
     return false;
@@ -1451,10 +1455,14 @@ void GameSession::tickBeacons() {
     if (remote_) {
         for (auto it = remoteBeacons_.begin(); it != remoteBeacons_.end();) {
             const auto& p = *it;
-            if (renderer_.level().isLoaded(p[0], p[2]) && registry_->type(renderer_.level().block(p[0], p[1], p[2])).name != "beacon") it = remoteBeacons_.erase(it);
-            else ++it;
+            const std::string& name = registry_->type(renderer_.level().block(p[0], p[1], p[2])).name;
+            if (renderer_.level().isLoaded(p[0], p[2]) && name != "beacon" && name != "conduit") {
+                it = remoteBeacons_.erase(it);
+                continue;
+            }
+            if (name != "conduit") spots.push_back(p);
+            ++it;
         }
-        spots.assign(remoteBeacons_.begin(), remoteBeacons_.end());
     } else {
         for (const auto& [pos, storage] : storages_.all()) {
             if (storage->kind == StorageKind::Beacon) spots.push_back(pos);
@@ -1514,10 +1522,15 @@ void GameSession::tickBeacons() {
 // rain within 8 blocks for 4 magic damage.
 // ponytail: the mob is picked again each time, not kept until it dies or leaves; the mob box is taken as its feet.
 void GameSession::tickConduits() {
-    std::erase_if(conduits_, [&](const auto& c) { return storages_.find(c.first) == nullptr; });
-    for (auto& [pos, storage] : storages_.all()) {
-        if (storage->kind != StorageKind::Conduit || !renderer_.level().isLoaded(pos[0], pos[2])) continue;
+    std::vector<std::array<int, 3>> spots;  // (on a server: the ones it showed; only their looks are worked out here)
+    if (remote_) spots.assign(remoteBeacons_.begin(), remoteBeacons_.end());
+    else
+        for (const auto& [pos, storage] : storages_.all())
+            if (storage->kind == StorageKind::Conduit) spots.push_back(pos);
+    std::erase_if(conduits_, [&](const auto& c) { return remote_ ? remoteBeacons_.count(c.first) == 0 : storages_.find(c.first) == nullptr; });
+    for (const auto& pos : spots) {
         const Level& level = renderer_.level();
+        if (!level.isLoaded(pos[0], pos[2])) continue;
         if (registry_->type(level.block(pos[0], pos[1], pos[2])).name != "conduit") continue;
         const auto water = [&](int dx, int dy, int dz) { return registry_->state(level.block(pos[0] + dx, pos[1] + dy, pos[2] + dz)).has(kStateWater); };
         const auto frame = [&](int dx, int dy, int dz) {
@@ -1527,7 +1540,7 @@ void GameSession::tickConduits() {
         const int frames = conduitFrameCount(water, frame);
         const std::array<double, 3> middle = {pos[0] + 0.5, pos[1] + 0.5, pos[2] + 0.5};
         int& was = conduits_[pos].frames;
-        if ((frames >= 16) != (was >= 16)) playWorldSound(frames >= 16 ? "block.conduit.activate" : "block.conduit.deactivate", SoundSource::Blocks, 1.0f, 1.0f, &middle);
+        if (!remote_ && (frames >= 16) != (was >= 16)) playWorldSound(frames >= 16 ? "block.conduit.activate" : "block.conduit.deactivate", SoundSource::Blocks, 1.0f, 1.0f, &middle);
         was = frames;
         if (frames < 16) continue;
         if (blockAnims_.count(pos) == 0) (void)blockAnim(pos, 3);
@@ -1536,7 +1549,7 @@ void GameSession::tickConduits() {
         const int dx = px - pos[0], dy = py - pos[1], dz = pz - pos[2];
         const bool wet = player_.inWater || isRainingAt(px, py, pz) || isRainingAt(px, static_cast<int>(std::floor(player_.y + 1.8)), pz);
         if (!remote_ && !dead_ && info_.gameType != 3 && wet && dx * dx + dy * dy + dz * dz < range * range) addEffect({"conduit_power", 0, 260});
-        if (frames < 42 || !mobSim_) continue;
+        if (remote_ || frames < 42 || !mobSim_) continue;
         std::vector<const Mob*> near;
         for (const Mob& m : mobSim_->mobs()) {
             const bool inBox = m.x >= pos[0] - 8 && m.x <= pos[0] + 9 && m.y >= pos[1] - 8 && m.y <= pos[1] + 9 && m.z >= pos[2] - 8 && m.z <= pos[2] + 9;
@@ -1557,8 +1570,8 @@ void GameSession::conduitAmbience() {
     for (auto& [pos, life] : conduits_) {
         if (life.frames < 16) continue;
         const std::array<double, 3> at = {pos[0] + 0.5, pos[1] + 0.5, pos[2] + 0.5};
-        if (gameTime_ % 80 == 0) playWorldSound("block.conduit.ambient", SoundSource::Blocks, 1.0f, 1.0f, &at);
-        if (static_cast<long long>(gameTime_) > life.nextShort) {
+        if (!remote_ && gameTime_ % 80 == 0) playWorldSound("block.conduit.ambient", SoundSource::Blocks, 1.0f, 1.0f, &at);
+        if (!remote_ && static_cast<long long>(gameTime_) > life.nextShort) {
             life.nextShort = static_cast<long long>(gameTime_) + 60 + static_cast<long long>(rng_() % 40u);
             playWorldSound("block.conduit.ambient.short", SoundSource::Blocks, 1.0f, 1.0f, &at);
         }
@@ -1579,6 +1592,8 @@ void GameSession::conduitAmbience() {
 void GameSession::tickContainers() {
     if (remote_) {  // (a server's containers are the server's: only the beams are worked out here, on the ticks counted here: the game time is the server's)
         if (++remoteTicks_ % 80 == 0) tickBeacons();
+        if (remoteTicks_ % 40 == 0) tickConduits();
+        if (!conduits_.empty()) conduitAmbience();
         return;
     }
     if (storages_.size() == 0) return;
@@ -1684,6 +1699,11 @@ void GameSession::fillGeneratedLoot() {
         }
         if (l.table == "geyser:") {  // (a sulfur pool's potent sulfur: it ticks from now on)
             if (registry_->type(level.block(l.x, l.y, l.z)).name == "potent_sulfur") (void)storages_.ensure({l.x, l.y, l.z}, StorageKind::PotentSulfur), nearBlocksAt_ = 0;
+            return true;
+        }
+        if (l.table.rfind("vault:", 0) == 0) {
+            if (auto config = parseSnbt(l.table.substr(6)); config && registry_->type(level.block(l.x, l.y, l.z)).name == "vault" && storages_.find({l.x, l.y, l.z}) == nullptr)
+                storages_.ensure({l.x, l.y, l.z}, StorageKind::Vault).data.put("config", std::move(*config));
             return true;
         }
         if (l.table.rfind("trial_spawner:", 0) == 0) {
@@ -2325,6 +2345,14 @@ int GameSession::dispenseSpecial(int x, int y, int z, int facing, ItemStack& slo
             setBlock(front[0], front[1], front[2], Block::Air);
             playWorldSound(aheadName == "lava" ? "item.bucket.fill_lava" : "item.bucket.fill", SoundSource::Blocks, 1.0f, 1.0f, &frontAt);
             becomes(aheadName == "lava" ? "lava_bucket" : "water_bucket");
+            return 1;
+        }
+        // (SimpleWaterloggedBlock and BubbleColumnBlock.pickupBlock; a barrier gives its water to a creative player only)
+        const bool column = aheadName == "bubble_column";
+        if (column || (registry_->get(ahead, "waterlogged") == "true" && aheadName != "barrier")) {
+            setBlock(front[0], front[1], front[2], column ? Block::Air : registry_->with(ahead, "waterlogged", "false"));
+            playWorldSound("item.bucket.fill", SoundSource::Blocks, 1.0f, 1.0f, &frontAt);
+            becomes("water_bucket");
             return 1;
         }
         return 0;  // (thrown out as an item)

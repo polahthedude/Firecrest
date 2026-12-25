@@ -48,6 +48,14 @@ std::optional<LevelInfo> readLevelInfo(const std::filesystem::path& worldDir) {
             info.style = TerrainStyle::Flat;
         } else if (type == "minecraft:amplified") {
             info.style = TerrainStyle::Amplified;
+        } else if (own->getBool("types")) {  // (worlds made before 2026-12-23 have the name without it: they were made as Default ones, and stay so)
+            if (type == "minecraft:large_biomes") info.preset = type;
+            if (type == "minecraft:single_biome_surface") info.preset = type, info.singleBiome = own->getString("biome", "minecraft:plains");
+        }
+        info.flat = own->getString("flat");
+        info.tradeRebalance = own->getBool("trade_rebalance");
+        if (const NbtTag* rules = own->get("game_rules")) {
+            for (const auto& [rule, value] : rules->fields) info.gameRules[rule] = value.text;
         }
     }
     return info;

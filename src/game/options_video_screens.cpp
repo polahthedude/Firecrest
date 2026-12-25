@@ -322,9 +322,13 @@ void buildPages(VideoSettingsModel& m, ScreenServices& services, const std::func
         anisotropy.enabled = [](const GameOptions& g) { return g.textureFiltering == TextureFiltering::Anisotropic; };
     }
     b.toggle(1, 3, tr("options.cutoutLeaves"), "Allows you to see through gaps in leaves. Disabling improves performance.", Impact::Medium, &GameOptions::cutoutLeaves, true);
+#ifndef __wii__  // (its fog is one colour: nothing to choose)
+    b.toggle(1, 3, tr("options.improvedFog"),
+             "Blends the terrain at the edge of the render distance into the sky behind it, so the boundary between them is less visible. When off, the fog is a solid colour.", Impact::Low,
+             &GameOptions::improvedFog, true);
+#endif
     b.toggle(1, 3, tr("options.improvedTransparency"),
-             "An experimental approach that uses an order-independent transparency algorithm to avoid graphical issues normally present when looking through multiple layers of "
-             "translucent objects.\nThis will impact performance.",
+             "Avoids graphical issues normally present when looking through several layers of see-through blocks, such as stained glass, ice and water.\nThis will impact performance.",
              Impact::High, &GameOptions::improvedTransparency, true);
     b.intRange(1, 3, tr("options.accessibility.menu_background_blurriness"), tr("options.accessibility.menu_background_blurriness.tooltip"), Impact::Low, 0, 10,
                &GameOptions::menuBackgroundBlurriness, offOr, true);
@@ -475,18 +479,18 @@ void VideoSettingsScreen::applyPreset(GameOptions& o, GraphicsPreset preset) {
         bool shadows;
         double entityDistance;
         int blur, cloudRange;
-        bool leaves, transparency;
+        bool leaves, transparency, fog;
         int weather, anisotropy;
         TextureFiltering filtering;
         bool lods;
         int lodRadius, lodDetail;
     };
     static constexpr Row kFast = {1, 8, ChunkUpdates::None, 6, false, CloudStatus::Fast, ParticleStatus::Decreased, 2,
-                                  false, 0.75, 2, 32, false, false, 5, 1, TextureFiltering::None, false, 64, kLodDetailLow};
+                                  false, 0.75, 2, 32, false, false, false, 5, 1, TextureFiltering::None, false, 64, kLodDetailLow};
     static constexpr Row kFancy = {2, 16, ChunkUpdates::PlayerAffected, 12, true, CloudStatus::Fancy, ParticleStatus::All, 4,
-                                   true, 1.0, 5, 64, true, false, 10, 1, TextureFiltering::Rgss, true, 128, kLodDetailMedium};
+                                   true, 1.0, 5, 64, true, false, true, 10, 1, TextureFiltering::Rgss, true, 128, kLodDetailMedium};
     static constexpr Row kFabulous = {2, 32, ChunkUpdates::PlayerAffected, 12, true, CloudStatus::Fancy, ParticleStatus::All, 4,
-                                      true, 1.25, 5, 128, true, true, 10, 2, TextureFiltering::Anisotropic, true, 256, kLodDetailFull};
+                                      true, 1.25, 5, 128, true, true, true, 10, 2, TextureFiltering::Anisotropic, true, 256, kLodDetailFull};
     const Row& r = preset == GraphicsPreset::Fast ? kFast : preset == GraphicsPreset::Fancy ? kFancy : kFabulous;
     o.biomeBlendRadius = r.biome;
     o.renderDistance = std::min(r.render, GameOptions::maxRenderDistance());
@@ -502,6 +506,7 @@ void VideoSettingsScreen::applyPreset(GameOptions& o, GraphicsPreset preset) {
     o.cloudRange = r.cloudRange;
     o.cutoutLeaves = r.leaves;
     o.improvedTransparency = r.transparency;
+    o.improvedFog = r.fog;
     o.weatherRadius = r.weather;
     o.maxAnisotropyBit = r.anisotropy;
     o.textureFiltering = r.filtering;

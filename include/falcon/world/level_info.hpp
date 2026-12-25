@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <string>
 
@@ -15,6 +16,11 @@ struct LevelInfo {
     std::string name;         // the name the player gave it
     std::int64_t seed = 0;
     TerrainStyle style = TerrainStyle::Hills;
+    std::string preset;       // the noise world's preset ("minecraft:large_biomes") when it is not the style's own
+    std::string singleBiome;  // the one biome of a Single Biome world
+    std::string flat;         // Superflat's preset text; empty: the classic one
+    std::map<std::string, std::string> gameRules;  // set on Create World: the world begins with them
+    bool tradeRebalance = false;                   // the experiment: villagers' changed trades
     int gameType = 0;         // 0 survival, 1 creative, 2 adventure, 3 spectator
     bool hardcore = false;
     bool allowCommands = false;  // cheats: the game mode switcher and the commands need them (Create New World: "Allow Cheats")

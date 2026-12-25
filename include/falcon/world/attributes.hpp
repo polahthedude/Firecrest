@@ -9,10 +9,12 @@
 
 namespace falcon {
 
-// The entity attributes an item can change that Falcon reads on the player. (The game has more; the rest change nothing here.)
+// The entity attributes an item can change that Falcon reads on the player. (The game has a few more, for mobs only.)
 enum class Attribute : std::uint8_t {
     Armor, ArmorToughness, KnockbackResistance, AttackDamage, AttackSpeed, MaxHealth, MovementSpeed, SneakingSpeed, StepHeight, JumpStrength, Gravity,
-    SafeFallDistance, FallDamageMultiplier, MovementEfficiency, WaterMovementEfficiency, BlockBreakSpeed, BlockReach, EntityReach, MiningEfficiency, Count
+    SafeFallDistance, FallDamageMultiplier, MovementEfficiency, WaterMovementEfficiency, BlockBreakSpeed, BlockReach, EntityReach, MiningEfficiency,
+    AttackKnockback, BurningTime, SubmergedMiningSpeed, SweepingDamageRatio, ExplosionKnockbackResistance, Luck, OxygenBonus, Scale, MaxAbsorption, Bounciness,
+    CameraDistance, AirDragModifier, FrictionModifier, Count
 };
 [[nodiscard]] const char* attributeName(Attribute a);  // "max_health", "movement_speed", ...
 

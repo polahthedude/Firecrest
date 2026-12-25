@@ -63,9 +63,10 @@ public:
     // empty: nothing) and its chance in each of the cells looked at a tick.
     void setAir(const std::string& type, double chance) {
         air_ = type;
-        // ponytail: a smaller pool (FALCON_LOW_MEM) gets a quarter of it; FALCON_AIR=<share> sets another (1: the game's own thickness).
+        // The game's own thickness; FALCON_AIR=<share> sets less. It takes at most three quarters of the pool (tick), so that a basalt delta's
+        // leaves room for smoke and chips: ponytail: there the Wii's pool of 1024 still shows less of it than the game.
         static const char* const share = std::getenv("FALCON_AIR");
-        airChance_ = type.empty() ? 0.0 : share != nullptr ? chance * std::atof(share) : kMaxParticles >= 4096 ? chance : chance * 0.25;
+        airChance_ = type.empty() ? 0.0 : share != nullptr ? chance * std::atof(share) : chance;
     }
     void setSkyDark(float steps) { fireflySky_ = steps; }
     // A firework rocket went off (FireworkParticles.Starter): one explosion every other tick, its bang at the first (large_blast for a
@@ -150,6 +151,8 @@ public:
     };
     void renderEndPortals(WorldRenderer& world, const Camera& camera, const std::vector<PortalBlock>& blocks, double time);
     void renderBeaconBeams(WorldRenderer& world, const Camera& camera, const std::vector<BeaconBeam>& beams);
+    // The wind round active conduits (ConduitRenderer): a box a block wide of it, turned another way every 66 ticks, and a smaller one inside.
+    void renderConduitWind(WorldRenderer& world, const Camera& camera, const std::vector<std::array<int, 3>>& conduits, long long ticks);
     // The leads (LeashFeatureRenderer): a sagging brown cord from `from` (the mob) to `to` (the holder) in 24 pieces, a little darker every
     // other piece.
     struct Rope {

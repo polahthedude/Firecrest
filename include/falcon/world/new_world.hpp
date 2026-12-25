@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <random>
 #include <string>
@@ -27,6 +28,11 @@ struct NewWorldSettings {
     bool generateStructures = true;
     bool bonusChest = false;
     NewWorldType type = NewWorldType::Default;
+    std::string flat;           // Superflat's preset text (FlatSettings); empty: the classic one
+    std::string singleBiome = "minecraft:plains";
+    std::map<std::string, std::string> gameRules;     // the ones that are not at their defaults
+    std::vector<std::filesystem::path> dataPacks;     // folders to copy into the world
+    bool tradeRebalance = false;                      // the experiment of that name
 
     // The values the game really uses (WorldCreationUiState): Hardcore forces Hard difficulty, no
     // cheats and no bonus chest.
@@ -76,9 +82,8 @@ struct NewWorldSettings {
 // is left alone. False if something could not be written; level.dat is then as it was.
 [[nodiscard]] bool updateWorldVersion(const std::filesystem::path& worldDir);
 
-// Copies the world's folder into <backupsDir>/<stamp>_<folder> and returns that new folder's name. Never writes into the world or over
-// an earlier backup; a copy that fails part way is removed. Nullopt then.
-// ponytail: a plain folder, not the game's zip: put it back in saves/ to play it.
+// Zips the world's folder as <backupsDir>/<stamp>_<folder>.zip, as the game does, and returns that file's name. Never writes into the
+// world or over an earlier backup; a zip that fails part way is removed. Nullopt then.
 [[nodiscard]] std::optional<std::string> backupWorld(const std::filesystem::path& worldDir, const std::filesystem::path& backupsDir,
                                                      const std::string& stamp);
 

@@ -84,6 +84,7 @@ CreativeScreen::CreativeScreen(ScreenNavigator& navigator, ScreenServices& servi
     if (!tabs_) tabs_ = CreativeTabs::makeMinimal(itemRegistry());
     if (consoleStyle) tabs_ = CreativeTabs::consoleCategories(std::move(tabs_), itemRegistry());  // (made as the screen opens: no memory for it while playing)
     logic_ = std::make_unique<CreativeInventory>(session().inventoryMenu(), session().inventoryMenu().player(), *tabs_);
+    logic_->savedHotbars = [this] { return session().savedHotbarItems(); };
     if (const CreativeTab* last = tabs_->find(g_lastTab); last != nullptr && shown(*last)) logic_->selectTab(*last);
 }
 

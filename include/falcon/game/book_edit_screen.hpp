@@ -34,6 +34,7 @@ private:
     void turnPage(int by);
     void openPageKeyboard();
     [[nodiscard]] std::vector<std::u32string> wrap(const std::u32string& text) const;
+    void typeInto(std::u32string& page, char32_t c) const;
     std::vector<std::u32string> pages_;
     std::string author_;
     std::string title_;  // kept across Cancel on the title page

@@ -7,6 +7,7 @@
 #include "falcon/game/gamemode_switcher_screen.hpp"
 #include "falcon/game/chat_screen.hpp"
 #include "falcon/game/dialog_screen.hpp"
+#include "falcon/game/social_screen.hpp"
 #include "falcon/text/styled_text.hpp"
 
 #include <nlohmann/json.hpp>
@@ -54,6 +55,7 @@ bool InGameScreen::keyPressed(int key, int mods) {
     if (services_.session != nullptr) {
         // The inventory key opens the "E" screen of the game mode (not for a spectator, who has none).
         if (services_.session->ready() && services_.session->info().gameType != 3 && services_.session->keyIs("key.inventory", key)) {
+            services_.session->inventoryOpened();
             if (services_.session->openMountInventory()) return true;  // (its window comes up through the container hand-off)
             if (services_.session->creative()) {
                 navigator_.push(std::make_unique<CreativeScreen>(navigator_, services_));
@@ -73,12 +75,24 @@ bool InGameScreen::keyPressed(int key, int mods) {
             return true;
         }
         if (services_.session->ready() && services_.session->keyIs("key.chat", key)) {
-            navigator_.push(std::make_unique<ChatScreen>(navigator_, services_, ""));
+            navigator_.push(std::make_unique<ChatScreen>(navigator_, services_, services_.session->chat().draft));
+            return true;
+        }
+        if (services_.session->ready() && services_.session->keyIs("key.socialInteractions", key)) {
+            if (services_.session->server() != nullptr) navigator_.push(std::make_unique<SocialInteractionsScreen>(navigator_, services_));
+            else services_.session->setActionBar(services_.language.get("multiplayer.socialInteractions.not_available"));
+            return true;
+        }
+        // The Quick Actions key: the one dialog a data pack puts in the quick_actions tag, or the list of them; nothing without any.
+        if (services_.session->ready() && services_.session->keyIs("key.quickActions", key)) {
+            const std::vector<std::string> all = services_.session->dialogsNamed("#minecraft:quick_actions");
+            auto dialog = all.empty() ? nullptr : services_.session->dialogNamed(all.size() == 1 ? all.front() : "minecraft:quick_actions");
+            if (dialog) navigator_.push(std::make_unique<DialogScreen>(navigator_, services_, std::move(dialog)));
             return true;
         }
         if (services_.session->ready() && services_.session->keyIs("key.command", key)) {
             if (consoleStyle) navigator_.push(CommandsScreen::make(navigator_, services_));  // (the console look: the commands as a list)
-            else navigator_.push(std::make_unique<ChatScreen>(navigator_, services_, "/"));
+            else navigator_.push(std::make_unique<ChatScreen>(navigator_, services_, services_.session->chat().draft.starts_with("/") ? services_.session->chat().draft : "/"));
             return true;
         }
         services_.session->onKey(key, mods);

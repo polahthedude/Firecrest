@@ -3,6 +3,7 @@
 
 #include "structure_templates.hpp"
 
+#include "falcon/assets/snbt.hpp"
 #include "falcon/world/block_containers.hpp"
 #include "falcon/worldgen/legacy_noise.hpp"
 
@@ -47,7 +48,14 @@ std::shared_ptr<const StructureTemplate> StructureSystem::Impl::templateNamed(co
     const std::size_t colon = name.find(':');
     const std::string ns = colon == std::string::npos ? "minecraft" : name.substr(0, colon);
     const std::string path = colon == std::string::npos ? name : name.substr(colon + 1);
-    std::ifstream in(dataDir / "data" / ns / "structure" / (path + ".nbt"), std::ios::binary | std::ios::ate);
+    std::filesystem::path own;
+    {
+        std::lock_guard<std::mutex> lock(templateMutex);
+        own = worldTemplates;
+    }
+    std::ifstream in;
+    if (!own.empty()) in.open(own / ns / "structures" / (path + ".nbt"), std::ios::binary | std::ios::ate);
+    if (!in.is_open()) in.clear(), in.open(dataDir / "data" / ns / "structure" / (path + ".nbt"), std::ios::binary | std::ios::ate);
     std::vector<unsigned char> bytes(in ? static_cast<std::size_t>(in.tellg()) : 0u);  // (sized at once: no doubling copies)
     in.seekg(0);
     in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
@@ -602,6 +610,8 @@ bool placeTemplate(const PieceWorld& w, const StructureTemplate& t, const std::a
             std::string config = info.nbt->getString("normal_config");
             if (config.rfind("minecraft:", 0) == 0) config.erase(0, 10);
             if (!config.empty()) w.region.addLoot(info.pos[0], info.pos[1], info.pos[2], "trial_spawner:" + config);
+        } else if (info.nbt && s.nameOf(state) == "vault") {  // (its config, when it is not the plain one)
+            if (const NbtTag* config = info.nbt->get("config"); config != nullptr && !config->fields.empty()) w.region.addLoot(info.pos[0], info.pos[1], info.pos[2], "vault:" + toSnbt(*config));
         } else if (info.nbt && s.nameOf(state) == "spawner") {  // (a bastion's magma cubes, a mansion's spiders)
             if (const std::string id = spawnerMob(*info.nbt); !id.empty()) w.region.addLoot(info.pos[0], info.pos[1], info.pos[2], "spawner:" + id);
         }

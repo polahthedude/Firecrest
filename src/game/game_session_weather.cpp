@@ -238,7 +238,7 @@ std::vector<std::string> GameSession::strikeLightning(int x, int y, int z, bool 
     const double dx = player_.x - at[0], dz = player_.z - at[2];
     if (!dead_ && survivalBars() && std::abs(dx) <= 3.3 && std::abs(dz) <= 3.3 && player_.y >= y - 3.0 && player_.y <= y + 9.0) {
         hurt(5.0f, false, false, DamageKind::Generic, "lightningBolt");
-        burnTicks_ = std::max(burnTicks_, 160);
+        ignitePlayer(160);
     }
     return struck;
 }

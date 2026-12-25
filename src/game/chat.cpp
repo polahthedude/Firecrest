@@ -23,14 +23,65 @@ double scaleOf(const GameOptions& options) { return options.chatScale * static_c
 
 }  // namespace
 
-void ChatComponent::addMessage(const std::string& text, const Font& font, const GameOptions& options) {
+int ChatComponent::wrapWidth(const GameOptions& options) {
     // (small text is a little wider than its scale says: its gaps are whole pixels)
-    const std::vector<StyledText> wrapped = wrapStyledText(font, parseLegacyFormatting(text), static_cast<int>(width(options) / std::max(0.05, scaleOf(options) * (smallText != 1.0f ? 1.15 : 1.0))), kMaxLines);  // ponytail: what is already there is not wrapped again when the options change
-    const int added = static_cast<int>(wrapped.size());
-    for (const StyledText& line : wrapped) lines_.push_back({line, clock_});
+    return static_cast<int>(width(options) / std::max(0.05, scaleOf(options) * (smallText != 1.0f ? 1.15 : 1.0)));
+}
+
+void ChatComponent::wrap(const Message& message, const Font& font) {
+    const std::vector<StyledText> wrapped = wrapStyledText(font, message.text, wrappedAt_, kMaxLines);
+    for (const StyledText& line : wrapped) lines_.push_back({line, message.addedClock});
     while (lines_.size() > kMaxLines) lines_.pop_front();
     // Keep the view where it was if the player has scrolled up.
-    if (scrollPos_ > 0) scrollPos_ = std::min(scrollPos_ + added, static_cast<int>(lines_.size()) - 1);
+    if (scrollPos_ > 0) scrollPos_ = std::min(scrollPos_ + static_cast<int>(wrapped.size()), static_cast<int>(lines_.size()) - 1);
+}
+
+void ChatComponent::addMessage(StyledText text, const Font& font, const GameOptions& options) {
+    if (wrappedAt_ == 0) wrappedAt_ = wrapWidth(options);
+    messages_.push_back({std::move(text), clock_});
+    if (messages_.size() > kMaxLines) messages_.pop_front();
+    wrap(messages_.back(), font);
+}
+
+// ChatListener.handleMessage / tick: with a delay every player's message waits, and one is shown each time it has passed.
+void ChatComponent::addPlayerMessage(StyledText text, const Font& font, const GameOptions& options) {
+    if (options.chatDelay > 0.0) queue_.push_back(std::move(text));
+    else addMessage(std::move(text), font, options);
+}
+
+void ChatComponent::showNextWaiting(const Font& font, const GameOptions& options) {
+    if (queue_.empty()) return;
+    StyledText next = std::move(queue_.front());
+    queue_.pop_front();
+    lastShown_ = clock_;
+    addMessage(std::move(next), font, options);
+}
+
+void ChatComponent::tick(const Font& font, const GameOptions& options) {
+    ++clock_;
+    if (options.chatDelay <= 0.0) {
+        while (!queue_.empty()) showNextWaiting(font, options);
+    } else if (clock_ - lastShown_ >= options.chatDelay * 20.0) {
+        showNextWaiting(font, options);
+    }
+}
+
+std::string ChatComponent::clickAt(double x, double y, const Font& font, int guiHeight, const GameOptions& options) const {
+    const double scale = scaleOf(options);
+    if (scale <= 0.0 || options.chatVisibility == ChatVisibility::Hidden) return {};
+    const int bottom = static_cast<int>(std::floor((guiHeight - kBottomMargin) / scale));  // ponytail: the console look's small text has no pointer clicks worth the odd pixel
+    x /= scale, y /= scale;
+    if (!queue_.empty() && y >= bottom && y < bottom + 9 && x >= 0 && x < width(options) / scale) return "queue";
+    if (y >= bottom) return {};
+    const int row = static_cast<int>((bottom - y) / lineHeight(options));
+    if (row >= linesPerPage(options, true) || row + scrollPos_ >= static_cast<int>(lines_.size())) return {};
+    double at = kIndent;
+    for (const TextSpan& span : lines_[lines_.size() - 1 - static_cast<std::size_t>(row + scrollPos_)].text) {
+        const double end = at + font.width(span.text, span.bold);
+        if (x >= at && x < end) return span.click;
+        at = end;
+    }
+    return {};
 }
 
 void ChatComponent::scroll(int lines, const GameOptions& options) {
@@ -46,10 +97,16 @@ void ChatComponent::remember(const std::string& sent) {
     if (sentHistory_.size() > kMaxSentHistory) sentHistory_.erase(sentHistory_.begin());
 }
 
-void ChatComponent::render(GuiGraphics& g, int guiWidth, int guiHeight, const GameOptions& options, bool focused) const {
+void ChatComponent::render(GuiGraphics& g, int guiWidth, int guiHeight, const GameOptions& options, bool focused) {
     (void)guiWidth;
+    if (const int now = wrapWidth(options); now != wrappedAt_) {  // (ChatComponent.rescaleChat)
+        wrappedAt_ = now;
+        lines_.clear();
+        scrollPos_ = 0;
+        for (const Message& m : messages_) wrap(m, g.font());
+    }
     const double scale = scaleOf(options);
-    if (lines_.empty() || options.chatVisibility == ChatVisibility::Hidden || scale <= 0.0) return;
+    if ((lines_.empty() && queue_.empty()) || options.chatVisibility == ChatVisibility::Hidden || scale <= 0.0) return;
     const int page = linesPerPage(options, focused);
     const int w = static_cast<int>(std::ceil(width(options) / scale));
     const bool small = smallText != 1.0f;
@@ -78,6 +135,12 @@ void ChatComponent::render(GuiGraphics& g, int guiWidth, int guiHeight, const Ga
             g.text(span.text, x, static_cast<float>(bottom - textUp), alpha(fade * textOpacity) | rgb, true, span.underlined, span.bold);
             x += g.textAdvance(span.text, span.bold);
         }
+    }
+
+    if (!queue_.empty() && queueText) {  // how many wait, under the last line
+        const auto part = [](double a) { return static_cast<std::uint32_t>(std::clamp(a, 0.0, 1.0) * 255.0) << 24; };
+        g.fill(0, anchorBottom, w + 2 * kIndent, anchorBottom + 9, part(bgOpacity));
+        g.text(queueText(queue_.size()), static_cast<float>(kIndent), static_cast<float>(anchorBottom + 1), part(textOpacity * 0.5) | 0xFFFFFFu);
     }
 
     // The scrollbar, when the chat is open and there is more above the page.

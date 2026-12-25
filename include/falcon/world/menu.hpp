@@ -38,6 +38,10 @@ struct MenuPlayer {
     std::function<void(const ItemStack&, int)> crafted;
     // A recipe was used: its id (a special one's: what it makes) and what went into it (RecipeCraftedTrigger).
     std::function<void(const std::string& recipe, const std::vector<ItemStack>& used)> recipeCrafted;
+    std::function<void(const char* event)> bundleSound;  // a bundle was clicked: "insert", "insert_fail" or "remove_one"
+    void bundleSounds(const char* event) const {
+        if (bundleSound) bundleSound(event);
+    }
     void drop(const ItemStack& stack) const {
         if (!stack.isEmpty() && dropHook) dropHook(stack);
     }
@@ -100,6 +104,7 @@ struct SlotView {
 // bundleTakeLast takes the last stack out whole (empty if the bundle is).
 [[nodiscard]] std::vector<ItemStack> bundleContents(const ItemStack& bundle);
 int bundleAdd(ItemStack& bundle, ItemStack& other);
+[[nodiscard]] int bundleRoomFor(const ItemStack& bundle, const ItemStack& other);  // how many of `other` still fit
 ItemStack bundleTakeLast(ItemStack& bundle);
 
 // The menu: a numbered list of slots, the stack on the cursor ("carried"), and the click rules of the game's

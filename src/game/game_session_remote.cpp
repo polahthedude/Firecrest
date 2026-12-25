@@ -397,10 +397,7 @@ bool GameSession::connectRemote(const std::string& host, int port, const std::st
     h.title = [this](const StyledText& text, bool subtitle) { setTitle(toLegacy(text), subtitle); };
     h.titleTimes = [this](int fadeIn, int stay, int fadeOut) { setTitleTimes(fadeIn, stay, fadeOut); };
     h.clearTitles = [this](bool reset) { clearTitles(reset); };
-    h.chat = [this](const StyledText& text, bool overlay) {
-        if (overlay) setActionBar(toLegacy(text));  // (a system message for the action bar)
-        else addChatMessage(toLegacy(text));
-    };
+    h.chat = [this](const StyledText& text, const net::ChatSource& from) { remoteChat(text, from); };
     h.health = [this](float health, int food, float saturation) {
         if (health < vitals_.health) {  // hurt: the view tilts for half a second (the server does not say from where)
             invulnerableTime_ = 20;
@@ -412,6 +409,7 @@ bool GameSession::connectRemote(const std::string& host, int port, const std::st
         vitals_.saturation = saturation;
         if (health <= 0.0f && !dead_) die();
     };
+    h.camera = [this](int entity) { camera_ = entity; };
     h.experience = [this](float progress, int level) {
         vitals_.progress = progress;
         vitals_.level = level;
@@ -825,8 +823,23 @@ void GameSession::pumpRemote() {
 }
 
 // What LocalPlayer.tick says to the server: the keys when they changed, the sprint, the position, and that the tick is over.
+std::string GameSession::toLegacyText(const StyledText& text) { return toLegacy(text); }
+
+void GameSession::tellRemoteOptions() {
+    const GameOptions& o = services_.options;
+    remote_->chatShown = static_cast<int>(o.chatVisibility);
+    remote_->chatColors = o.chatColors;
+    remote_->skinParts = 0;
+    for (std::size_t i = 0; i < o.modelParts.size(); ++i) remote_->skinParts = static_cast<std::uint8_t>(remote_->skinParts | (o.modelParts[i] ? 1 << i : 0));
+    remote_->rightHanded = o.mainHandRight;
+    remote_->particles = static_cast<int>(o.particles);
+    remote_->viewDistance = renderDistance();
+}
+
 void GameSession::sendRemoteTick(const PlayerInput& input, bool riding, const BoatBody* steered) {
     if (!remote_ || !remote_->inPlay() || !remoteTeleported_) return;
+    tellRemoteOptions();
+    remote_->sendInformationChanges();
     const int flags = (input.forward ? 1 : 0) | (input.backward ? 2 : 0) | (input.left ? 4 : 0) | (input.right ? 8 : 0) | (input.jump ? 16 : 0) | (input.shift ? 32 : 0) | (input.sprint ? 64 : 0);
     if (flags != lastInputFlags_) {
         remote_->sendInput(flags);
@@ -845,6 +858,11 @@ void GameSession::sendRemoteTick(const PlayerInput& input, bool riding, const Bo
     if (riding) {  // ClientboundSetPassengers: the rider's position is the vehicle's; the server is told only how it looks round, and the vehicle's place when the rider steers it
         remote_->sendRotation(player_.yaw, player_.pitch, player_.onGround, player_.horizontalCollision);
         if (steered != nullptr) remote_->sendMoveVehicle(steered->x, steered->y, steered->z, steered->yaw, 0.0f, steered->onGround);
+        remote_->sendTickEnd();
+        remote_->tickPlayers();
+        return;
+    }
+    if (camera_ != 0) {  // (looking through another's eyes: the server moves the body along)
         remote_->sendTickEnd();
         remote_->tickPlayers();
         return;

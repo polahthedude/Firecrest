@@ -984,6 +984,11 @@ bool Mobs::hurt(int id, float amount, double fromX, double fromZ, float knockbac
             amount *= 1.0f - armorEffectiveness(g, breachLevel);
         }
     }
+    if (const int r = m->effects.level("resistance"); r >= 0) {  // (20 % a level)
+        const float left = std::max(0.0f, amount * static_cast<float>(4 - r) / 5.0f);
+        if (byPlayer) dealtResisted += amount - left;
+        if ((amount = left) <= 0.0f) return false;
+    }
     if (m->rolled > 0) amount = std::max(0.0f, (amount - 1.0f) / 2.0f);  // (Armadillo.hurtServer: rolled up)
     if (std::string_view(m->species->id) == "axolotl" && m->playDead == 0 && !m->noAi && randomInt(3) == 0) {  // (Axolotl.hurtServer: it plays dead, and heals)
         const bool hard = static_cast<float>(randomInt(3)) < amount || m->health / m->species->health < 0.5f;
@@ -1015,6 +1020,13 @@ bool Mobs::hurt(int id, float amount, double fromX, double fromZ, float knockbac
         }
         if (knockback > 0.0f) push(id, knockback, fromX - m->x, fromZ - m->z);
         return true;
+    }
+    if (const int a = m->effects.level("absorption"); a < 0) {
+        m->absorbed = 0.0f;
+    } else {  // (4 points a level go first; ponytail: a second dose fills them again only once the first has run out)
+        const float taken = std::clamp(4.0f * static_cast<float>(a + 1) - m->absorbed, 0.0f, applied);
+        m->absorbed += taken, applied -= taken;
+        if (byPlayer) dealtAbsorbed += taken;
     }
     m->health -= applied;
     if (byPlayer) tell("player_hurt_entity", *m, {}, applied);
@@ -1177,6 +1189,35 @@ std::vector<int> dragonPath(const std::array<std::array<double, 3>, 24>& nodes, 
     return way;
 }
 
+Mobs::DragonRoute& Mobs::dragonRoute(int id) {
+    for (DragonRoute& r : dragonRoutes_) {
+        if (r.id == id) return r;
+    }
+    std::erase_if(dragonRoutes_, [&](const DragonRoute& r) { return find(r.id) == nullptr; });
+    dragonRoutes_.emplace_back().id = id;
+    return dragonRoutes_.back();
+}
+
+// EnderDragon.aiStep's parts: 0 the head, 1 the neck, 2 the body, 3 and 4 the wings.
+Aabb dragonPartBox(const Mob& m, int part) {
+    const double yr = static_cast<double>(m.yaw) / static_cast<double>(kDegrees), fx = -std::sin(yr), fz = std::cos(yr);
+    const auto past = [&](int ticks) { return static_cast<double>(m.hist[static_cast<std::size_t>(m.age - ticks) & 31][0]); };
+    const double tilt = m.age > 31 ? (past(5) - past(10)) * 10.0 / static_cast<double>(kDegrees) : 0.0;
+    const double lift = m.burst == 4 ? -1.0 : m.age > 31 ? past(5) - past(0) : 0.0;
+    double x = m.x, y = m.y, z = m.z, half = 0.5, tall = 1.0;
+    if (part <= 1) {
+        const double out = part == 0 ? 6.5 : 5.5;
+        x += fx * out * std::cos(tilt), y += lift + out * std::sin(tilt), z += fz * out * std::cos(tilt);
+        if (part == 1) half = 1.5, tall = 3.0;
+    } else if (part == 2) {
+        x += fx * 0.5, z += fz * 0.5, half = 2.5, tall = 3.0;
+    } else {
+        const double side = part == 3 ? 4.5 : -4.5;
+        x -= fz * side, y += 2.0, z += fx * side, half = 2.0, tall = 2.0;
+    }
+    return {x - half, y, z - half, x + half, y + tall, z + half};
+}
+
 void Mobs::tickDragonDying(Mob& m) {
     const int t = m.deathTime;
     if (t == 1 && host_.sound) host_.sound("entity.ender_dragon.death", m.x, m.y, m.z, 5.0f, 1.0f, true);
@@ -1249,6 +1290,9 @@ void Mobs::die(Mob& m) {
         int healed = 0;  // EnderDragon.onCrystalDestroyed: the crystal that was healing it hurts its head, 10
         for (Mob& d : mobs_) {
             if (d.healCrystal == m.id && !d.dead()) d.healCrystal = 0, healed = d.id;
+        }
+        for (Mob& d : mobs_) {  // (DragonHoldingPatternPhase.onCrystalDestroyed: it goes for the player whose doing it was)
+            if ((d.species->traits & kMobDragon) != 0 && !d.dead() && d.burst == 0 && m.lastHurt < 0.0f) d.burst = 2;
         }
         if (healed != 0) hurt(healed, 10.0f, m.x, m.z, 0.0f, m.lastHurt < 0.0f, true);  // (after the loop: a death may add to the list)
         if (host_.crystalBlast) host_.crystalBlast(m.x, m.y, m.z);
@@ -2207,6 +2251,7 @@ struct MobBrain {
             if (rollUp()) return;
         }
         if (id == "frog" && m.tongue > 0) --m.tongue;
+        if (m.leaping && (m.onGround || m.inWater || m.inLava)) landLeap(id == "goat");  // (whatever it does next)
         if (id == "fox" && foxSleep()) return;
         if (panicking()) return;
         if (camelKind(id) && camelRests()) return;
@@ -2220,6 +2265,7 @@ struct MobBrain {
         if ((id == "frog" || id == "turtle") && layEggs(id == "frog")) return;
         // TemptGoal: a player within ten blocks holding its food draws it near (to two and a half blocks).
         if (!in.playerHolding.empty() && isFoodOf(sp().id, in.playerHolding) && distSq < 100.0) {
+            if (id == "cat" && !m.tamed && m.age % 100 == 0) mobs.sayAs(m, mobSound(m, "beg_for_food"), false);  // (Cat.tick)
             lookAt(in.player[0], in.playerEyeY, in.player[2]);
             if (distSq > 6.25) walkTo(in.player[0], in.player[1], in.player[2], std::string(sp().id) == "cow" ? 1.25f : std::string(sp().id) == "pig" ? 1.2f : std::string(sp().id) == "sheep" ? 1.1f : 1.0f);
             else stop();
@@ -2231,8 +2277,9 @@ struct MobBrain {
         if (m.growth >= 0 && (id == "fox" || id == "cat" || id == "ocelot") && fightMobs()) return;
         if (id == "fox" && foxItems()) return;
         if (sp().id == std::string_view("rabbit") && raidGarden()) return;
-        if (sp().id == std::string_view("goat") && ram()) return;
-        if (sp().id == std::string_view("frog") && frogEats()) return;
+        if (sp().id == std::string_view("goat") && !m.leaping && m.leapCrouch == 0 && ram()) return;
+        if (sp().id == std::string_view("frog") && !m.leaping && m.leapCrouch == 0 && frogEats()) return;
+        if ((id == "goat" || id == "frog") && leap(id == "goat")) return;
         if (sp().id == std::string_view("sniffer") && dig()) return;
         // FollowParentGoal: a baby keeps within three blocks of the nearest adult of its kind (within 8 across, 4 up and down; looked for
         // every 10 ticks). ponytail: between looks it follows its path at 1.0, not the goal's 1.1 (1.25 for a calf).
@@ -2606,6 +2653,7 @@ struct MobBrain {
                     const auto gauss = [&] { return static_cast<double>(mobs.random() + mobs.random() + mobs.random() - 1.5f) * 1.15 * 0.0075 * (14.0 - in.difficulty * 4.0); };
                     mobs.shoot(Projectile::Kind::Arrow, m.x, m.eyeY() - 0.1, m.z, (ex / len + gauss()) * 1.6, (dirY / len + gauss()) * 1.6, (ez / len + gauss()) * 1.6, 2.0f, m.id);
                     mobs.lastShot().effect = arrowEffect();
+                    mobs.lastShot().crossbow = m.mainHand == "crossbow";
                     if (mobs.host_.sound) mobs.host_.sound(m.mainHand == "crossbow" ? "item.crossbow.shoot" : "entity.skeleton.shoot", m.x, m.eyeY(), m.z, 1.0f, 1.0f / (mobs.random() * 0.4f + 0.8f), true);
                 }
             }
@@ -3400,6 +3448,80 @@ struct MobBrain {
         return true;
     }
 
+    // LongJumpToRandomPos and LongJumpMidJump: every 30 to 60 seconds (a frog: 5 to 7) one with nothing else to do picks a spot within 5 blocks (4, and 2
+    // up or down) that a throw of itself can reach, the far ones likelier, crouches 2 seconds and flies there without drag, 1.5 blocks a tick at
+    // most. Up to 20 spots are tried, at 65 to 80 degrees. ponytail: a frog's liking for lily pads and big dripleaves is one try in two.
+    void landLeap(bool goat) {
+        m.leaping = false;
+        m.leapWait = goat ? 600 + mobs.randomInt(601) : 100 + mobs.randomInt(41);
+        m.vx *= 0.1, m.vz *= 0.1;
+        if (mobs.host_.sound && !m.inWater) mobs.host_.sound(goat ? "entity.goat.step" : "entity.frog.step", m.x, m.y, m.z, 2.0f, 1.0f, false);
+    }
+    // Whether the body, thrown at (vx, vy, vz), gets `reach` blocks far without meeting anything.
+    bool leapClear(double vx, double vy, double vz, double reach) const {
+        double x = m.x, y = m.y, z = m.z;
+        const int ticks = static_cast<int>(reach / std::max(1.0e-6, std::hypot(vx, vz))) - 1;  // (the last step is the landing)
+        const double h = static_cast<double>(m.width) * 0.35;  // (the box of the pose LONG_JUMPING: 0.7 of its own)
+        for (int i = 0; i < ticks; ++i) {
+            x += vx, y += vy, z += vz;
+            vy -= 0.08;
+            for (const double ox : {-h, h})
+                for (const double oz : {-h, h})
+                    for (const double oy : {0.05, static_cast<double>(m.height) * 0.7})
+                        if (mobBlocks(level.block(fl(x + ox), fl(y + oy), fl(z + oz)))) return false;
+        }
+        return true;
+    }
+    bool leap(bool goat) {
+        if (m.leaping) return m.path.clear(), m.moveSpeed = 0.0f, true;
+        if (m.leapCrouch > 0) {
+            stop();
+            const float way = yawTo(m.leapPush[0], m.leapPush[2]);
+            turnBody(way, 30.0f);
+            if (!m.onGround) return m.leapCrouch = 0, m.leapWait = 100, false;
+            if (--m.leapCrouch > 0) return true;
+            m.yaw = way;
+            m.vx = m.leapPush[0], m.vy = m.leapPush[1], m.vz = m.leapPush[2];
+            m.onGround = false;
+            m.leaping = true;
+            if (mobs.host_.sound) mobs.host_.sound(goat ? mobSound(m, "long_jump") : std::string("entity.frog.long_jump"), m.x, m.y, m.z, 1.0f, 1.0f, false);
+            return true;
+        }
+        if (m.leapWait < 0) m.leapWait = goat ? 600 + mobs.randomInt(601) : 100 + mobs.randomInt(41);
+        if (m.leapWait > 0) return --m.leapWait, false;
+        if (!m.onGround || m.inWater || m.inLava || m.pathIndex < m.path.size() || m.growth < 0 || m.leash != 0 || m.vehicle != 0 || m.controlled) return m.leapWait = 20, false;
+        const int wide = goat ? 5 : 4, high = goat ? 5 : 2, bx = fl(m.x), by = fl(m.y), bz = fl(m.z);
+        for (int tries = 0; tries < 20; ++tries) {
+            const int ox = mobs.randomInt(2 * wide + 1) - wide, oy = mobs.randomInt(2 * high + 1) - high, oz = mobs.randomInt(2 * wide + 1) - wide;
+            if ((ox == 0 && oz == 0) || mobs.randomInt(2 * wide * wide + high * high) >= ox * ox + oy * oy + oz * oz) continue;  // (weighed by the distance squared)
+            const int x = bx + ox, y = by + oy, z = bz + oz;
+            if (!level.isLoaded(x, z) || !mobBlocks(level.block(x, y - 1, z)) || mobBlocks(level.block(x, y, z)) || blockRegistry().state(level.block(x, y, z)).has(kStateWater)) continue;
+            if (!goat && mobs.randomInt(2) == 0) {
+                const std::string& on = blockRegistry().type(level.block(x, y - 1, z)).name;
+                if (on != "lily_pad" && on != "big_dripleaf") continue;
+            }
+            const double flat = std::hypot(x + 0.5 - m.x, z + 0.5 - m.z), dx = (x + 0.5 - m.x) / flat, dz = (z + 0.5 - m.z) / flat;
+            const double reach = flat - 0.5, rise = y - m.y;  // (half a block short of the middle)
+            if (reach <= 0.0) continue;
+            const int first = mobs.randomInt(4);
+            for (int k = 0; k < 4; ++k) {
+                const double angle = (65.0 + 5.0 * ((first + k) % 4)) * 3.14159265358979 / 180.0;
+                // thrown at that angle it comes down on the spot at the speed v with v^2 = g d^2 / (2 cos^2 a (d tan a - rise))
+                const double under = 2.0 * std::cos(angle) * std::cos(angle) * (reach * std::tan(angle) - rise);
+                if (under <= 0.0) continue;
+                const double v = std::sqrt(0.08 * reach * reach / under);
+                if (v > 1.5) continue;
+                const std::array<double, 3> push{dx * v * std::cos(angle), v * std::sin(angle), dz * v * std::cos(angle)};
+                if (!leapClear(push[0], push[1], push[2], reach)) continue;
+                m.leapPush = {push[0] * 0.95, push[1] * 0.95, push[2] * 0.95};
+                m.leapCrouch = 40;
+                return true;
+            }
+        }
+        m.leapWait = goat ? 300 + mobs.randomInt(301) : 50 + mobs.randomInt(21);  // (nowhere to go: half the wait)
+        return false;
+    }
+
     // SnifferAi's dig: once its 9600-tick wait is over, now and then where it stands on a block it can dig in (#sniffer_diggable_block) it
     // stops, sniffs and digs for 160 ticks (SnifferAnimation.SNIFFER_DIG), and up comes gameplay/sniffer_digging (a torchflower seed or a pitcher pod).
     // ponytail: no searching walk to a far spot, no remembered dug cells.
@@ -3429,7 +3551,8 @@ struct MobBrain {
 
     // Armadillo: hurt, or with an undead mob or a sprinting (or riding) player within 7, it rolls up and stays put; it unrolls once nothing
     // has scared it for 60 ticks (ArmadilloAi / Armadillo.isScaredBy). Rolled up it takes (damage - 1) / 2 (Mobs::hurt).
-    // Out of it again it unrolls over 30 ticks (UNROLLING) before it moves. ponytail: no peeking.
+    // Out of it again it unrolls over 30 ticks (UNROLLING) before it moves. With the danger still there it peeks out
+    // now and then (every 150 to 450 ticks: ArmadilloBallUp.pickNextPeekTimer).
     bool rollUp() {
         bool scared = m.panic > 0;
         if (!scared && distSq < 49.0 && in.playerPushable && (in.playerSprinting || in.mount != 0)) scared = true;
@@ -3447,6 +3570,7 @@ struct MobBrain {
                 if (mobs.host_.sound) mobs.host_.sound("entity.armadillo.roll", m.x, m.y, m.z, 1.0f, 1.0f, false);
                 m.shellTicks = 0;
             }
+            if (m.rolled < 55) m.peekWait = 150 + mobs.randomInt(301);  // (the danger is new, or back)
             m.rolled = 60;
             m.panic = 0;
         } else if (m.rolled > 0 && --m.rolled == 0) {
@@ -3456,6 +3580,12 @@ struct MobBrain {
             mobs.host_.sound("entity.armadillo.unroll_finish", m.x, m.y, m.z, 1.0f, 1.0f, false);
         }
         if (m.rolled > 0) ++m.shellTicks;
+        if (m.peekTime > 0) --m.peekTime;
+        if (m.rolled >= 55 && --m.peekWait <= 0 && m.onGround) {
+            m.peekWait = 150 + mobs.randomInt(301);
+            m.peekTime = 50;  // (ArmadilloAnimation.ARMADILLO_PEEK: two and a half seconds)
+            if (mobs.host_.sound) mobs.host_.sound("entity.armadillo.peek", m.x, m.y, m.z, 1.0f, 1.0f, false);
+        }
         if (m.rolled == 0) return false;
         stop();
         lookAhead();
@@ -3992,6 +4122,7 @@ struct MobBrain {
             mobs.shoot(Projectile::Kind::Arrow, m.x, m.eyeY() - 0.1, m.z, (ax / len + gauss() * 0.0075 * inaccuracy) * speed, (dirY / len + gauss() * 0.0075 * inaccuracy) * speed,
                        (az / len + gauss() * 0.0075 * inaccuracy) * speed, 2.0f, m.id);
             mobs.lastShot().effect = arrowEffect();
+            mobs.lastShot().crossbow = m.mainHand == "crossbow";
             if (mobs.host_.sound) mobs.host_.sound(m.mainHand == "crossbow" ? "item.crossbow.shoot" : "entity.skeleton.shoot", m.x, m.eyeY(), m.z, 1.0f, 1.0f / (mobs.random() * 0.4f + 0.8f), true);
         }
     }
@@ -4189,13 +4320,284 @@ struct MobBrain {
 
     // ---- the Ender Dragon (its phases: the holding pattern, the charge at the player, the strafe with dragon fireballs, and the landing:
     // the approach to the portal, sitting there scanning, breathing on the player, and the take-off) ----
+    // The 24 points it flies between are worked out once for a dragon, as in the game: far from the island each height is made by the generator
+    // (24 of them took the Wii 113 ms).
+    void placeDragonPoints(Mobs::DragonRoute& route) {
+        if (route.placed) return;
+        route.points = dragonNodes([&](int x, int z) {
+            if (in.level->isLoaded(x, z)) {
+                for (int y = 127; y > 0; --y) {
+                    if (blockRegistry().state(in.level->block(x, y, z)).has(kStateFullCollision)) return y + 1;
+                }
+                return 0;
+            }
+            return mobs.host_.surfaceY ? mobs.host_.surfaceY(x, z) : 0;
+        });
+        route.placed = true;
+    }
+
+    // One tick of the phase the dragon is in (m.burst: 0 the holding pattern, 1 the charge, 2 the strafe, 3 the approach to the portal, 7 the
+    // landing itself, 4 sitting there, 5 the take-off, 6 the last flight). It sets where it flies to, or puts it in another phase.
+    void dragonPhase(Mobs::DragonRoute& route, bool hasPlayer, double perchY) {
+        if (route.phase != m.burst) {  // (DragonPhaseInstance.begin)
+            route.phase = m.burst;
+            route.path.clear();
+            route.planned = route.flying = false;
+            route.count = 0;
+            m.flyTimer = 0;
+        }
+        const auto to = [&](double x, double y, double z) { route.target = {x, y, z}, route.flying = true; };
+        const auto far2 = [&](double x, double y, double z) { return (m.x - x) * (m.x - x) + (m.y - y) * (m.y - y) + (m.z - z) * (m.z - z); };
+        const double away = route.flying ? far2(route.target[0], route.target[1], route.target[2]) : 0.0;
+        const bool there = away < 100.0 || away > 22500.0;
+        int crystals = 0;
+        for (const Mob& o : mobs.mobs_) crystals += (o.species->traits & kMobCrystal) != 0 && !o.dead() ? 1 : 0;
+        const int first = crystals == 0 ? 12 : 0;  // (with no crystal left it keeps to the inner points)
+        // EnderDragon.findClosestNode, and findPath: from the point nearest the dragon to `goal`, and on to `end` if there is one.
+        const auto closest = [&](double x, double y, double z) {
+            placeDragonPoints(route);
+            int at = first;
+            double best = 1.0e18;
+            for (int i = first; i < 24; ++i) {
+                const auto& n = route.points[static_cast<std::size_t>(i)];
+                const double d = (n[0] - x) * (n[0] - x) + (n[1] - y) * (n[1] - y) + (n[2] - z) * (n[2] - z);
+                if (d < best) best = d, at = i;
+            }
+            return at;
+        };
+        const auto plan = [&](int from, int goal, std::optional<std::array<int, 3>> end) {
+            route.path.clear();
+            for (const int n : dragonPath(route.points, from, goal, first)) {
+                const auto& at = route.points[static_cast<std::size_t>(n)];
+                route.path.push_back({static_cast<int>(at[0]), static_cast<int>(at[1]), static_cast<int>(at[2])});
+            }
+            if (end) route.path.push_back(*end);
+            route.planned = true;
+        };
+        const auto next = [&] {  // navigateToNextPathNode: the next point, up to 20 blocks over it
+            if (route.path.empty()) return;
+            const std::array<int, 3> at = route.path.front();
+            route.path.erase(route.path.begin());
+            to(at[0], at[1] + static_cast<double>(mobs.random()) * 20.0, at[2]);
+        };
+        // A neighbour of the nearest point, now and then across and the other way round.
+        const auto round = [&](int from, bool holding) {
+            int goal = from;
+            if (mobs.randomInt(8) == 0) route.clockwise = !route.clockwise, goal += 6;
+            goal += route.clockwise ? 1 : -1;
+            return holding || crystals > 0 ? (goal + 12) % 12 : ((goal - 12) & 7) + 12;
+        };
+        const auto overPlayer = [&] { return in.player[1] + std::min(0.4 + std::sqrt(dx * dx + dz * dz) / 80.0 - 1.0, 10.0); };
+        const double yr = static_cast<double>(m.yaw) / static_cast<double>(kDegrees), lx = -std::sin(yr), lz = std::cos(yr);
+
+        if (m.burst == 6) {  // DragonDeathPhase: with its last health to the portal; it dies within 10 blocks of it
+            to(0.5, perchY, 0.5);
+            const double d2 = far2(0.5, perchY, 0.5);
+            if (d2 < 100.0 || d2 > 22500.0 || m.flyTimer > 600) {
+                m.vx = m.vy = m.vz = 0.0;
+                m.lastHurt = -1.0f;
+                mobs.die(m);
+            }
+        } else if (m.burst == 3) {  // DragonLandingApproachPhase: round by the points to the side of the portal away from the player, then to it
+            if (!there) return;
+            if (!route.planned || route.path.empty()) {
+                const int from = closest(m.x, m.y, m.z);
+                int goal;
+                if (const double l = std::hypot(in.player[0], in.player[2]); hasPlayer && l > 1.0e-4) goal = closest(-in.player[0] / l * 40.0, 105.0, -in.player[2] / l * 40.0);
+                else goal = hasPlayer ? closest(0.0, 105.0, 0.0) : closest(40.0, perchY, 0.0);
+                plan(from, goal, std::array<int, 3>{0, static_cast<int>(perchY), 0});
+            }
+            next();
+            if (route.path.empty()) m.burst = 7;
+        } else if (m.burst == 7) {  // DragonLandingPhase: down onto the portal, breathing before it
+            to(0.5, perchY, 0.5);
+            for (int i = 0; i < 8 && mobs.host_.breathPuff; ++i) {
+                const double sx = m.x + lx * 6.5 + (mobs.random() - 0.5f) * 2.0;
+                const double sy = m.y + 0.5 + (mobs.random() - 0.5f) * 2.0;
+                const double sz = m.z + lz * 6.5 + (mobs.random() - 0.5f) * 2.0;
+                mobs.host_.breathPuff(sx, sy, sz, m.vx * 0.92, m.vy * 0.7, m.vz * 0.92);
+            }
+            if (far2(0.5, perchY, 0.5) < 1.0) {
+                m.burst = 4;
+                m.flames = 0;
+                m.sitHurt = 0.0f;
+            }
+        } else if (m.burst == 5) {  // DragonTakeoffPhase: to the point ahead of it, and once 10 blocks from the portal round again
+            if (!route.planned) {
+                const int from = closest(m.x, m.y, m.z);
+                const int goal = closest(lx * 28.28, 105.0, lz * 28.28);  // (its look is 45 degrees down as it leaves)
+                plan(from, crystals > 0 ? goal % 12 : ((goal - 12) & 7) + 12, std::nullopt);
+                next();
+            } else if (far2(0.5, perchY + 0.5, 0.5) >= 100.0) {
+                m.burst = 0;
+            }
+        } else if (m.burst == 1) {  // DragonChargePlayerPhase: at where the player was; 10 ticks after it gets there it goes round again
+            if (!route.flying) {
+                if (!hasPlayer) m.burst = 0;
+                else to(in.player[0], in.player[1], in.player[2]);
+            } else if (route.count > 0 && route.count++ >= 10) {
+                m.burst = 0;
+            } else if (there) {
+                ++route.count;
+            }
+        } else if (m.burst == 2) {  // DragonStrafePlayerPhase: by the points to the player, until it has had them before it long enough to spit
+            if (!hasPlayer) {
+                m.burst = 0;
+                return;
+            }
+            if (!route.planned) {
+                const int from = closest(m.x, m.y, m.z);
+                const int goal = closest(in.player[0], in.player[1], in.player[2]);
+                plan(from, goal, std::array<int, 3>{fl(in.player[0]), fl(overPlayer()), fl(in.player[2])});
+                next();
+                return;
+            }
+            double left = away;
+            if (route.path.empty()) {
+                to(in.player[0], overPlayer(), in.player[2]);
+                left = far2(route.target[0], route.target[1], route.target[2]);
+            }
+            if (left < 100.0 || left > 22500.0) {
+                if (route.path.empty()) {
+                    const int from = closest(m.x, m.y, m.z);
+                    plan(from, round(from, false), std::nullopt);
+                }
+                next();
+            }
+            if (distSq < 64.0 * 64.0 && canSeePlayer()) {
+                ++route.count;
+                const double flat = std::sqrt(dx * dx + dz * dz);
+                const double facing = flat < 1.0e-4 ? 0.0 : (dx * lx + dz * lz) / flat;
+                if (route.count >= 5 && std::acos(std::clamp(facing, -1.0, 1.0)) * static_cast<double>(kDegrees) + 0.5 < 10.0) {
+                    const Aabb head = dragonPartBox(m, 0);
+                    const double hx = (head.minX + head.maxX) / 2.0 + lx, hy = head.minY + 1.0, hz = (head.minZ + head.maxZ) / 2.0 + lz;
+                    const double vx = in.player[0] - hx, vy = in.player[1] + in.playerHeight * 0.5 - hy, vz = in.player[2] - hz;
+                    const double l = std::max(1.0e-6, std::sqrt(vx * vx + vy * vy + vz * vz));
+                    if (mobs.host_.sound) {
+                        const float high = mobs.random(), low = mobs.random();
+                        mobs.host_.sound("entity.ender_dragon.shoot", m.x, m.y, m.z, 10.0f, (high - low) * 0.2f + 1.0f, true);
+                    }
+                    mobs.shoot(Projectile::Kind::DragonFireball, hx, hy, hz, vx / l, vy / l, vz / l, 6.0f, m.id);
+                    m.burst = 0;
+                }
+            } else if (route.count > 0) {
+                --route.count;
+            }
+        } else if (m.burst == 0) {  // DragonHoldingPatternPhase: from point to point round the island
+            if (!there) return;
+            if (route.planned && route.path.empty()) {
+                // At the end of its way: it lands one time in (crystals + 3), whoever is there; else it goes for a player it may attack, the
+                // likelier the nearer the portal they are.
+                if (mobs.randomInt(crystals + 3) == 0) {
+                    m.burst = 3;
+                    return;
+                }
+                if (hasPlayer) {
+                    const double px = in.player[0] - 0.5, py = in.player[1] - perchY, pz = in.player[2] - 0.5;
+                    const int far = static_cast<int>(std::min(1.0e6, (px * px + py * py + pz * pz) / 512.0)) + 2;
+                    if (mobs.randomInt(far) == 0 || mobs.randomInt(crystals + 2) == 0) {
+                        m.burst = 2;
+                        return;
+                    }
+                }
+            }
+            if (!route.planned || route.path.empty()) {
+                const int from = closest(m.x, m.y, m.z);
+                plan(from, round(from, true), std::nullopt);
+            }
+            next();
+        }
+    }
+
+    // On the portal. flyTimer 0 to 100 looks round (DragonSittingScanningPhase): a player within 20 for 25 ticks and it roars (101 to 141,
+    // SittingAttacking) and breathes (142 to 341, SittingFlaming), four times over; nobody near by 100 and it charges the player, or takes off
+    // when there is none to charge.
+    void dragonSits(bool hasPlayer, double perchY) {
+        m.x = 0.5;
+        m.y = perchY;
+        m.z = 0.5;
+        m.vx = m.vy = m.vz = 0.0;
+        m.headPitch = 0.0f;
+        const bool near = hasPlayer && distSq < 20.0 * 20.0 && std::abs(in.player[1] - m.y) <= 10.0;
+        const double yr = static_cast<double>(m.yaw) / static_cast<double>(kDegrees), lx = -std::sin(yr), lz = std::cos(yr);
+        if (m.flyTimer <= 100) {
+            if (near) turnBody(yawTo(dx, dz), 10.0f);
+            if (near && m.flyTimer > 25) {
+                m.flyTimer = 100;  // (101 on the next tick)
+            } else if (!near && m.flyTimer >= 100) {
+                m.burst = hasPlayer && distSq < 150.0 * 150.0 ? 1 : 5;
+            }
+        } else if (m.flyTimer == 101) {
+            if (mobs.host_.sound) mobs.host_.sound("entity.ender_dragon.growl", m.x, m.y, m.z, 2.5f, 0.8f + mobs.random() * 0.3f, true);
+        } else if (m.flyTimer >= 142 && m.flyTimer < 152) {  // the stream from its mouth (the head hangs low on the portal)
+            for (int i = 0; m.flyTimer % 2 == 0 && i < 8 && mobs.host_.breathPuff; ++i) {
+                const double sx = m.x + lx * 6.5 + (mobs.random() - 0.5), sy = m.y - 1.0 + (mobs.random() - 0.5), sz = m.z + lz * 6.5 + (mobs.random() - 0.5);
+                for (int j = 0; j < 6; ++j) mobs.host_.breathPuff(sx, sy, sz, lx * 0.08 * j, -0.12, lz * 0.08 * j);
+            }
+        } else if (m.flyTimer == 152) {  // the cloud where it lands, on the ground before the head
+            const double bx = m.x + lx * 9.0, bz = m.z + lz * 9.0;
+            int by = static_cast<int>(perchY) + 1;
+            while (by > 0 && blockRegistry().isAir(in.level->block(fl(bx), by, fl(bz)))) --by;
+            mobs.addCloud("dragon_breath", bx, by + 1.0, bz);
+            mobs.clouds_.back().radius = 5.0f;
+        } else if (m.flyTimer > 341) {
+            m.flyTimer = 0;
+            if (++m.flames >= 4) m.burst = 5;
+        }
+    }
+
+    // EnderDragon.aiStep's touch: the wings throw who they meet (and hurt, 5, but not from the portal), the head and the neck bite, 10; not in the
+    // ten ticks after a blow. ponytail: the player only; the game does it to every living thing (the endermen of the island).
+    void dragonTouch(bool sitting) {
+        if (m.hurtTime > 0 || !in.playerTargetable) return;
+        const double half = in.playerWidth / 2.0;
+        const Aabb player{in.player[0] - half, in.player[1], in.player[2] - half, in.player[0] + half, in.player[1] + in.playerHeight, in.player[2] + half};
+        const auto meets = [&](const Aabb& b, double side, double up, double down) {
+            return player.minX < b.maxX + side && player.maxX > b.minX - side && player.minY < b.maxY + up && player.maxY > b.minY - down && player.minZ < b.maxZ + side && player.maxZ > b.minZ - side;
+        };
+        for (const int wing : {3, 4}) {
+            if (!meets(dragonPartBox(m, wing), 4.0, 0.0, 4.0)) continue;
+            const double far = std::max(0.1, dx * dx + dz * dz);
+            if (mobs.host_.flingPlayer) mobs.host_.flingPlayer(dx / far * 4.0, 0.2, dz / far * 4.0);
+            if (!sitting && mobs.host_.hurtPlayer) mobs.host_.hurtPlayer(scaleForDifficulty(5.0f, in.difficulty), m.x, m.z, 0.4f);
+        }
+        for (const int part : {0, 1}) {
+            if (meets(dragonPartBox(m, part), 1.0, 1.0, 1.0) && mobs.host_.hurtPlayer) mobs.host_.hurtPlayer(scaleForDifficulty(10.0f, in.difficulty), m.x, m.z, 0.4f);
+        }
+    }
+
+    // EnderDragon.checkWalls: the head, the neck and the body break what they meet, but for #dragon_immune; true if something stays in the way (it
+    // slows down for it).
+    bool dragonWalls() {
+        bool wall = false;
+        for (const int part : {0, 1, 2}) {
+            const Aabb b = dragonPartBox(m, part);
+            bool broke = false;
+            for (int x = fl(b.minX); x <= fl(b.maxX); ++x) {
+                for (int z = fl(b.minZ); z <= fl(b.maxZ); ++z) {
+                    if (!in.level->isLoaded(x, z)) continue;
+                    for (int y = fl(b.minY); y <= fl(b.maxY); ++y) {
+                        const Block block = in.level->block(x, y, z);
+                        if (blockRegistry().isAir(block) || !mobs.host_.blockInTag || mobs.host_.blockInTag("dragon_transparent", block)) continue;
+                        if (!in.mobGriefing || !mobs.host_.setBlock || mobs.host_.blockInTag("dragon_immune", block)) wall = true;
+                        else mobs.host_.setBlock(x, y, z, Block{}), broke = true;
+                    }
+                }
+            }
+            if (broke && mobs.host_.particle) {
+                const double px = b.minX + (b.maxX - b.minX) * mobs.random();
+                const double py = b.minY + (b.maxY - b.minY) * mobs.random();
+                const double pz = b.minZ + (b.maxZ - b.minZ) * mobs.random();
+                mobs.host_.particle("explosion", px, py, pz);
+            }
+        }
+        return wall;
+    }
+
     void dragon() {
         const bool hasPlayer = in.playerTargetable && in.dimension == 2;
         m.target = hasPlayer ? 1 : 0;
         ++m.flyTimer;
-        if (m.attackCooldown > 0) --m.attackCooldown;
-        if (m.shootCooldown > 0) --m.shootCooldown;
-        double tx = 0.0, ty = 78.0, tz = 0.0, speed = 1.0;
         // The top of the portal's column, as it stands (surfaceY knows only the ground the generator made).
         double perchY = (mobs.host_.surfaceY ? static_cast<double>(mobs.host_.surfaceY(0, 0)) : 64.0) + 1.0;
         if (in.level->isLoaded(0, 0)) {
@@ -4203,176 +4605,52 @@ struct MobBrain {
             while (top > 0 && !blockRegistry().state(in.level->block(0, top, 0)).has(kStateFullCollision)) --top;
             if (top > 0) perchY = top + 1.0;
         }
-        double ease = 0.05;  // (how fast its motion turns to where it is going)
-        if (m.burst == 6) {  // DragonDeathPhase: with its last health to the portal; it dies within 10 blocks of it
-            tx = 0.5, ty = perchY, tz = 0.5;
-            speed = 1.5;
-            ease = 0.1;
-            const double d2 = (m.x - tx) * (m.x - tx) + (m.y - ty) * (m.y - ty) + (m.z - tz) * (m.z - tz);
-            if (d2 < 100.0 || d2 > 22500.0 || m.flyTimer > 600) {
-                m.vx = m.vy = m.vz = 0.0;
-                m.lastHurt = -1.0f;
-                mobs.die(m);
-                return;
-            }
-        } else if (m.burst == 3) {  // DragonLandingApproachPhase / LandingPhase: to the portal, coming down
-            tx = 0.5;
-            ty = perchY;
-            tz = 0.5;
-            speed = 0.8;
-            ease = 0.1;
-            if (std::abs(m.x - 0.5) < 1.0 && std::abs(m.z - 0.5) < 1.0 && std::abs(m.y - perchY) < 1.0) {
-                m.burst = 4;
-                m.flyTimer = 0;
-                m.flames = 0;
-                m.sitHurt = 0.0f;
-            } else if (m.flyTimer > 600) {
-                m.burst = 0;
-                m.flyTimer = 0;
-            }
-        } else if (m.burst == 4) {
-            // On the portal. flyTimer 0 to 100 looks round (DragonSittingScanningPhase): a player within 20 for 25 ticks and it roars
-            // (101 to 141, SittingAttacking) and breathes (142 to 341, SittingFlaming), four times over; nobody near by 100 and it
-            // charges the player, or takes off when there is none to charge.
-            m.x = 0.5;
-            m.y = perchY;
-            m.z = 0.5;
-            m.vx = m.vy = m.vz = 0.0;
-            m.headPitch = 0.0f;
-            const bool near = hasPlayer && distSq < 20.0 * 20.0 && std::abs(in.player[1] - m.y) <= 10.0;
-            const double yr = static_cast<double>(m.yaw) / static_cast<double>(kDegrees), lx = -std::sin(yr), lz = std::cos(yr);
-            if (m.flyTimer <= 100) {
-                if (near) turnBody(yawTo(dx, dz), 10.0f);
-                if (near && m.flyTimer > 25) {
-                    m.flyTimer = 100;  // (101 on the next tick)
-                } else if (!near && m.flyTimer >= 100) {
-                    m.burst = hasPlayer && distSq < 150.0 * 150.0 ? 1 : 5;
-                    m.flyTimer = 0;
-                }
-            } else if (m.flyTimer == 101) {
-                if (mobs.host_.sound) mobs.host_.sound("entity.ender_dragon.growl", m.x, m.y, m.z, 2.5f, 0.8f + mobs.random() * 0.3f, true);
-            } else if (m.flyTimer >= 142 && m.flyTimer < 152) {  // the stream from its mouth (the head hangs low on the portal)
-                for (int i = 0; m.flyTimer % 2 == 0 && i < 8 && mobs.host_.breathPuff; ++i) {
-                    const double sx = m.x + lx * 6.5 + (mobs.random() - 0.5), sy = m.y - 1.0 + (mobs.random() - 0.5), sz = m.z + lz * 6.5 + (mobs.random() - 0.5);
-                    for (int j = 0; j < 6; ++j) mobs.host_.breathPuff(sx, sy, sz, lx * 0.08 * j, -0.12, lz * 0.08 * j);
-                }
-            } else if (m.flyTimer == 152) {  // the cloud where it lands, on the ground before the head
-                const double bx = m.x + lx * 9.0, bz = m.z + lz * 9.0;
-                int by = static_cast<int>(perchY) + 1;
-                while (by > 0 && blockRegistry().isAir(in.level->block(fl(bx), by, fl(bz)))) --by;
-                mobs.addCloud("dragon_breath", bx, by + 1.0, bz);
-                mobs.clouds_.back().radius = 5.0f;
-            } else if (m.flyTimer > 341) {
-                m.flyTimer = 0;
-                if (++m.flames >= 4) m.burst = 5;
-            }
+        if (m.burst == 4) {
+            dragonSits(hasPlayer, perchY);
+            dragonTouch(true);
             return;
-        } else if (m.burst == 5) {  // DragonTakeoffPhase: up and away before the holding pattern
-            tx = 0.5 + std::cos(static_cast<double>(m.flyAngle)) * 40.0;
-            ty = 100.0;
-            tz = 0.5 + std::sin(static_cast<double>(m.flyAngle)) * 40.0;
-            speed = 1.0;
-            if (m.y > 90.0 || m.flyTimer > 200) {
-                m.burst = 0;
-                m.flyTimer = 0;
-            }
-        } else if (m.burst == 1 && hasPlayer) {  // charge: straight at the player, and a blow when it gets there
-            tx = in.player[0];
-            ty = in.player[1] + 1.0;
-            tz = in.player[2];
-            speed = 1.5;
-            if (distSq < 64.0 && m.attackCooldown <= 0) {
-                m.attackCooldown = 40;
-                if (mobs.host_.hurtPlayer) mobs.host_.hurtPlayer(scaleForDifficulty(10.0f, in.difficulty), m.x, m.z, 1.6f);
-                if (mobs.host_.sound) mobs.host_.sound("entity.ender_dragon.growl", m.x, m.y, m.z, 5.0f, 0.8f + mobs.random() * 0.3f, true);
-            }
-            if (distSq < 16.0 || m.flyTimer > 140) {
-                m.burst = 0;
-                m.flyTimer = 0;
-            }
-        } else {  // the holding pattern: from point to point of the 24 round the island (dragonNodes)
-            Mobs::DragonRoute& route = mobs.dragonRoute_;
-            if (route.id != m.id) route = {}, route.id = m.id;
-            const double rx = route.target[0] - m.x, ry = route.target[1] - m.y, rz = route.target[2] - m.z, away = rx * rx + ry * ry + rz * rz;
-            const bool there = !route.flying || away < 100.0 || away > 22500.0;
-            const bool choose = there && route.flying && route.nodes.empty();  // (not on the way in from a landing or a charge)
-            int crystals = 0;
-            if (there) {
-                for (const Mob& o : mobs.mobs_) crystals += (o.species->traits & kMobCrystal) != 0 && !o.dead() ? 1 : 0;
-            }
-            if (there && route.nodes.empty()) {  // DragonHoldingPatternPhase.findNewTarget: a neighbour of the nearest point, now and then across and the other way round
-                // Once for a dragon, as in the game: far from the island each height is made by the generator (24 of them took the Wii 113 ms).
-                if (!route.placed) route.points = dragonNodes([&](int x, int z) {
-                    if (in.level->isLoaded(x, z)) {
-                        for (int y = 127; y > 0; --y) {
-                            if (blockRegistry().state(in.level->block(x, y, z)).has(kStateFullCollision)) return y + 1;
-                        }
-                        return 0;
-                    }
-                    return mobs.host_.surfaceY ? mobs.host_.surfaceY(x, z) : 0;
-                });
-                route.placed = true;
-                const auto& nodes = route.points;
-                const int first = crystals == 0 ? 12 : 0;  // (with no crystal left it keeps to the inner points)
-                int from = first;
-                double best = 1.0e18;
-                for (int i = first; i < 24; ++i) {
-                    const auto& n = nodes[static_cast<std::size_t>(i)];
-                    const double d = (n[0] - m.x) * (n[0] - m.x) + (n[1] - m.y) * (n[1] - m.y) + (n[2] - m.z) * (n[2] - m.z);
-                    if (d < best) best = d, from = i;
-                }
-                int to = from;
-                if (mobs.randomInt(8) == 0) route.clockwise = !route.clockwise, to += 6;
-                to = (to + (route.clockwise ? 1 : -1) + 12) % 12;
-                for (const int n : dragonPath(nodes, from, to, first)) route.nodes.push_back(n | static_cast<int>(nodes[static_cast<std::size_t>(n)][1]) << 8);
-            }
-            if (there && !route.nodes.empty()) {
-                const int n = route.nodes.front() & 0xFF;
-                const auto flat = dragonNodes([](int, int) { return 0; })[static_cast<std::size_t>(n)];
-                route.target = {flat[0], static_cast<double>(route.nodes.front() >> 8) + static_cast<double>(mobs.random()) * 20.0, flat[2]};
-                route.nodes.erase(route.nodes.begin());
-                route.flying = true;
-            }
-            tx = route.target[0], ty = route.target[1], tz = route.target[2];
-            m.flyAngle = static_cast<float>(std::atan2(m.z, m.x));  // (where it takes off to)
-            speed = 1.1;
-            if (m.burst == 2 && hasPlayer) {  // the strafe: fire at the player as it goes round
-                if (m.shootCooldown <= 0 && distSq < 64.0 * 64.0) {
-                    m.shootCooldown = 40;
-                    const double vx = in.player[0] - m.x, vy = in.player[1] + 1.0 - (m.y - 2.0), vz = in.player[2] - m.z;
-                    const double l = std::sqrt(vx * vx + vy * vy + vz * vz);
-                    mobs.shoot(Projectile::Kind::DragonFireball, m.x, m.y - 2.0, m.z, vx / l * 1.0, vy / l * 1.0, vz / l * 1.0, 6.0f, m.id);
-                    if (mobs.host_.sound) mobs.host_.sound("entity.ender_dragon.shoot", m.x, m.y, m.z, 5.0f, 1.0f, true);
-                }
-                if (m.flyTimer > 200 || m.shootCooldown == 40) {  // (DragonStrafePlayerPhase: one fireball, then round again)
-                    m.burst = 0;
-                    m.flyTimer = 0;
-                }
-            } else if (choose) {
-                // At the end of its way: it lands one time in (crystals + 3), whoever is there; else it goes for a player it may attack, the
-                // likelier the nearer the portal they are.
-                m.flyTimer = 0;
-                m.burst = 0;
-                if (mobs.randomInt(crystals + 3) == 0) {
-                    m.burst = 3;
-                    route = {};
-                } else if (hasPlayer) {
-                    const double px = in.player[0] - 0.5, py = in.player[1] - perchY, pz = in.player[2] - 0.5;
-                    const int far = static_cast<int>(std::min(1.0e6, (px * px + py * py + pz * pz) / 512.0)) + 2;
-                    if (mobs.randomInt(far) == 0 || mobs.randomInt(crystals + 2) == 0) m.burst = 2;
-                }
-            }
         }
-        const double ddx = tx - m.x, ddy = ty - m.y, ddz = tz - m.z;
-        const double len = std::max(1.0e-6, std::sqrt(ddx * ddx + ddy * ddy + ddz * ddz));
-        if (m.burst == 3) speed = std::clamp(len * 0.05, 0.15, speed);  // (it slows down over the portal, or it would swing past it)
-        m.vx += (ddx / len * speed - m.vx) * ease;
-        m.vy += (ddy / len * speed - m.vy) * ease;
-        m.vz += (ddz / len * speed - m.vz) * ease;
-        const float desired = yawTo(m.vx, m.vz);
-        turnBody(desired, 6.0f);
+        Mobs::DragonRoute& route = mobs.dragonRoute(m.id);
+        const int before = m.burst;
+        dragonPhase(route, hasPlayer, perchY);
+        if (m.dead() || m.burst == 4) return;
+        if (m.burst != before) dragonPhase(route, hasPlayer, perchY);
+        if (m.dead() || m.burst == 4) return;
+        route.drag = 1.0;
+        if (route.flying) {
+            // EnderDragon.aiStep: it climbs and sinks at once, but turns slowly, and pushes itself on the way it faces.
+            const double tx = route.target[0] - m.x, tz = route.target[2] - m.z;
+            double ty = route.target[1] - m.y;
+            const double away = tx * tx + ty * ty + tz * tz, flat = std::sqrt(tx * tx + tz * tz), l = std::sqrt(away);
+            const double speed = m.burst == 1 || m.burst == 6 ? 3.0 : m.burst == 7 ? 1.5 : 0.6;
+            const std::array<double, 3> aim = l < 1.0e-5 ? std::array<double, 3>{} : std::array<double, 3>{tx / l, ty / l, tz / l};
+            if (flat > 0.0) ty = std::clamp(ty / flat, -speed, speed);
+            m.vy += ty * 0.1;
+            const auto ahead = [&] {
+                const double yr = static_cast<double>(m.yaw) / static_cast<double>(kDegrees);
+                return std::array<double, 2>{-std::sin(yr), std::cos(yr)};
+            };
+            const std::array<double, 2> f = ahead();
+            const double fl3 = std::sqrt(1.0 + m.vy * m.vy);
+            const std::array<double, 3> face = {f[0] / fl3, m.vy / fl3, f[1] / fl3};
+            const double turn = std::max(0.0, (face[0] * aim[0] + face[1] * aim[1] + face[2] * aim[2] + 0.5) / 1.5);
+            if (std::abs(tx) > 1.0e-5 || std::abs(tz) > 1.0e-5) {
+                const float by = std::clamp(wrapDegrees(yawTo(tx, tz) - m.yaw), -50.0f, 50.0f);
+                const float run = static_cast<float>(std::hypot(m.vx, m.vz)) + 1.0f;
+                route.turning = route.turning * 0.8f + by * (m.burst == 7 ? std::min(run, 40.0f) / run : 0.7f / std::min(run, 40.0f) / run);
+                m.yaw = wrapDegrees(m.yaw + route.turning * 0.1f);
+            }
+            const double close = 2.0 / (away + 1.0), push = 0.06 * (turn * close + (1.0 - close));
+            const std::array<double, 2> g = ahead();
+            m.vx += g[0] * push;
+            m.vz += g[1] * push;
+            const double v = std::sqrt(m.vx * m.vx + m.vy * m.vy + m.vz * m.vz);
+            route.drag = 0.8 + 0.15 * ((v < 1.0e-5 ? 0.0 : (m.vx * face[0] + m.vy * face[1] + m.vz * face[2]) / v) + 1.0) / 2.0;
+        }
         const double horizontal = std::sqrt(m.vx * m.vx + m.vz * m.vz);
         m.headPitch = std::clamp(static_cast<float>(-std::atan2(m.vy, std::max(horizontal, 0.05))) * kDegrees, -30.0f, 30.0f);
+        route.inWall = dragonWalls();
+        dragonTouch(false);
         // EnderDragon.checkCrystals: the nearest end crystal within 32 blocks is looked for one tick in ten (at random) and kept while it
         // lasts; it heals 1 every 10 ticks, and its beam is drawn to the dragon.
         if (m.healCrystal != 0) {
@@ -6210,7 +6488,14 @@ void Mobs::tickMob(Mob& m, const MobTick& in) {
         }
         BoatInput keys;
         if (in.mount == m.id) keys.up = in.mountForward > 0.0f, keys.down = in.mountForward < 0.0f, keys.left = in.mountStrafe > 0.0f, keys.right = in.mountStrafe < 0.0f;
+        m.boat->playerRides = in.mount == m.id;
         m.boat->tick(*in.level, keys);
+        if (m.boat->overColumn && m.boat->status() != BoatStatus::UnderWater && m.boat->status() != BoatStatus::UnderFlowingWater && random() < 0.01f && host_.sound)
+            host_.sound("entity.boat.splash", m.x, m.y, m.z, 1.0f, 0.8f + 0.4f * random(), false);
+        if (m.boat->sunk && m.passenger != 0) {  // (ejectPassengers)
+            if (Mob* rider = find(m.passenger)) rider->vehicle = 0;
+            m.passenger = 0;
+        }
         for (std::size_t i = 0; i < 2; ++i) {  // AbstractBoat.tick: the oars, with their sound at the top of each stroke
             int& row = m.boat->strokes[i];
             row = (i == 0 ? m.boat->paddleLeft : m.boat->paddleRight) ? row + 1 : 0;
@@ -6541,10 +6826,16 @@ void Mobs::tickMob(Mob& m, const MobTick& in) {
     if (m.sleeping) {  // (lying in its bed)
         m.vx = m.vy = m.vz = 0.0;
     } else if ((sp.traits & kMobDragon) != 0) {  // (it flies through the blocks it meets; the dying one hangs there)
-        if (m.dead()) m.vx = m.vy = m.vz = 0.0;
-        m.x += m.vx;
-        m.y += m.vy;
-        m.z += m.vz;
+        if (m.dead() || m.burst == 4) {
+            m.vx = m.vy = m.vz = 0.0;
+        } else {
+            const DragonRoute& route = dragonRoute(m.id);
+            const double share = route.inWall ? 0.8 : 1.0;
+            m.x += m.vx * share;
+            m.y += m.vy * share;
+            m.z += m.vz * share;
+            if (route.flying) m.vx *= route.drag, m.vy *= 0.91, m.vz *= route.drag;
+        }
     } else if (const CubeKind* kind = cubeKind(m)) {
         moveCube(m, *kind, level);
     } else if (flies || ((sp.traits & kMobSwims) != 0 && m.inWater)) {
@@ -6650,10 +6941,9 @@ void Mobs::tickMob(Mob& m, const MobTick& in) {
                 m.vz *= static_cast<double>(f);
             }
             if (m.onGround) m.fallDistance = 0.0;
-            m.vy = (m.vy - 0.08) * 0.98;
+            m.vy = m.leaping ? m.vy - 0.08 : (m.vy - 0.08) * 0.98;
             if ((sp.traits & kMobSlowFall) != 0 && m.vy < -0.1) m.vy = -0.1;  // a chicken flaps
-            m.vx *= friction;
-            m.vz *= friction;
+            if (!m.leaping) m.vx *= friction, m.vz *= friction;
         }
         if (m.inWater) {
             if (const auto lifted = bubbleColumnPush(level, m.box(), m.vy)) m.vy = *lifted, m.fallDistance = 0.0;
@@ -6723,6 +7013,8 @@ void Mobs::tickMob(Mob& m, const MobTick& in) {
     }
 }
 
+void Mobs::say(const Mob& m, const char* what) { sayAs(m, mobSound(m, what), false); }
+
 void Mobs::sayAs(const Mob& m, const std::string& event, bool hostile) {  // (LivingEntity.getVoicePitch: a baby's half as high again)
     if (!host_.sound) return;
     const float a = random(), b = random();
@@ -6744,6 +7036,7 @@ std::string Mobs::ambientOf(const Mob& m, const MobTick& in) {
         static constexpr const char* kSome[] = {"blaze", "creeper", "drowned", "ghast", "husk", "phantom", "pillager", "skeleton", "spider", "witch", "zombie", "vindicator"};
         return std::string("entity.parrot.imitate.") + kSome[randomInt(static_cast<int>(std::size(kSome)))];
     }
+    if (id == "villager" && in.trading == m.id) return "entity.villager.trade";  // (Villager.getAmbientSound)
     if (id == "wolf") {
         if (m.angry > 0 || m.targetMob != 0) return mobSound(m, "growl");
         if (randomInt(3) == 0) return mobSound(m, m.tamed && m.health < 20.0f ? "whine" : "pant");
@@ -6786,7 +7079,7 @@ std::string Mobs::ambientOf(const Mob& m, const MobTick& in) {
     return mobSound(m, "ambient");
 }
 
-void Mobs::stepSound(const Mob& m, const Level& level) {
+void Mobs::stepSound(Mob& m, const Level& level) {
     const Step kind = stepOf(m);
     if (!host_.sound || kind == Step::None) return;
     const std::string_view id = m.species->id;
@@ -6796,6 +7089,12 @@ void Mobs::stepSound(const Mob& m, const Level& level) {
     const Block over = level.block(x, y + 1, z);  // (a thin block on top is what the foot lands on)
     const std::string& thin = blocks.type(over).name;
     const BlockType& on = blocks.type(thin == "snow" || thin == "moss_carpet" || thin == "pale_moss_carpet" ? over : level.block(x, y, z));
+    if (m.age >= m.crystalAge + 20 && crystalSoundBlock(blocks.type(level.block(x, y, z)).name)) {
+        float volume = 0.0f, pitch = 0.0f;
+        crystalStep(m.crystalIntensity, m.age - m.crystalAge, random(), volume, pitch);
+        m.crystalAge = m.age;
+        host_.sound("block.amethyst_block.chime", m.x, m.y, m.z, volume, pitch, hostile);
+    }
     if (kind == Step::Block) {
         if (!on.sound.empty()) host_.sound("block." + on.sound + ".step", m.x, m.y, m.z, on.soundVolume * 0.15f, on.soundPitch, hostile);
         return;
@@ -6804,7 +7103,10 @@ void Mobs::stepSound(const Mob& m, const Level& level) {
     float volume = 0.15f;
     if (horseFamily(m.species->id) && id != "llama" && id != "trader_llama" && !camelKind(id)) {  // (AbstractHorse.playStepSound: the donkey's, the mule's and the undead ones' too)
         event = on.sound.find("wood") != std::string::npos ? "entity.horse.step_wood" : m.growth < 0 && id == "horse" ? "entity.baby_horse.step" : "entity.horse.step";
-        if (event == "entity.horse.step" && m.controlled && m.rideSpeed > 0.0f && std::hypot(m.vx, m.vz) > 0.1) event = "entity.horse.gallop";
+        if (event == "entity.horse.step" && m.controlled && m.rideSpeed > 0.0f && std::hypot(m.vx, m.vz) > 0.1) {
+            event = "entity.horse.gallop";
+            if (id == "horse" && randomInt(10) == 0) host_.sound("entity.horse.breathe", m.x, m.y, m.z, on.soundVolume * 0.6f, on.soundPitch, false);  // (Horse.playGallopSound)
+        }
     } else if (camelKind(id)) {
         event = mobSound(m, on.sound == "sand" ? "step_sand" : "step"), volume = id == "camel" ? 1.0f : 0.4f;
     } else if (id == "turtle") {
@@ -7202,6 +7504,9 @@ void Mobs::tickShots(const MobTick& in) {
             }
             p.stuck = 0;
         }
+        if (blockRegistry().state(level.block(fl(p.x), fl(p.y), fl(p.z))).has(kStateWater)) {  // (whatever flies through a bubble column is lifted or dragged)
+            if (const auto lifted = bubbleColumnPush(level, {p.x - 0.25, p.y, p.z - 0.25, p.x + 0.25, p.y + 0.25, p.z + 0.25}, p.vy)) p.vy = *lifted;
+        }
         if (p.kind == Projectile::Kind::EyeOfEnder) {  // EyeOfEnder.tick: it moves, then steers to its target; after 80 ticks it ends
             p.x += p.vx;
             p.y += p.vy;
@@ -7497,7 +7802,7 @@ void Mobs::tickShots(const MobTick& in) {
             if (p.flame) {
                 if (Mob* burning = find(hitMob)) burning->burn = std::max(burning->burn, 100);
             }
-            if (host_.sound) host_.sound("entity.arrow.hit", p.x, p.y, p.z, 1.0f, 1.2f / (random() * 0.2f + 0.9f), true);
+            if (host_.sound) host_.sound(p.crossbow ? "item.crossbow.hit" : "entity.arrow.hit", p.x, p.y, p.z, 1.0f, 1.2f / (random() * 0.2f + 0.9f), true);
             if (p.pierce <= 0) p.age = 100000;
             continue;
         }
@@ -7598,7 +7903,7 @@ void Mobs::tickShots(const MobTick& in) {
                         host_.channel(p.cell[0] + 0.5, p.cell[1] + 0.5, p.cell[2] + 0.5, true);
                     }
                 } else if (host_.sound) {
-                    host_.sound("entity.arrow.hit", p.x, p.y, p.z, 1.0f, 1.2f / (random() * 0.2f + 0.9f), true);
+                    host_.sound(p.crossbow ? "item.crossbow.hit" : "entity.arrow.hit", p.x, p.y, p.z, 1.0f, 1.2f / (random() * 0.2f + 0.9f), true);
                 }
             } else if (p.kind == Projectile::Kind::DragonFireball) {
                 addCloud("dragon_breath", p.x, p.y, p.z);
@@ -9159,7 +9464,10 @@ int Mobs::interact(int id, const std::string& held, bool sneaking) {
             if (host_.sound) host_.sound("entity.happy_ghast.unequip", m->x, m->y, m->z, 1.0f, 1.0f, false);
             return 3;
         }
-        if (harnessed && !sneaking) return 6;
+        if (harnessed && !sneaking) {  // (HappyGhast.addPassenger)
+            if (host_.sound) host_.sound("entity.happy_ghast.harness_goggles_down", m->x, m->y, m->z, 1.0f, 1.0f, false);
+            return 6;
+        }
         if (held == "snowball" && m->growth < 0) {
             m->growth += static_cast<int>(static_cast<float>(-m->growth / 20) * 0.1f) * 20;
             if (host_.sound) host_.sound("entity.happy_ghast.ambient", m->x, m->y, m->z, 1.0f, 1.0f, false);

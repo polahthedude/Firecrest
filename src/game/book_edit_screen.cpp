@@ -11,7 +11,7 @@ namespace falcon {
 namespace {
 constexpr int kKeyEnter = 257, kKeyBackspace = 259, kKeyPadEnter = 335;
 constexpr std::size_t kMaxPages = 100, kMaxPageChars = 1024;  // (BookEditScreen.MAX_PAGES, WritableBookContent.PAGE_EDIT_LENGTH)
-constexpr int kPageWidth = 114, kLineHeight = 9, kShownLines = 14;  // ponytail: a page's 15th line and on are typed but not drawn
+constexpr int kPageWidth = 114, kLineHeight = 9, kShownLines = 14;  // (a page takes no more: MultiLineEditBox.setLineLimit)
 constexpr int kPageTop = 44;  // the first line of the page (and the top of the console's pointer target for it)
 }  // namespace
 
@@ -111,8 +111,13 @@ std::vector<std::u32string> BookEditScreen::wrap(const std::u32string& text) con
             continue;
         }
         std::u32string next = lines.back() + c;
-        if (font().width(encodeUtf8(next)) > kPageWidth) lines.emplace_back(1, c);
-        else lines.back() = std::move(next);
+        if (c == U' ' || font().width(encodeUtf8(next)) <= kPageWidth) {
+            lines.back() = std::move(next);
+            continue;
+        }
+        const std::size_t space = next.rfind(U' ');  // (whole words; one too long for a line is cut)
+        lines.back() = space == std::u32string::npos ? next.substr(0, next.size() - 1) : next.substr(0, space + 1);
+        lines.push_back(space == std::u32string::npos ? std::u32string(1, c) : next.substr(space + 1));
     }
     return lines;
 }
@@ -161,7 +166,7 @@ bool BookEditScreen::keyPressed(int key, int mods) {
     }
     std::u32string& page = pages_[static_cast<std::size_t>(page_)];
     if (key == kKeyEnter || key == kKeyPadEnter) {
-        if (page.size() < kMaxPageChars) page.push_back(U'\n');
+        typeInto(page, U'\n');
         return true;
     }
     if (key == kKeyBackspace) {
@@ -177,8 +182,13 @@ void BookEditScreen::charTyped(unsigned int codePoint) {
         return;
     }
     if (codePoint < 32 || codePoint == 127 || codePoint == 0xA7) return;  // (StringUtil.isAllowedChatCharacter)
-    std::u32string& page = pages_[static_cast<std::size_t>(page_)];
-    if (page.size() < kMaxPageChars) page.push_back(static_cast<char32_t>(codePoint));
+    typeInto(pages_[static_cast<std::size_t>(page_)], static_cast<char32_t>(codePoint));
+}
+
+void BookEditScreen::typeInto(std::u32string& page, char32_t c) const {
+    if (page.size() >= kMaxPageChars) return;
+    page.push_back(c);
+    if (wrap(page).size() > static_cast<std::size_t>(kShownLines)) page.pop_back();  // (the page is full)
 }
 
 }  // namespace falcon

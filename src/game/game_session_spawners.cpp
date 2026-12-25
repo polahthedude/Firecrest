@@ -30,8 +30,12 @@ void GameSession::findBlockEntities() {
                 --budget;
                 eachBlockIn(px + dx, pz + dz, [this](Block b) {
                     const std::string& n = registry_->type(b).name;
-                    return n == "potent_sulfur" || n.ends_with("_banner");
+                    return n == "potent_sulfur" || n.ends_with("_banner") || (dimension_ != 1 && (n == "magma_block" || n == "soul_sand"));
                 }, [this](int x, int y, int z, Block b) {
+                    if (const std::string& n = registry_->type(b).name; n == "magma_block" || n == "soul_sand") {  // (saved before bubble columns were there)
+                        if (physics_ && isBlockNamed(renderer_.level().block(x, y + 1, z), "water")) physics_->blockPlaced(x, y, z);
+                        return;
+                    }
                     const bool banner = registry_->type(b).name != "potent_sulfur";
                     if (storages_.find({x, y, z}) != nullptr) return;
                     (void)storages_.ensure({x, y, z}, banner ? StorageKind::Banner : StorageKind::PotentSulfur);
@@ -439,7 +443,7 @@ void GameSession::tickHazards() {
                     setBlock(x, y, z, drainedCauldron(b));
                     playWorldSound("entity.generic.extinguish_fire", SoundSource::Players, 0.7f, 1.6f + (randomFloat() - randomFloat()) * 0.4f);
                 } else if (name == "lava_cauldron" && box.minY < y + 0.9375) {  // LavaCauldronBlock.entityInside: as in lava
-                    burnTicks_ = 300;
+                    ignitePlayer(300);
                     if (!fireproof) hurt(4.0f, false, false, DamageKind::Fire, "lava");
                 } else if (name == "powder_snow") {
                     inPowderSnow = true;

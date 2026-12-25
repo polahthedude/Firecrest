@@ -49,7 +49,7 @@ struct KeyMappingInfo {
     int order = 0;
 };
 
-inline constexpr std::size_t kKeyMappingCount = 62;
+inline constexpr std::size_t kKeyMappingCount = 63;
 // Every action of the 26.3 client, grouped by category (the screen sorts them again by translated name).
 [[nodiscard]] const std::array<KeyMappingInfo, kKeyMappingCount>& keyMappings();
 // The index of the action called `name` ("key.jump") in keyMappings(); kKeyMappingCount if there is none.

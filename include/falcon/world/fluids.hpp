@@ -108,6 +108,8 @@ private:
 
 // BubbleColumnBlock.entityInside for everything that floats: the upward speed `vy` of a body with this box after the columns it is in have
 // lifted (soul sand) or dragged it (magma); a column's top block throws it out harder. Nothing when it is in none.
+// (eachBubbleColumn: each column block the box is in, whether it drags down and whether it is the top one.)
+void eachBubbleColumn(const Level& level, const Aabb& box, const std::function<void(bool drag, bool top)>& see);
 [[nodiscard]] std::optional<double> bubbleColumnPush(const Level& level, const Aabb& box, double vy);
 
 }  // namespace falcon

@@ -207,14 +207,14 @@ std::vector<JigsawBlock> PoolElement::shuffledJigsaws(const StructureSystem::Imp
 // ---------------------------------------------------------------------------------------------------------------
 // Placing a piece (PoolElementStructurePiece.place)
 
-bool placeElement(const PieceWorld& w, const PoolElement& e, const std::array<int, 3>& position, int rotation, bool waterlogging) {
+bool placeElement(const PieceWorld& w, const PoolElement& e, const std::array<int, 3>& position, int rotation, bool waterlogging, bool keepJigsaws) {
     const StructureSystem::Impl& s = w.s;
     switch (e.kind) {
         case PoolElement::Kind::Empty: return true;
         case PoolElement::Kind::Feature: return w.placeFeature != nullptr && (*w.placeFeature)(e.feature, w.random, position[0], position[1], position[2]);
         case PoolElement::Kind::List:
             for (const auto& c : e.elements) {
-                if (!placeElement(w, *c, position, rotation, waterlogging)) return false;
+                if (!placeElement(w, *c, position, rotation, waterlogging, keepJigsaws)) return false;
             }
             return true;
         case PoolElement::Kind::Single: {
@@ -234,7 +234,7 @@ bool placeElement(const PieceWorld& w, const PoolElement& e, const std::array<in
                 p->kind = Processor::Kind::JigsawReplacement;
                 return p;
             }();
-            settings.processors.push_back(kReplace);
+            if (!keepJigsaws) settings.processors.push_back(kReplace);
             if (e.processors) settings.processors.insert(settings.processors.end(), e.processors->begin(), e.processors->end());
             if (!e.rigid) {
                 static const auto kGravity = [] {
@@ -254,7 +254,7 @@ bool placeElement(const PieceWorld& w, const PoolElement& e, const std::array<in
     return true;
 }
 
-void PoolPiece::postProcess(const PieceWorld& w) const { (void)placeElement(w, *element, position, rotation, waterlogging); }
+void PoolPiece::postProcess(const PieceWorld& w) const { (void)placeElement(w, *element, position, rotation, waterlogging, keepJigsaws); }
 
 // ---------------------------------------------------------------------------------------------------------------
 // Laying it out (JigsawPlacement.addPieces)
@@ -387,6 +387,7 @@ struct Layout {
                         piece->rotation = rotation;
                         piece->box = targetBox;
                         piece->waterlogging = def.waterlogging;
+                        piece->keepJigsaws = def.keepJigsaws;
                         piece->junctions.push_back({jigsaw.pos[0], junctionY - targetLocalY + targetGround, jigsaw.pos[2], -deltaY, srcRigid});
                         pieces.push_back(std::move(piece));
                         if (depth < def.maxDepth) queue[jigsaw.placementPriority].push_back({pieces.size() - 1, childFree, depth + 1});
@@ -481,6 +482,7 @@ bool jigsawStructure(const StructureSystem::Impl& s, const StructureSystem::Impl
     center->box = element->box(adjusted, rotation);
     center->groundLevelDelta = 1;
     center->waterlogging = j.waterlogging;
+    center->keepJigsaws = j.keepJigsaws;
     const BoundingBox b = center->box;
     const int cx = (b.maxX + b.minX) / 2, cz = (b.maxZ + b.minZ) / 2;
     const int bottom = j.projectTo < 0 ? adjusted[1] : origin[1] + context.baseHeight(cx, cz, j.projectTo == 1);

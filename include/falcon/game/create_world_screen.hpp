@@ -63,6 +63,8 @@ private:
     void requestTab(int tab, bool sound);  // applied at the start of the next frame
     void refresh();                        // settings_ -> widgets (labels, locks, tooltips)
     void create();
+    void customize();                      // the world type's editor
+    void addMoreButtons(Rect first, int step);
 
     CycleButton& addCycle(const Rect& rect, int count, int index, std::function<std::string(int)> label,
                           std::function<void(int)> onChange);
@@ -91,8 +93,7 @@ private:
     CycleButton* difficultyButton_ = nullptr;
     CycleButton* cheatsButton_ = nullptr;
     CycleButton* typeButton_ = nullptr;
-    Button* customizeButton_ = nullptr;        // plain and grey: the world type has no editor
-    LockedButton* customizeLocked_ = nullptr;  // padlocked: it has one in the game, but not here
+    Button* customizeButton_ = nullptr;  // grey: the world type has no editor
     CycleButton* structuresButton_ = nullptr;
     CycleButton* bonusChestButton_ = nullptr;
 };

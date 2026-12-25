@@ -335,6 +335,7 @@ struct Mob {
     float gearSpeed = 1.0f, gearHealth = 0.0f;  // what the attribute modifiers of its gear make of its speed (a share) and top health (more)
     bool lentGear = false;               // an ominous trial's: it never drops what it wears or holds
     StatusEffects effects;               // LivingEntity.activeEffects (Mobs::addEffect, ticked in tickMob)
+    float absorbed = 0.0f;               // how much of the Absorption effect's points blows have used up
 
     // goals
     std::vector<std::array<int, 3>> path;
@@ -419,6 +420,14 @@ struct Mob {
     // A panda's hidden gene, ticks sitting (eating), rolling, sneezing, of a head shake; lying on its back; bitten back. A zombie that can break
     // doors and ticks spent on one; the door a villager opened (shut once it is past).
     int shellTicks = 0, scuteTicks = 0;
+    int peekWait = 0;  // an armadillo rolled up with something near: ticks until it peeks out
+    // LongJumpToRandomPos (frogs and goats): ticks until the next leap (below 0: not drawn yet), of crouching before it, and whether it is in
+    // the air of one (no drag then: LivingEntity.setDiscardFriction).
+    int leapWait = -1, leapCrouch = 0;
+    bool leaping = false;
+    std::array<double, 3> leapPush{};
+    int crystalAge = -20;           // when it last rang an amethyst block with its step, and how loud that has become (Entity.playAmethystStepSound)
+    float crystalIntensity = 0.0f;
     int horns = 3;
     bool screaming = false;
     int tongue = 0;
@@ -479,6 +488,7 @@ void makeCaptain(Mob& m);
 // EnderDragon.findClosestNode: the 24 points the dragon flies between, twelve 60 blocks out, eight 40 and four 20, each a little over the
 // top of what stands there (`top`: the y above it), never under 73.
 [[nodiscard]] std::array<std::array<double, 3>, 24> dragonNodes(const std::function<int(int x, int z)>& top);
+[[nodiscard]] Aabb dragonPartBox(const Mob& m, int part);  // where a part of the dragon is: 0 the head, 1 the neck, 2 the body, 3 and 4 the wings
 // EnderDragon.findPath: the points after `from` on the shortest way to `to`, by the ones each leads on to, from number `first` up; to the
 // one nearest `to` when it cannot be reached. Empty: it is there.
 [[nodiscard]] std::vector<int> dragonPath(const std::array<std::array<double, 3>, 24>& nodes, int from, int to, int first);
@@ -690,6 +700,14 @@ struct MobsHost {
 [[nodiscard]] int wolfArmorCrack(const ItemStack& armour);  // Crackiness.WOLF_ARMOR: 0 whole .. 3 nearly gone
 
 // What a tick knows about the world and the player.
+// Entity.playAmethystStepSound: a step on #crystal_sound_blocks chimes, once a second at most, louder and higher the more often.
+[[nodiscard]] inline bool crystalSoundBlock(std::string_view name) { return name == "amethyst_block" || name == "budding_amethyst"; }
+inline void crystalStep(float& intensity, int ticksSince, float roll, float& volume, float& pitch) {
+    intensity = std::min(1.0f, intensity * static_cast<float>(std::pow(0.997, ticksSince)) + 0.07f);
+    pitch = 0.5f + intensity * roll * 1.2f;
+    volume = 0.1f + intensity * 1.2f;
+}
+
 struct MobTick {
     const Level* level = nullptr;
     std::array<double, 3> player{};  // the player's feet
@@ -718,6 +736,7 @@ struct MobTick {
     std::array<double, 3> playerLook{0.0, 0.0, 1.0};  // where the player looks (a creaking freezes in sight)
     bool night = false;                                // (a creaking goes back into its heart by day)
     int mount = 0;                         // the mob the player rides (0: none)
+    int trading = 0;                       // the one they trade with (it murmurs about it)
     float mountForward = 0.0f, mountStrafe = 0.0f;  // the keys, -1..1
     float mountJump = 0.0f;  // the jump bar released this tick (PlayerRideableJumping.getPlayerJumpPendingScale: 0.4..1; 0 none)
     std::uint8_t playerEffects = 0;  // bit 0 slowness, 1 poison, 2 weakness (what a witch throws next)
@@ -791,6 +810,7 @@ public:
     void dropPearls();     // the player's ender pearls in the air vanish (ender_pearls_vanish_on_death)
     [[nodiscard]] int playerCrowd() const { return playerCrowd_; }  // how many mobs stood in the player last tick (max_entity_cramming)
     int playerLooting = 0;  // the looting of the player's weapon while their blow lands (set by the session round Mobs::hurt)
+    float dealtResisted = 0.0f, dealtAbsorbed = 0.0f;  // what mobs' Resistance and Absorption took off the player's blows, until the statistics read it
     bool unprovoked = false;  // the blow being dealt angers nobody (a wind charge on the kinds that let it pass)
     bool igniting = false;  // the blow is fire's (a burning arrow): a TNT minecart it breaks is lit instead (MinecartTNT.damageSourceIgnitesTnt)
     void push(int id, float strength, double towardX, double towardZ);
@@ -892,6 +912,7 @@ public:
     // world again at (x, y, z): the id of the first (0: none).
     [[nodiscard]] NbtTag takeOut(int id);
     int bring(const NbtTag& list, double x, double y, double z);
+    [[nodiscard]] static NbtTag copyOf(const Mob& m) { return listToNbt({&m}); }  // (as takeOut gives it; it stays)
 
 private:
     friend struct MobBrain;
@@ -977,9 +998,12 @@ private:
     std::map<std::string, const CubeKind*> cubeKinds_;  // by the item inside, each looked up once
     std::optional<std::array<double, 7>> aim_;          // the player's eyes, the way they look, and their feet's height, as of the last tick
     std::array<double, 3> playerWas_{};  // the player's place a tick ago
+public:
+    void say(const Mob& m, const char* what);  // (LivingEntity.makeSound: "yes", "no")
+private:
     void sayAs(const Mob& m, const std::string& event, bool hostile);  // one of its voice's sounds, at its volume and pitch
     [[nodiscard]] std::string ambientOf(const Mob& m, const MobTick& in);
-    void stepSound(const Mob& m, const Level& level);
+    void stepSound(Mob& m, const Level& level);
     void setSlimeSize(Mob& m, int size);
     void setPhantomSize(Mob& m, int size);
     [[nodiscard]] float specialMultiplier(const Mob& m) const;
@@ -994,15 +1018,23 @@ private:
     const Projectile* shot_ = nullptr;
     void boardVehicles(const MobTick& in);
     void tell(const char* event, const Mob& m, const std::string& subject = {}, float amount = 0.0f) { if (host_.advancement) host_.advancement(event, m, subject, amount); }
-    // The way the dragon flies in its holding pattern. ponytail: one for all dragons (a second one starts the other's way over).
+    // The way a dragon flies (its phase's Path and target), and how it turns.
     struct DragonRoute {
         int id = 0;
-        std::vector<int> nodes;  // still to come
+        int phase = -1;                        // the phase (Mob::burst) this belongs to
+        std::vector<std::array<int, 3>> path;  // still to come
+        bool planned = false;                  // a path was made in this phase
         std::array<std::array<double, 3>, 24> points{};  // the 24, once `placed`
         bool placed = false;
         std::array<double, 3> target{};
-        bool flying = false, clockwise = false;
-    } dragonRoute_;
+        bool flying = false, clockwise = false;  // flying: `target` holds where to
+        int count = 0;                         // the strafe's fireball charge, the ticks since the charge got there
+        float turning = 0.0f;                  // EnderDragon.yRotA
+        double drag = 1.0;                     // what the next move keeps of its speed
+        bool inWall = false;
+    };
+    std::vector<DragonRoute> dragonRoutes_;
+    DragonRoute& dragonRoute(int id);
     long long dayTime_ = 0;
     long long tickCount_ = 0;
 };

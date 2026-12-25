@@ -72,10 +72,15 @@ protected:
 // "Edit Game Rules": every game rule of the world, a switch for the ones that are on or off and a slider for the numbers.
 class GameRulesScreen : public GameOptionsScreen {
 public:
-    GameRulesScreen(ScreenNavigator& navigator, ScreenServices& services) : GameOptionsScreen(navigator, services, "editGamerule.title") {}
+    // `fresh`: the rules of a world about to be made (only those not at their defaults); null: the open world's.
+    GameRulesScreen(ScreenNavigator& navigator, ScreenServices& services, std::map<std::string, std::string>* fresh = nullptr)
+        : GameOptionsScreen(navigator, services, "editGamerule.title"), fresh_(fresh) {}
 
 protected:
     void addOptions() override;
+
+private:
+    std::map<std::string, std::string>* fresh_;
 };
 
 }  // namespace falcon

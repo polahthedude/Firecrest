@@ -837,9 +837,9 @@ bool WorldPipeline::placeStructure(int structure, int x, int z, const ChunkReade
 }
 
 bool WorldPipeline::placeJigsaw(const std::string& pool, const std::string& target, int depth, const std::array<int, 3>& at, const ChunkReader& read, std::vector<DecorationRegion::Write>& out,
-                                std::string& error) const {
+                                std::string& error, bool keepJigsaws) const {
     GeneratorStructureContext context(*impl_->generator);
-    const auto start = impl_->structures->jigsawAt(pool, target, depth, at, context);
+    const auto start = impl_->structures->jigsawAt(pool, target, depth, at, context, keepJigsaws);
     error = "commands.place.jigsaw.failed";
     return start && placeStarted(*start, nullptr, read, out, error);
 }

@@ -618,6 +618,17 @@ void test_tick_queue() {
     q.tick(run);
     CHECK((ran == std::vector<int>{3, 2, 1, 3}) && q.size() == 0);
     CHECK(q.schedule({3, 0, 0}, falcon::TickQueue::kRedstone, 1));  // (free again once it ran)
+    // Those of a chunk that is not in wait for it, and run in their order in the first tick after it is back.
+    falcon::TickQueue away;
+    ran.clear();
+    CHECK(away.schedule({40, 0, 0}, falcon::TickQueue::kRedstone, 1) && away.schedule({41, 0, 0}, falcon::TickQueue::kRedstone, 1, -3) && away.schedule({1, 0, 0}, falcon::TickQueue::kRedstone, 1));
+    bool in = false;
+    const auto loaded = [&](int x, int) { return in || x < 32; };
+    for (int i = 0; i < 30; ++i) away.tick(run, loaded);
+    CHECK(ran == std::vector<int>{1} && away.size() == 2 && away.hasScheduled({40, 0, 0}, falcon::TickQueue::kRedstone));
+    in = true;
+    away.tick(run, loaded);
+    CHECK((ran == std::vector<int>{1, 41, 40}) && away.size() == 0);
 }
 
 // The world border: a square round its centre; set over time it moves a step a tick; it survives NBT.
@@ -724,9 +735,48 @@ void test_world_edit() {
     const auto first = falcon::backupWorld(world, dir / "backups", "t");
     const auto second = falcon::backupWorld(world, dir / "backups", "t");
     CHECK(first && second && *first != *second);
-    CHECK(first && std::filesystem::file_size(dir / "backups" / *first / "sub" / "a.bin", ec) == 3);
+    const auto zip = first ? falcon::ZipArchive::open(dir / "backups" / *first) : std::nullopt;
+    const std::string inZip = world.filename().string() + "/";
+    CHECK(zip && zip->readText(inZip + "sub/a.bin") == "abc" && zip->contains(inZip + "level.dat") && !zip->contains(inZip + "session.lock"));
     CHECK(std::filesystem::file_size(world / "sub" / "a.bin", ec) == 3);
     CHECK(!falcon::backupWorld(dir / "saves" / "none", dir / "backups", "t") && !falcon::renameWorld(dir / "saves" / "none", "x"));
+    std::filesystem::remove_all(dir, ec);
+}
+
+// What Create World's More tab and Customise set: through level.dat and back, and Superflat's layers in the chunks.
+void test_world_customising() {
+    const auto known = [](const std::string& block) { return falcon::blockRegistry().find(block).has_value(); };
+    const std::string text = "minecraft:bedrock,20*minecraft:stone,minecraft:sand;minecraft:desert";
+    const falcon::FlatSettings flat = falcon::FlatSettings::parse(text, known);
+    CHECK(flat.text() == text && flat.height() == 22);
+    CHECK(falcon::FlatSettings::parse("bedrock,2*nothing_like_it;desert", known).layers.empty());
+    CHECK(falcon::FlatSettings::parse("500*stone", known).height() == falcon::FlatSettings::kMostBlocks);
+
+    const falcon::TerrainGenerator made(1, falcon::TerrainStyle::Flat, &flat);
+    const auto chunk = made.generate(0, 0);
+    CHECK(chunk->at(3, falcon::kMinY, 3) == falcon::blockRegistry().find("bedrock") && chunk->at(3, falcon::kMinY + 20, 3) == falcon::blockRegistry().find("stone"));
+    CHECK(chunk->at(3, falcon::kMinY + 21, 3) == falcon::blockRegistry().find("sand") && chunk->at(3, falcon::kMinY + 22, 3) == falcon::Block::Air);
+    CHECK(made.findSpawn().y == falcon::kMinY + 22.0);
+
+    std::error_code ec;
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "falcon_customising";
+    std::filesystem::remove_all(dir, ec);
+    std::filesystem::create_directories(dir / "packs" / "one");
+    std::ofstream(dir / "packs" / "one" / "pack.mcmeta") << "{}";
+    falcon::NewWorldSettings s;
+    s.name = "a", s.type = falcon::NewWorldType::Superflat, s.flat = text, s.tradeRebalance = true;
+    s.gameRules["keep_inventory"] = "true";
+    s.dataPacks.push_back(dir / "packs" / "one");
+    std::string error;
+    CHECK(falcon::createWorldFolder(dir / "saves", "a", s, 5, 0, error));
+    const auto info = falcon::readLevelInfo(dir / "saves" / "a");
+    CHECK(info && info->flat == text && info->tradeRebalance && info->gameRules.at("keep_inventory") == "true");
+    const auto again = falcon::readWorldSettings(dir / "saves" / "a");
+    CHECK(again && again->flat == text && again->tradeRebalance && again->gameRules == s.gameRules && again->dataPacks.size() == 1);
+    s.type = falcon::NewWorldType::SingleBiome, s.singleBiome = "minecraft:desert";
+    CHECK(falcon::createWorldFolder(dir / "saves", "b", s, 5, 0, error));
+    const auto one = falcon::readLevelInfo(dir / "saves" / "b");
+    CHECK(one && one->preset == "minecraft:single_biome_surface" && one->singleBiome == "minecraft:desert" && one->flat.empty());
     std::filesystem::remove_all(dir, ec);
 }
 

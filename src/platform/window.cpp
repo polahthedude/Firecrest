@@ -326,6 +326,7 @@ void Window::takeCursorDelta(double& dx, double& dy) {
 }
 
 bool Window::focused() const { return glfwGetWindowAttrib(handle_, GLFW_FOCUSED) == GLFW_TRUE; }
+bool Window::minimized() const { return glfwGetWindowAttrib(handle_, GLFW_ICONIFIED) == GLFW_TRUE; }
 
 void Window::setIconFromExecutable() {
 #ifdef _WIN32

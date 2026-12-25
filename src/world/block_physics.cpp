@@ -269,21 +269,25 @@ bool BlockPhysics::crackIce(int x, int y, int z) {
     }
     if (brittle && host_.destroyBlock) host_.destroyBlock(x, y, z);
     else if (host_.setBlock) host_.setBlock(x, y, z, brittle ? Block::Air : registry_.with(registry_.find("water").value_or(Block::Air), "level", "0"));
-    if (!brittle && host_.setBlock) {  // FrostedIceBlock.neighborChanged: one by it that has fewer than two frosted neighbours left melts at once
-        // ponytail: only when ice melts, not when a player breaks it
-        static constexpr int kSides[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
-        const auto frosted = [&](int ix, int iy, int iz) { return registry_.type(block(ix, iy, iz)).name == "frosted_ice"; };
-        for (const auto& s : kSides) {
-            const int nx = x + s[0], ny = y + s[1], nz = z + s[2];
-            if (!frosted(nx, ny, nz)) continue;
-            int left = 0;
-            for (const auto& t : kSides) left += frosted(nx + t[0], ny + t[1], nz + t[2]);
-            if (left >= 2) continue;
-            host_.setBlock(nx, ny, nz, registry_.with(block(nx, ny, nz), "age", "3"));
-            (void)crackIce(nx, ny, nz);
-        }
-    }
+    if (!brittle) frostedIceGone(x, y, z);
     return true;
+}
+
+// FrostedIceBlock.neighborChanged: frosted ice by a piece that has gone (melted, or broken by a player) that has fewer than two frosted neighbours
+// left melts at once.
+void BlockPhysics::frostedIceGone(int x, int y, int z) {
+    if (!host_.setBlock) return;
+    static constexpr int kSides[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+    const auto frosted = [&](int ix, int iy, int iz) { return registry_.type(block(ix, iy, iz)).name == "frosted_ice"; };
+    for (const auto& s : kSides) {
+        const int nx = x + s[0], ny = y + s[1], nz = z + s[2];
+        if (!frosted(nx, ny, nz)) continue;
+        int left = 0;
+        for (const auto& t : kSides) left += frosted(nx + t[0], ny + t[1], nz + t[2]);
+        if (left >= 2) continue;
+        host_.setBlock(nx, ny, nz, registry_.with(block(nx, ny, nz), "age", "3"));
+        (void)crackIce(nx, ny, nz);
+    }
 }
 
 void BlockPhysics::crackIceRound(int x, int y, int z, int delay) {
@@ -581,7 +585,7 @@ void BlockPhysics::fireTick(int x, int y, int z) {
     }
     const Block below = block(x, y - 1, z);
     const std::string& belowName = registry_.type(below).name;
-    const bool infiniburn = belowName == "netherrack" || belowName == "magma_block";  // #ns:infiniburn_overworld
+    const bool infiniburn = belowName == "netherrack" || belowName == "magma_block" || (belowName == "bedrock" && host_.inTheEnd && host_.inTheEnd());  // #infiniburn_overworld, _end
     const int age = std::atoi(std::string(registry_.get(state, "age")).c_str());
     if (!infiniburn && host_.rainingAt) {  // FireBlock.tick: rain on it or beside it puts it out, the older the likelier
         const bool nearRain = host_.rainingAt(x, y, z) || host_.rainingAt(x - 1, y, z) || host_.rainingAt(x + 1, y, z) || host_.rainingAt(x, y, z - 1) || host_.rainingAt(x, y, z + 1);

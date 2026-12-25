@@ -86,6 +86,7 @@ const std::array<KeyMappingInfo, kKeyMappingCount> kMappings = {{
     {"key.use", Cat::Gameplay, M(GLFW_MOUSE_BUTTON_RIGHT)},
 
     {"key.drop", Cat::Inventory, K(GLFW_KEY_Q)},
+    {"key.repeatRecipeOrTrade", Cat::Inventory, K(GLFW_KEY_R)},
     {"key.hotbar.1", Cat::Inventory, K(GLFW_KEY_1)},
     {"key.hotbar.2", Cat::Inventory, K(GLFW_KEY_2)},
     {"key.hotbar.3", Cat::Inventory, K(GLFW_KEY_3)},

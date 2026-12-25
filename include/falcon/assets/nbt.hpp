@@ -52,6 +52,9 @@ struct NbtTag {
 // to gzipStored() for a file the game accepts (level.dat, servers.dat's sibling .dat files).
 [[nodiscard]] std::vector<unsigned char> serializeNbt(const NbtTag& root, std::string_view rootName = "");
 
+// The CRC-32 that gzip and zip files carry; `before`: that of the bytes that came first.
+[[nodiscard]] std::uint32_t crc32(const std::vector<unsigned char>& data, std::uint32_t before = 0);
+
 // Wraps `data` in a gzip stream made of stored (uncompressed) deflate blocks. It is a valid gzip file
 // for any reader (including Java's GZIPInputStream) and needs no compressor.
 [[nodiscard]] std::vector<unsigned char> gzipStored(const std::vector<unsigned char>& data);

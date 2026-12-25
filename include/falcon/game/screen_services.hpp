@@ -53,6 +53,8 @@ struct ScreenServices {
     std::shared_ptr<net::Accounts> accounts;
     // Joins the server at this address ("host" or "host:port"): the main loop starts the session between frames.
     std::function<void(const std::string& address)> joinServer;
+    // The game's own files (assets/ and data/), for menus that read them before a world is open.
+    std::filesystem::path dataRoot;
 };
 
 // The name and the uuid of the account that is chosen (call it when that changed).

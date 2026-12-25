@@ -46,6 +46,7 @@ struct Texture {
     int levels = 1;             // mip levels it has room for: each after the one before in the same buffer, GX's layout (a level is at least one tile)
     unsigned filled = 1;        // which levels have had pixels (bit per level)
     int maxLevel = 1000;        // TEXTURE_MAX_LEVEL (the Mipmap Levels option)
+    int anisotropy = 1;         // TEXTURE_MAX_ANISOTROPY (Texture Filtering)
     // A big picture changed a part at a time (the item icons' atlas): Dolphin's texture cache (its default, "fast" accuracy) checks 128
     // samples of a picture for changes, and a new 32 x 32 icon in a 1024 x 256 atlas mostly went unseen: the icon was not drawn until
     // something else changed it. Such a picture lives in a block with room to slide: changed, it moves 32 bytes along before its next
@@ -313,6 +314,7 @@ void setParameter(Texture& t, GLenum name, GLint value) {
     if (name == TEXTURE_WRAP_S) t.repeatS = value == static_cast<GLint>(REPEAT);
     if (name == TEXTURE_WRAP_T) t.repeatT = value == static_cast<GLint>(REPEAT);
     if (name == TEXTURE_MAX_LEVEL) t.maxLevel = value;
+    if (name == TEXTURE_MAX_ANISOTROPY) t.anisotropy = value;
 }
 void APIENTRY texParameteri(GLenum target, GLenum name, GLint value) {
     if (target == TEXTURE_2D) setParameter(textures[bound[activeUnit]], name, value);
@@ -885,7 +887,9 @@ bool loadTexture(Texture& t) {
                   mips > 1 ? GX_TRUE : GX_FALSE);
     const u8 filter = t.linear ? GX_LINEAR : GX_NEAR;
     // With mip levels: the game's NEAREST_MIPMAP_LINEAR (texels nearest, the two levels blended).
-    GX_InitTexObjLOD(&obj, mips > 1 ? (t.linear ? GX_LIN_MIP_LIN : GX_NEAR_MIP_LIN) : filter, filter, 0, static_cast<f32>(mips - 1), 0, GX_FALSE, GX_FALSE, GX_ANISO_1);
+    const bool slanted = mips > 1 && t.anisotropy > 1;  // (Texture Filtering Anisotropic: GX has 2x and 4x, with its smoothest filter only)
+    GX_InitTexObjLOD(&obj, mips > 1 ? (t.linear || slanted ? GX_LIN_MIP_LIN : GX_NEAR_MIP_LIN) : filter, filter, 0, static_cast<f32>(mips - 1), 0, GX_FALSE, GX_FALSE,
+                     !slanted ? GX_ANISO_1 : t.anisotropy > 2 ? GX_ANISO_4 : GX_ANISO_2);
     if (texturesChanged) {
         GX_InvalidateTexAll();
         texturesChanged = false;
@@ -1440,11 +1444,10 @@ void loadViewProjection(const float* m) {
     };
     float r0[4], r1[4], r2[4], r3[4];
     row(0, r0), row(1, r1), row(2, r2), row(3, r3);
-    if (r3[0] == 0.0f && r3[1] == 0.0f && r3[2] == 0.0f) {  // no perspective: the identity, for what comes already projected (the End portals)
+    if (r3[0] == 0.0f && r3[1] == 0.0f && r3[2] == 0.0f) {  // no perspective: a model in a screen, or the identity, for what comes already projected (the End portals)
         cameraLoaded = true;
-        Mtx identity;
-        guMtxIdentity(identity);
-        GX_LoadPosMtxImm(identity, GX_PNMTX0);
+        for (int c = 0; c < 4; ++c) cameraView[0][c] = r0[c], cameraView[1][c] = r1[c], cameraView[2][c] = r2[c];
+        GX_LoadPosMtxImm(cameraView, GX_PNMTX0);
         Mtx44 projection{};
         projection[0][0] = projection[1][1] = projection[3][3] = 1.0f;
         projection[2][2] = 0.5f, projection[2][3] = -0.5f;  // (GL's depth, -1 to 1, as GX's, -1 to 0: the same depth as loadCamera's)
@@ -1638,6 +1641,19 @@ void drawWorld(const Program& p, GLsizei count, GLenum type, const void* offset,
                 GX_SetTevAlphaIn(GX_TEVSTAGE1, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, GX_CA_APREV);
                 GX_SetTevColorOp(GX_TEVSTAGE1, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV);
                 GX_SetTevAlphaOp(GX_TEVSTAGE1, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV);
+            }
+            if (const float* fade = value("uFade"); fade != nullptr && fade[0] < 1.0f && fogColor != nullptr) {  // Chunk Fade: from the fog's colour to its own, in a stage of its own
+                const u8 stage = lit ? GX_TEVSTAGE1 + 1 : GX_TEVSTAGE1, k = static_cast<u8>(std::clamp(fade[0], 0.0f, 1.0f) * 255.0f);
+                const auto part = [&](int i) { return static_cast<u8>(std::clamp(fogColor[i], 0.0f, 1.0f) * 255.0f); };
+                GX_SetNumTevStages(static_cast<u8>(lit ? 3 : 2));
+                GX_SetTevOrder(stage, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLORNULL);
+                GX_SetTevColor(GX_TEVREG0, GXColor{part(0), part(1), part(2), 255});
+                GX_SetTevKColor(GX_KCOLOR0, GXColor{k, k, k, k});
+                GX_SetTevKColorSel(stage, GX_TEV_KCSEL_K0);
+                GX_SetTevColorIn(stage, GX_CC_C0, GX_CC_CPREV, GX_CC_KONST, GX_CC_ZERO);
+                GX_SetTevAlphaIn(stage, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, GX_CA_APREV);
+                GX_SetTevColorOp(stage, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV);
+                GX_SetTevAlphaOp(stage, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV);
             }
             GX_SetVtxDesc(GX_VA_TEX1, GX_DIRECT);
             worldOffset = where;

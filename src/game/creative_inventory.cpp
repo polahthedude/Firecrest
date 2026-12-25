@@ -94,7 +94,7 @@ void CreativeInventory::refreshItems() {
     } else if (tab_->type == CreativeTabType::Category) {
         for (const CreativeEntry& e : tab_->entries) items.push_back(e.stack);
     }
-    // (the saved hotbars of the "Saved Hotbars" tab are not kept: it lists nothing)
+    if (tab_->type == CreativeTabType::Hotbar && savedHotbars) items = savedHotbars();
     picker_.setItems(std::move(items));
     scrollOffs_ = 0.0f;
 }
@@ -190,6 +190,7 @@ void CreativeInventory::slotClicked(const SlotView* view, int slotId, int button
     if (type != ClickType::QuickCraft && slot != nullptr && slot->container == &picker_.palette()) {
         ItemStack& carried = menu.carried();
         const ItemStack slotItem = slot->getItem();
+        if (slotItem.components.find("creative_slot_lock") != std::string::npos) return;  // (the paper that says how a hotbar is saved)
         if (type == ClickType::Swap) {  // a number key over an item of the grid: a full stack goes to that hotbar slot
             if (!slotItem.isEmpty() && button >= 0 && button < Inventory::kSize) inventory.setItem(button, slotItem.copyWithCount(slotItem.maxStackSize()));
             return;

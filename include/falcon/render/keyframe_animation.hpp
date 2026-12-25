@@ -34,6 +34,7 @@ void applyKeyframes(EntityPart& model, const KeyframeAnimation& animation, float
 #define FALCON_KEYFRAME_ANIMATIONS(X) \
     X(kArmadilloRollOut, "ArmadilloAnimation.ARMADILLO_ROLL_OUT") \
     X(kArmadilloRollUp, "ArmadilloAnimation.ARMADILLO_ROLL_UP") \
+    X(kArmadilloPeek, "ArmadilloAnimation.ARMADILLO_PEEK") \
     X(kArmadilloWalk, "ArmadilloAnimation.ARMADILLO_WALK") \
     X(kBatFlying, "BatAnimation.BAT_FLYING") \
     X(kBatResting, "BatAnimation.BAT_RESTING") \

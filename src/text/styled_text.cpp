@@ -20,6 +20,7 @@ struct Style {
     bool italic = false;
     bool underlined = false;
     bool strikethrough = false;
+    std::string click{};
 };
 
 constexpr char kHexDigits[] = "0123456789abcdef";
@@ -38,11 +39,11 @@ constexpr NamedColor kNamedColors[] = {
 
 void append(StyledText& out, std::string text, const Style& style) {
     if (text.empty()) return;
-    TextSpan span{std::move(text), style.rgb, style.hasColor, style.bold, style.italic, style.underlined, style.strikethrough};
+    TextSpan span{std::move(text), style.rgb, style.hasColor, style.bold, style.italic, style.underlined, style.strikethrough, style.click};
     if (!out.empty()) {  // merge with the previous run when the style is the same
         TextSpan& last = out.back();
         if (last.hasColor == span.hasColor && (!span.hasColor || last.rgb == span.rgb) && last.bold == span.bold &&
-            last.italic == span.italic && last.underlined == span.underlined && last.strikethrough == span.strikethrough) {
+            last.italic == span.italic && last.underlined == span.underlined && last.strikethrough == span.strikethrough && last.click == span.click) {
             last.text += span.text;
             return;
         }
@@ -64,7 +65,7 @@ void appendWithCodes(StyledText& out, std::string_view text, const Style& base) 
                 append(out, std::move(run), style);
                 run.clear();
                 if (hex != nullptr) {
-                    style = Style{true, kLegacyColors[hex - kHexDigits], false, false, false, false};  // clears styles
+                    style = Style{true, kLegacyColors[hex - kHexDigits], false, false, false, false, base.click};  // clears styles
                 } else if (code == 'l') {
                     style.bold = true;
                 } else if (code == 'm') {
@@ -88,7 +89,7 @@ void appendWithCodes(StyledText& out, std::string_view text, const Style& base) 
 }  // namespace
 
 void appendLegacyFormatted(StyledText& out, std::string_view text, const TextSpan& base) {
-    appendWithCodes(out, text, Style{base.hasColor, base.rgb, base.bold, base.italic, base.underlined, base.strikethrough});
+    appendWithCodes(out, text, Style{base.hasColor, base.rgb, base.bold, base.italic, base.underlined, base.strikethrough, base.click});
 }
 
 namespace {
@@ -130,6 +131,11 @@ void walk(const nlohmann::json& node, const Style& parent, int depth, StyledText
                 }
             }
         }
+        if (const auto click = node.find("click_event"); click != node.end() && click->is_object()) {
+            for (const char* key : {"url", "command", "value"}) {
+                if (const auto value = click->find(key); value != click->end() && value->is_string()) style.click = clickOf(click->value("action", std::string()), value->get<std::string>());
+            }
+        }
         if (const auto text = node.find("text"); text != node.end()) {
             walk(*text, style, depth + 1, out);
         } else if (const auto translate = node.find("translate"); translate != node.end() && translate->is_string()) {
@@ -142,6 +148,12 @@ void walk(const nlohmann::json& node, const Style& parent, int depth, StyledText
 }
 
 }  // namespace
+
+std::string clickOf(std::string_view action, std::string_view value) {
+    const bool web = action == "open_url" && (value.starts_with("https://") || value.starts_with("http://"));
+    if (!web && action != "run_command" && action != "suggest_command" && action != "copy_to_clipboard") return {};  // ponytail: no change_page (books), show_dialog or custom
+    return std::string(action) + ":" + std::string(value);
+}
 
 std::string plainText(const StyledText& styled) {
     std::string out;
@@ -182,7 +194,7 @@ std::vector<StyledText> wrapStyledText(const TextMeasure& measure, const StyledT
         StyledText& line = lines.back();
         if (!line.empty() && line.back().hasColor == span.hasColor && line.back().rgb == span.rgb && line.back().bold == span.bold &&
             line.back().italic == span.italic && line.back().underlined == span.underlined &&
-            line.back().strikethrough == span.strikethrough) {
+            line.back().strikethrough == span.strikethrough && line.back().click == span.click) {
             line.back().text += span.text;
         } else {
             line.push_back(std::move(span));

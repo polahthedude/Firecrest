@@ -14,8 +14,10 @@ int fl(double v) { return static_cast<int>(std::floor(v)); }
 const char* dimensionPath(int dimension) { return dimension == 1 ? "the_nether" : dimension == 2 ? "the_end" : "overworld"; }
 std::string plain(std::string_view id) { return std::string(id.starts_with("minecraft:") ? id.substr(10) : id); }
 
+}  // namespace
+
 // The entity type a shot is (ProjectileUtil's names, in Falcon one struct).
-const char* shotType(const Projectile& p) {
+const char* session::shotType(const Projectile& p) {
     switch (p.kind) {
         case Projectile::Kind::Arrow: return !p.item.isEmpty() ? "trident" : p.spectral ? "spectral_arrow" : "arrow";
         case Projectile::Kind::SmallFireball: return "small_fireball";
@@ -32,7 +34,6 @@ const char* shotType(const Projectile& p) {
         default: return "";
     }
 }
-}  // namespace
 
 // Whether some advancement still waits for a trigger: asked before facts are gathered for it.
 bool GameSession::advancementWaits(std::string_view trigger) {
@@ -125,6 +126,10 @@ void GameSession::blowFacts(AdvancementContext& c, const std::string& path) {
 void GameSession::mobAdvancement(const char* event, const Mob& m, const std::string& subject, float amount) {
     const std::string_view what = event;
     if (what == "bred_animals") addStat("custom/animals_bred");
+    if (what == "player_killed_entity" && (m.species->traits & (kMobCart | kMobBoat | kMobCushion | kMobStand)) == 0) {  // (Player.awardKillScore: shots count as well)
+        addStat("custom/mob_kills");
+        addStat("killed/" + std::string(m.species->id));
+    }
     if (what == "player_killed_entity" && advancementWaits("kill_mob_near_sculk_catalyst")) {  // (SculkCatalystBlockEntity's listener: 8 blocks)
         bool near = false;
         for (int dx = -8; dx <= 8 && !near; ++dx) {

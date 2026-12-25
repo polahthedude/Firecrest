@@ -563,6 +563,7 @@ void BlockModels::uploadPending() {
         while (capacity < static_cast<int>(layerMips_.size())) capacity *= 2;
         array_ = TextureArray2D(tile_, capacity);
         array_.setMaxLevel(mipmapLevels_);
+        array_.setAnisotropy(anisotropy_);
         arrayCapacity_ = capacity;
         uploaded_ = 0;
     }
@@ -593,6 +594,12 @@ void BlockModels::animate(double ticks) {
 }
 
 void BlockModels::bindTextures(unsigned unit) const { array_.bind(unit); }
+
+void BlockModels::setAnisotropy(int samples) {
+    if (samples == anisotropy_) return;
+    anisotropy_ = samples;
+    array_.setAnisotropy(samples);
+}
 
 void BlockModels::setMipmapLevels(int levels) {
     if (levels == mipmapLevels_) return;
@@ -1201,7 +1208,7 @@ bool BlockModels::blockEntityParts(const BlockType& type, Block block, StateRend
         if (!pose) {
             models.emplace_back("minecraft:conduit#shell", "entity/conduit/base");
             post = mat34Translate(0.5, 0.5, 0.5);
-        } else {  // ponytail: no wind round it (its 22 frames would take a texture layer each)
+        } else {  // (the wind round it: Particles::renderConduitWind)
             const double a = -0.0375 * pose->conduitTime, c = std::cos(a), s = std::sin(a), len = std::sqrt(1.5), x = 0.5 / len, y = 1.0 / len, z = x, t = 1.0 - c;
             const Mat34 turn{t * x * x + c, t * x * y - s * z, t * x * z + s * y, 0, t * x * y + s * z, t * y * y + c, t * y * z - s * x, 0, t * x * z - s * y, t * y * z + s * x, t * z * z + c, 0};
             const double wave = std::sin(pose->conduitTime * 0.1) / 2.0 + 0.5;
@@ -1650,44 +1657,59 @@ void BlockModels::setBiomes(const worldgen::BiomeRegistry* biomes) {
 
 bool BlockModels::fillTints(const std::shared_ptr<const BiomeGrid>* biomes, int originX, int originY, int originZ, TintGrid& out) const {
     if (biomeColors_.empty() || biomes == nullptr || !biomes[4]) return false;
-    constexpr int kRadius = 2;  // the game's default biome blend: a 5 x 5 average
+    // Biome Blend: the average of the (2 r + 1) x (2 r + 1) columns round each. Every column's colours once, then sums along x and along z.
+    const int radius = biomeBlend_.load(), wide = 16 + 2 * radius, side = 2 * radius + 1;
+    const unsigned count = static_cast<unsigned>(side * side);
     const int y = originY + 8;
     const worldgen::BiomeTemperatureNoise& noise = worldgen::BiomeTemperatureNoise::instance();
-    for (int z = 0; z < 16; ++z) {
-        for (int x = 0; x < 16; ++x) {
-            unsigned grass[3] = {}, foliage[3] = {}, dry[3] = {}, water[3] = {};
-            int count = 0;
-            for (int dz = -kRadius; dz <= kRadius; ++dz) {
-                for (int dx = -kRadius; dx <= kRadius; ++dx) {
-                    const int bx = x + dx, bz = z + dz;
-                    const std::shared_ptr<const BiomeGrid>& grid = biomes[(((bx >> 4) + 1) + 3 * ((bz >> 4) + 1))] ? biomes[(((bx >> 4) + 1) + 3 * ((bz >> 4) + 1))] : biomes[4];
-                    const std::size_t id = grid->at(bx & 15, y, bz & 15);
-                    const BiomeColor& c = id < biomeColors_.size() ? biomeColors_[id] : biomeColors_[0];
-                    std::uint32_t g = c.grass;
-                    if (c.grassModifier == static_cast<std::uint8_t>(worldgen::GrassColorModifier::DarkForest)) {
-                        g = ((g & 0xFEFEFE) + 0x28340A) >> 1;
-                    } else if (c.grassModifier == static_cast<std::uint8_t>(worldgen::GrassColorModifier::Swamp)) {
-                        const double n = noise.biomeInfo((originX + bx) * 0.0225, (originZ + bz) * 0.0225);
-                        g = n < -0.1 ? 0x4C763Cu : 0x6A7039u;
-                    }
-                    for (int k = 0; k < 3; ++k) {
-                        const int shift = 16 - 8 * k;
-                        grass[k] += (g >> shift) & 0xFF;
-                        foliage[k] += (c.foliage >> shift) & 0xFF;
-                        dry[k] += (c.dry >> shift) & 0xFF;
-                        water[k] += (c.water >> shift) & 0xFF;
-                    }
-                    ++count;
+    using Sums = std::array<std::uint16_t, 12>;  // grass, foliage, dry foliage, water: r, g, b (225 x 255 fits)
+    static_assert(225 * 255 <= 65535);
+    std::array<Sums, 30 * 30> all;
+    const auto column = [&](int x, int z) -> Sums& { return all[static_cast<std::size_t>(z * wide + x)]; };
+    for (int z = 0; z < wide; ++z) {
+        for (int x = 0; x < wide; ++x) {
+            const int bx = x - radius, bz = z - radius;
+            const std::shared_ptr<const BiomeGrid>& near = biomes[(((bx >> 4) + 1) + 3 * ((bz >> 4) + 1))];
+            const std::size_t id = (near ? near : biomes[4])->at(bx & 15, y, bz & 15);
+            const BiomeColor& c = id < biomeColors_.size() ? biomeColors_[id] : biomeColors_[0];
+            std::uint32_t g = c.grass;
+            if (c.grassModifier == static_cast<std::uint8_t>(worldgen::GrassColorModifier::DarkForest)) {
+                g = ((g & 0xFEFEFE) + 0x28340A) >> 1;
+            } else if (c.grassModifier == static_cast<std::uint8_t>(worldgen::GrassColorModifier::Swamp)) {
+                const double n = noise.biomeInfo((originX + bx) * 0.0225, (originZ + bz) * 0.0225);
+                g = n < -0.1 ? 0x4C763Cu : 0x6A7039u;
+            }
+            Sums& s = column(x, z);
+            const std::uint32_t colors[4] = {g, c.foliage, c.dry, c.water};
+            for (std::size_t k = 0; k < 12; ++k) s[k] = static_cast<std::uint16_t>((colors[k / 3] >> (16 - 8 * (k % 3))) & 0xFF);
+        }
+    }
+    const auto slide = [&](bool alongX, int lines) {  // each place becomes the sum of itself and the side - 1 after it
+        for (int line = 0; line < lines; ++line) {
+            const auto at = [&](int i) -> Sums& { return alongX ? column(i, line) : column(line, i); };
+            Sums sum{};
+            for (int i = 0; i < side - 1; ++i) for (std::size_t k = 0; k < 12; ++k) sum[k] = static_cast<std::uint16_t>(sum[k] + at(i)[k]);
+            for (int i = 0; i < 16; ++i) {
+                const Sums first = at(i);
+                for (std::size_t k = 0; k < 12; ++k) {
+                    sum[k] = static_cast<std::uint16_t>(sum[k] + (side == 1 ? first[k] : at(i + side - 1)[k]));
+                    at(i)[k] = sum[k];
+                    sum[k] = static_cast<std::uint16_t>(sum[k] - first[k]);
                 }
             }
-            const auto pack = [count](const unsigned (&s)[3]) {
-                return ((s[0] / static_cast<unsigned>(count)) << 16) | ((s[1] / static_cast<unsigned>(count)) << 8) | (s[2] / static_cast<unsigned>(count));
-            };
+        }
+    };
+    slide(true, wide);
+    slide(false, 16);
+    for (int z = 0; z < 16; ++z) {
+        for (int x = 0; x < 16; ++x) {
+            const Sums& s = column(x, z);
+            const auto pack = [&](std::size_t k) { return ((s[k] / count) << 16) | ((s[k + 1] / count) << 8) | (s[k + 2] / count); };
             const std::size_t i = static_cast<std::size_t>(z * 16 + x);
-            out.grass[i] = pack(grass);
-            out.foliage[i] = pack(foliage);
-            out.dryFoliage[i] = pack(dry);
-            out.water[i] = pack(water);
+            out.grass[i] = pack(0);
+            out.foliage[i] = pack(3);
+            out.dryFoliage[i] = pack(6);
+            out.water[i] = pack(9);
         }
     }
     return true;

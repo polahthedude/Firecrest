@@ -303,69 +303,6 @@ void test_item_names_real(const std::filesystem::path& assetsRoot) {
     CHECK(language.get("container.crafting") == "Crafting" && language.get("inventory.binSlot") == "Destroy Item");
 }
 
-// The player in the inventory screens: the real player model, the default skin, turned towards the mouse (PlayerPreview).
-void test_player_preview_real(const std::filesystem::path& assetsRoot) {
-    ResourceManager resources(assetsRoot);
-    std::string error;
-    const auto preview = PlayerPreview::create(resources, assetsRoot.parent_path(), error);
-    CHECK(preview != nullptr);
-    if (!preview) {
-        std::printf("  player preview failed: %s\n", error.c_str());
-        return;
-    }
-    // The survival inventory's box: (26, 8)-(75, 78) at scale 30; the mouse straight below the middle of the box.
-    PlayerPreview::View view;
-    view.x0 = 26;
-    view.y0 = 8;
-    view.x1 = 75;
-    view.y1 = 78;
-    view.guiScale = 2;
-    view.scale = 30.0f;
-    view.mouseX = 50.5f;
-    view.mouseY = 43.0f;
-    const Image image = preview->render(view);
-    CHECK(image.width == 98 && image.height == 140);
-    // Where the figure is: the rows and columns that have a pixel.
-    int top = image.height, bottom = -1, left = image.width, right = -1, solid = 0;
-    for (int y = 0; y < image.height; ++y) {
-        for (int x = 0; x < image.width; ++x) {
-            if (image.alphaAt(x, y) == 0) continue;
-            ++solid;
-            top = std::min(top, y);
-            bottom = std::max(bottom, y);
-            left = std::min(left, x);
-            right = std::max(right, x);
-        }
-    }
-    CHECK(solid > 3000);
-    // A player is 1.8 blocks tall (the model 1.875 with the head): 30 GUI units a block, 2 pixels a unit, between the top and the feet of
-    // the box, in the middle of it, and the arms are about 1.0 block (60 pixels) apart: 16 model pixels * 0.9375.
-    CHECK(top > 0 && bottom < image.height - 1);
-    CHECK(bottom - top > 105 && bottom - top < 125);
-    CHECK(std::abs((left + right) / 2 - image.width / 2) <= 6);
-    CHECK(right - left > 35 && right - left < 70);
-    // The picture is the skin: the head's face is skin coloured, the shirt is the default Steve's cyan.
-    const int midX = (left + right) / 2;
-    const auto at = [&](int x, int y) { return &image.rgba[(static_cast<std::size_t>(y) * static_cast<std::size_t>(image.width) + static_cast<std::size_t>(x)) * 4]; };
-    const unsigned char* shirt = at(midX, top + (bottom - top) * 55 / 100);
-    CHECK(shirt[3] == 255 && shirt[2] > shirt[0] && shirt[1] > shirt[0]);  // blue-green: more green and blue than red
-    // Turning the mouse to the right moves the head's nose that way: the picture changes, and mirrors the other way.
-    PlayerPreview::View right2 = view, left2 = view;
-    right2.mouseX = 120.0f;
-    left2.mouseX = -20.0f;
-    const Image a = preview->render(right2), b = preview->render(left2);
-    CHECK(a.rgba != image.rgba && b.rgba != image.rgba && a.rgba != b.rgba);
-    // Skin options: without the hat and jacket there are fewer pixels.
-    PlayerPreview::View bare = view;
-    bare.parts = {false, false, false, false, false, false, false};
-    const Image plain = preview->render(bare);
-    int plainSolid = 0;
-    for (int y = 0; y < plain.height; ++y) {
-        for (int x = 0; x < plain.width; ++x) plainSolid += plain.alphaAt(x, y) != 0 ? 1 : 0;
-    }
-    CHECK(plainSolid > 0 && plainSolid < solid);
-}
-
 void test_item_icons_real(const std::filesystem::path& assetsRoot, const std::shared_ptr<const BlockRegistry>& blocks) {
     ResourceManager resources(assetsRoot);
     BlockModels models(resources, *blocks);

@@ -21,6 +21,7 @@ public:
     bool keyPressed(int key, int mods) override;
     void charTyped(unsigned int codePoint) override;
     bool mouseScrolled(double x, double y, double dy) override;
+    bool mouseClicked(double x, double y, int button) override;
 
     // The world keeps running behind the chat, and the player cannot steer (the chat is not InGameScreen).
     [[nodiscard]] bool keepsWorldTicking() const override { return true; }
@@ -35,6 +36,8 @@ protected:
 
 private:
     void send();
+    void follow(const std::string& click);  // a click event of the chat (TextSpan::click)
+    void setInput(const std::string& text);
     void setFromHistory(int delta);
     // Works out the suggestions, the usage and the error for the command being typed (after every change of the text or the caret).
     void refreshCommand();
@@ -58,7 +61,7 @@ private:
     std::string commandError_;
     int selected_ = 0;
     int firstShown_ = 0;
-    bool hidden_ = false;  // Esc closed the list until the text changes
+    bool hidden_ = false;  // put away until the text changes, or (Command Suggestions off) until Tab
     bool inBed_ = false;
 };
 

@@ -100,6 +100,10 @@ void GameSession::stashDimension() {
         dim.mobs.put("Redstone", *o.get("parts"));
         dim.mobs.put("BlockTicks", *o.get("ticks"));
     }
+    if (!catalysts_.empty()) {
+        if (dim.mobs.type != NbtTag::Type::Compound) dim.mobs = NbtTag::compound();
+        dim.mobs.put("Catalysts", catalystsToNbt());
+    }
     dim.visited = true;
 }
 
@@ -164,9 +168,9 @@ void GameSession::travelTo(int dimension, double x, double y, double z, bool por
     }
     if (dimension == dimension_) return;
     gatewayTrip_ = {};
+    islandSearch_.reset();
     gatewayBeams_.clear();
     dragonRespawn_.reset();
-    pendingSpikes_ = 0;
     exitFrameChecked_ = false;
     if (mount_ != 0 && mountComes_) sendMount(dimension);
     mount_ = 0;
@@ -178,6 +182,7 @@ void GameSession::travelTo(int dimension, double x, double y, double z, bool por
     orbs_.clear();
     blockTicks_.clear();  // (the ticks waiting were the old dimension's places)
     storages_.fromNbt(dim.containers);  // (a dimension not yet visited: none; the list is what stashDimension kept)
+    wantHeadSkins();
     for (const ItemEntity& item : dim.items) itemEntities_.items().push_back(item);
     if (physics_) physics_->reset();
     fluids_.reset();
@@ -190,6 +195,7 @@ void GameSession::travelTo(int dimension, double x, double y, double z, bool por
     }
     if (const NbtTag* o = dim.mobs.type == NbtTag::Type::Compound ? dim.mobs.get("XpOrbs") : nullptr; o != nullptr) orbs_.fromNbt(*o);
     redstoneFromNbt(&dim.mobs);
+    catalystsFromNbt(dim.mobs);
     WorldRenderer::DimensionWorld world;
     world.generator = dim.generator;
     world.decorator = dimension == 0 ? dim.decorator : nullptr;
@@ -235,7 +241,7 @@ void GameSession::completeArrival() {
     if (!arrival_.pending) return;
     arrival_.pending = false;
     const int dimension = arrival_.dimension;
-    if (dimension == 2) {
+    if (dimension == 2 && arrival_.portal) {
         if (!pinnedPose_) placeEndPlatform();  // (a test's --cam keeps its place)
     } else if (arrival_.portal) {
         arriveByPortal(arrival_.x, arrival_.y, arrival_.z);

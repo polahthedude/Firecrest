@@ -108,13 +108,18 @@ std::string numberFormat(const net::NumberFormat& f) {  // (as Scoreboard keeps 
 
 }  // namespace
 
+worldgen::BiomeId GameSession::madeBiomeAt(int x, int y, int z) const {
+    const worldgen::OverworldGenerator* generator = activeGenerator();
+    return generator != nullptr ? generator->biomeAt(x, y, z) : flatWorld_.biome;
+}
+
 const worldgen::BiomeInfo* GameSession::biomeAt(int x, int y, int z) const {
     const worldgen::BiomeRegistry* all = biomes();
     if (all == nullptr) return nullptr;
     if (!remote_) {
         const auto& edits = dims_[static_cast<std::size_t>(dimension_)].edits;
         const int changed = edits ? edits->biome(x >> 2, y >> 2, z >> 2) : -1;  // (/fillbiome)
-        return &all->info(changed >= 0 ? static_cast<worldgen::BiomeId>(changed) : activeGenerator()->biomeAt(x, y, z));
+        return &all->info(changed >= 0 ? static_cast<worldgen::BiomeId>(changed) : madeBiomeAt(x, y, z));
     }
     const Chunk* c = renderer_.level().chunk({chunkOf(x), chunkOf(z)});
     return c != nullptr && c->biomes ? &all->info(c->biomes->at(x & 15, y, z & 15)) : nullptr;
@@ -146,6 +151,7 @@ void GameSession::tickServerEffects() {
     at.airDragModifier = value("air_drag_modifier", base.airDragModifier);
     at.frictionModifier = value("friction_modifier", base.frictionModifier);
     at.bounciness = value("bounciness", base.bounciness);
+    at.scale = std::clamp(value("scale", base.scale), 0.0625, 16.0);
     const double gravity = value("gravity", base.gravity);
     const bool slow = effects_.level("slow_falling") >= 0;
     at.gravity = slow && player_.vy <= 0.0 ? std::min(0.01, gravity) : gravity;
@@ -525,7 +531,7 @@ void GameSession::showServerBlock(int x, int y, int z, Block b) {
     blockEntityReplaced(renderer_.level().block(x, y, z), b, x, y, z);
     renderer_.setBlock(x, y, z, b);
     const std::string& name = registry_->type(b).name;
-    if (name == "beacon") remoteBeacons_.insert({x, y, z});
+    if (name == "beacon" || name == "conduit") remoteBeacons_.insert({x, y, z});
     if (name != "vault") vaults_.erase({x, y, z});
     if (name != "trial_spawner") trialSpawners_.erase({x, y, z});
 }
@@ -612,18 +618,23 @@ void GameSession::wantHeadSkin(BlockStorage& head) {
     }
 }
 
+void GameSession::wantHeadSkins() {
+    for (auto& [pos, storage] : storages_.all()) {
+        if (storage->kind == StorageKind::Skull) wantHeadSkin(*storage);
+    }
+}
+
 void GameSession::resourcesReloaded() {
     if (models_.reload(resources_)) renderer_.reloadChunks();
     itemIcons_.reload();
     hand_.reload();
     std::string error;
-    if (auto fresh = PlayerPreview::create(resources_, resources_.dataRoot(), error)) playerPreview_ = std::move(fresh);
     if (auto fresh = PlayerBodyRenderer::create(resources_, resources_.dataRoot(), error)) body_ = std::move(fresh);
     if (auto fresh = MobRenderer::create(resources_, resources_.dataRoot(), error)) mobs_ = std::move(fresh);
 }
 
-void GameSession::drawWornHead(const ItemStack& worn, const BodyHands& body, int sky, int block) {
-    if (body.hasHead && !worn.isEmpty() && worn.type().armorSlot == EquipSlot::None && worn.type().name != "elytra") hand_.renderOnHead(renderer_, renderer_.viewProjection(), worn, body.head, sky, block);
+void GameSession::drawWornHead(const ItemStack& worn, const BodyHands& body, int sky, int block, const Matrix4f* viewProj) {
+    if (body.hasHead && !worn.isEmpty() && worn.type().armorSlot == EquipSlot::None && worn.type().name != "elytra") hand_.renderOnHead(renderer_, viewProj != nullptr ? *viewProj : renderer_.viewProjection(), worn, body.head, sky, block);
 }
 
 void GameSession::pumpHeadSkins() {
@@ -929,13 +940,6 @@ std::vector<RecipeCollection> GameSession::serverRecipeCollections(RecipeBookTyp
 
 void GameSession::placeServerRecipe(int container, const std::string& id, bool all) {
     if (remote_) remote_->sendPlaceRecipe(container, std::atoi(id.c_str()), all);
-}
-
-void GameSession::serverRecipeShown(const std::string& id) {
-    const auto it = serverRecipes_.find(std::atoi(id.c_str()));
-    if (it == serverRecipes_.end() || (it->second.flags & 2) == 0) return;
-    it->second.flags &= ~2;
-    if (remote_) remote_->sendRecipeSeen(it->first);
 }
 
 void GameSession::setServerScreenHandlers() {

@@ -74,6 +74,7 @@ public:
     std::array<int, 3> position{};
     int rotation = 0, groundLevelDelta = 1;
     bool waterlogging = true;
+    bool keepJigsaws = false;
     std::vector<Junction> junctions;
     [[nodiscard]] const char* id() const override { return "minecraft:jigsaw"; }
     void postProcess(const PieceWorld& w) const override;

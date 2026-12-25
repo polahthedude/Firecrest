@@ -131,13 +131,17 @@ std::vector<ItemStack> bundleContents(const ItemStack& bundle) {
     return out;
 }
 
-int bundleAdd(ItemStack& bundle, ItemStack& other) {
+int bundleRoomFor(const ItemStack& bundle, const ItemStack& other) {
     if (!canGoInBundle(other)) return 0;
-    std::vector<ItemStack> items = bundleContents(bundle);
     int weight = 0;
-    for (const ItemStack& s : items) weight += bundleItemWeight(s) * s.count;
-    const int moved = std::min(other.count, (kBundleWeight - weight) / bundleItemWeight(other));
+    for (const ItemStack& s : bundleContents(bundle)) weight += bundleItemWeight(s) * s.count;
+    return std::max(0, std::min(other.count, (kBundleWeight - weight) / bundleItemWeight(other)));
+}
+
+int bundleAdd(ItemStack& bundle, ItemStack& other) {
+    const int moved = bundleRoomFor(bundle, other);
     if (moved <= 0) return 0;
+    std::vector<ItemStack> items = bundleContents(bundle);
     const auto same = std::find_if(items.begin(), items.end(), [&](const ItemStack& s) { return isSameItemSameComponents(s, other); });
     if (same != items.end()) same->grow(moved);
     else items.push_back(other.copyWithCount(moved));
@@ -342,12 +346,36 @@ void ContainerMenu::doClick(int slotIndex, int button, ClickType type) {
         } else {
             if (slotIndex < 0) return;
             Slot& slot = *slots_[static_cast<std::size_t>(slotIndex)];
-            if (!primary && slot.mayPickup(player_) && slot.hasItem() && slot.getItem().type().name.ends_with("bundle")) {  // BundleItem.overrideStackedOnMe: a right click puts the carried stack in, or with none takes the last one out
-                if (carried_.isEmpty()) {
-                    ItemStack last = bundleTakeLast(slot.getItem());
-                    if (!last.isEmpty()) setCarried(std::move(last));
-                } else {
-                    bundleAdd(slot.getItem(), carried_);
+            const auto isBundle = [](const ItemStack& s) { return !s.isEmpty() && s.type().name.ends_with("bundle"); };
+            // BundleItem.overrideStackedOnOther: with a bundle on the cursor a left click on a stack takes it in, a right click on an empty slot puts
+            // the last stack out there.
+            if (isBundle(carried_) && primary == slot.hasItem()) {
+                if (primary) {
+                    ItemStack taken;
+                    const int fits = slot.mayPickup(player_) ? bundleRoomFor(carried_, slot.getItem()) : 0;
+                    if (fits > 0 && slot.tryRemove(fits, kMax, player_, taken)) {
+                        slot.onTake(player_, taken);
+                        (void)bundleAdd(carried_, taken);
+                        player_.bundleSounds("insert");
+                    } else {
+                        player_.bundleSounds("insert_fail");
+                    }
+                } else if (ItemStack last = bundleTakeLast(carried_); !last.isEmpty()) {
+                    ItemStack rest = slot.safeInsert(last, last.count);
+                    if (rest.isEmpty()) player_.bundleSounds("remove_one");
+                    else (void)bundleAdd(carried_, rest);
+                }
+                slot.setChanged();
+                return;
+            }
+            // overrideOtherStackedOnMe: a left click on a bundle puts the carried stack in it, a right click with nothing takes the last one out.
+            if (isBundle(slot.getItem()) && slot.mayPickup(player_) && primary != carried_.isEmpty()) {
+                if (primary) {
+                    player_.bundleSounds(bundleAdd(slot.getItem(), carried_) > 0 ? "insert" : "insert_fail");
+                    if (carried_.isEmpty()) setCarried(ItemStack());
+                } else if (ItemStack last = bundleTakeLast(slot.getItem()); !last.isEmpty()) {
+                    setCarried(std::move(last));
+                    player_.bundleSounds("remove_one");
                 }
                 slot.setChanged();
                 return;

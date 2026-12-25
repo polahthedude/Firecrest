@@ -84,6 +84,13 @@ void TextureArray2D::setMaxLevel(int levels) {
     gl::TexParameteri(gl::TEXTURE_2D_ARRAY, gl::TEXTURE_MAX_LEVEL, std::clamp(levels, 0, mipLevelCount(size_) - 1));
 }
 
+void TextureArray2D::setAnisotropy(int samples) {
+    if (id_ == 0) return;
+    gl::BindTexture(gl::TEXTURE_2D_ARRAY, id_);
+    gl::TexParameteri(gl::TEXTURE_2D_ARRAY, gl::TEXTURE_MIN_FILTER, static_cast<gl::GLint>(samples > 1 ? gl::LINEAR_MIPMAP_LINEAR : gl::NEAREST_MIPMAP_LINEAR));
+    gl::TexParameteri(gl::TEXTURE_2D_ARRAY, gl::TEXTURE_MAX_ANISOTROPY, std::max(1, samples));  // (a driver takes at most what it can)
+}
+
 void TextureArray2D::bind(unsigned unit) const {
     gl::ActiveTexture(gl::TEXTURE0 + unit);
     gl::BindTexture(gl::TEXTURE_2D_ARRAY, id_);

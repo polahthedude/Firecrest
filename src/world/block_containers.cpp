@@ -61,7 +61,11 @@ int storageSlotCount(StorageKind kind) {
         case StorageKind::Spawner:
         case StorageKind::PotentSulfur:
         case StorageKind::Statue:
-        case StorageKind::Skull: break;
+        case StorageKind::Skull:
+        case StorageKind::Vault:
+        case StorageKind::Command:
+        case StorageKind::Structure:
+        case StorageKind::Jigsaw: break;
     }
     return 0;
 }
@@ -291,7 +295,7 @@ void BlockStorages::fromNbt(const NbtTag& list) {
     if (list.type != NbtTag::Type::List) return;
     for (const NbtTag& t : list.items) {
         const int kindNumber = static_cast<int>(t.getInt("kind", 0));
-        if (kindNumber <= 0 || kindNumber > static_cast<int>(StorageKind::Statue)) continue;
+        if (kindNumber <= 0 || kindNumber > static_cast<int>(StorageKind::Jigsaw)) continue;
         const auto kind = static_cast<StorageKind>(kindNumber);
         const Pos pos = {static_cast<int>(t.getInt("x")), static_cast<int>(t.getInt("y")), static_cast<int>(t.getInt("z"))};
         BlockStorage& storage = ensure(pos, kind);

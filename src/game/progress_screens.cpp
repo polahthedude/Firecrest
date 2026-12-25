@@ -401,24 +401,34 @@ void WorldOptionsScreen::addOptions() {
 }
 
 void GameRulesScreen::addOptions() {
-    GameSession* session = services_.session;
-    if (session == nullptr) return;
+    // (a world's rules, or those of one about to be made)
+    if (fresh_ == nullptr && services_.session == nullptr) return;
+    const auto valueOf = [this](const std::string& rule, const std::string& fallback) {
+        if (fresh_ == nullptr) return services_.session->gameRuleValue(rule);
+        const auto it = fresh_->find(rule);
+        return it != fresh_->end() ? it->second : fallback;
+    };
+    const auto set = [this](const std::string& rule, const std::string& value) {
+        if (fresh_ == nullptr) {
+            if (services_.session != nullptr) services_.session->setGameRule(rule, value);
+        } else if (value == GameSession::knownGameRules().at(rule)) {
+            fresh_->erase(rule);
+        } else {
+            (*fresh_)[rule] = value;
+        }
+    };
     std::vector<std::unique_ptr<Widget>> widgets;
     for (const auto& [rule, fallback] : GameSession::knownGameRules()) {
         const std::string label = prettyName(rule);
         const std::string defaults = formatLanguageString(text("editGamerule.default"), {fallback});
         if (fallback == "true" || fallback == "false") {
-            auto toggle = makeToggle(label, session->gameRuleValue(rule) == "true", kSmallWidth, [this, rule](bool on) {
-                if (services_.session != nullptr) services_.session->setGameRule(rule, on ? "true" : "false");
-            });
+            auto toggle = makeToggle(label, valueOf(rule, fallback) == "true", kSmallWidth, [set, rule](bool on) { set(rule, on ? "true" : "false"); });
             toggle->tooltip = defaults;
             widgets.push_back(std::move(toggle));
         } else {
-            const int value = std::atoi(session->gameRuleValue(rule).c_str()), base = std::atoi(fallback.c_str());
+            const int value = std::atoi(valueOf(rule, fallback).c_str()), base = std::atoi(fallback.c_str());
             const int min = rule == "fire_spread_radius_around_player" ? -1 : 0, max = std::max({100, base * 2, value});
-            auto slider = makeIntSlider(min, max, std::clamp(value, min, max), kSmallWidth, [label](int n) { return label + ": " + std::to_string(n); }, [this, rule](int n) {
-                if (services_.session != nullptr) services_.session->setGameRule(rule, std::to_string(n));
-            });
+            auto slider = makeIntSlider(min, max, std::clamp(value, min, max), kSmallWidth, [label](int n) { return label + ": " + std::to_string(n); }, [set, rule](int n) { set(rule, std::to_string(n)); });
             slider->tooltip = defaults;
             widgets.push_back(std::move(slider));
         }

@@ -289,6 +289,11 @@ bool RemoteContainerScreen::keyPressed(int key, int mods) {
         if (rename_->keyPressed(key, mods)) return true;
         return true;
     }
+    if (menu_.kind() == RemoteMenuKind::Merchant && selectedTrade_ >= 0 && services_.session != nullptr && services_.session->keyIs("key.repeatRecipeOrTrade", key)) {
+        navigator_.playButtonClick();
+        selectTrade(selectedTrade_);
+        return true;
+    }
     return ContainerScreen::keyPressed(key, mods);
 }
 
@@ -610,8 +615,9 @@ void RemoteContainerScreen::drawBackground(GuiGraphics& g, int mouseX, int mouse
             picture("gui/container/grindstone.png");
             if (menu_.stationError()) g.blitSprite("container/grindstone/error", leftPos_ + 92, topPos_ + 31, 28, 21);
             break;
-        case RemoteMenuKind::Smithing:  // (ponytail: no armour stand preview, no ghost icons in the empty slots)
+        case RemoteMenuKind::Smithing:
             picture("gui/container/smithing.png");
+            drawSmithing(g);
             if (menu_.stationError()) g.blitSprite("container/smithing/error", leftPos_ + 65, topPos_ + 46, 28, 21);
             break;
         case RemoteMenuKind::Stonecutter:
@@ -928,6 +934,16 @@ void RemoteContainerScreen::drawLabels(GuiGraphics& g, int mouseX, int mouseY) {
             if (!lines.empty()) g.setItemTooltip(lines, mouseX, mouseY);
         }
     }
+    if (menu_.kind() == RemoteMenuKind::Smithing) {  // (SmithingScreen.extractOnboardingTooltips: what an empty slot takes)
+        const SlotView* over = hovered();
+        const int at = over != nullptr && !over->slot->hasItem() ? over->slot->index : 3;
+        const std::string_view with = smithingTemplate();
+        if (at == 0) {
+            g.setItemTooltip({{text("container.upgrade.missing_template_tooltip"), 0xFFFFFFFFu}}, mouseX, mouseY);
+        } else if (at < 3 && !with.empty()) {
+            g.setItemTooltip({{text(std::string("item.minecraft.smithing_template.") + std::string(with) + (at == 1 ? ".base_slot_description" : ".additions_slot_description")), 0xFFFFFFFFu}}, mouseX, mouseY);
+        }
+    }
     if (menu_.kind() == RemoteMenuKind::Crafter && menu_.carried().isEmpty()) {
         const SlotView* over = hovered();
         if (over != nullptr && over->slot->index < 9 && !over->slot->hasItem() && menu_.data(over->slot->index) == 0) {
@@ -941,6 +957,42 @@ void RemoteContainerScreen::drawLabels(GuiGraphics& g, int mouseX, int mouseY) {
     g.text(title_, static_cast<float>(leftPos_ + titleX), static_cast<float>(topPos_ + titleY), kLabelColor, /*shadow=*/false);
     const std::string inventory = text("container.inventory");
     g.text(inventory, static_cast<float>(leftPos_ + 8), static_cast<float>(topPos_ + imageHeight_ - 94), kLabelColor, /*shadow=*/false);
+}
+
+std::string_view RemoteContainerScreen::smithingTemplate() const {
+    const ItemStack& s = menu_.slot(0).getItem();
+    if (s.isEmpty()) return {};
+    return s.type().name == "netherite_upgrade_smithing_template" ? "netherite_upgrade" : s.type().name.ends_with("_armor_trim_smithing_template") ? "armor_trim" : "";
+}
+
+// SmithingScreen: the stand with what is made, and in the empty slots pictures of what they take, a new one every 30 ticks fading in over 4.
+void RemoteContainerScreen::drawSmithing(GuiGraphics& g) {
+    static const std::vector<const char*> kTemplates = {"smithing_template_armor_trim", "smithing_template_netherite_upgrade"};
+    static const std::vector<const char*> kUpgraded = {"helmet", "sword", "chestplate", "pickaxe", "leggings", "axe", "boots", "hoe", "shovel", "nautilus_armor", "spear"};
+    static const std::vector<const char*> kTrimmed = {"helmet", "chestplate", "leggings", "boots"};
+    static const std::vector<const char*> kIngot = {"ingot"};
+    static const std::vector<const char*> kTrims = {"ingot", "redstone_dust", "lapis_lazuli", "quartz", "diamond", "emerald", "amethyst_shard"};
+    const std::string_view with = smithingTemplate();
+    const std::vector<const char*>* lists[3] = {&kTemplates, with.empty() ? nullptr : with == "armor_trim" ? &kTrimmed : &kUpgraded, with.empty() ? nullptr : with == "armor_trim" ? &kTrims : &kIngot};
+    const double age = services_.session != nullptr ? services_.session->ageTicks() : 0.0;
+    if (smithingSince_ < 0.0) smithingSince_ = age;
+    const double open = age - smithingSince_;
+    const int turn = static_cast<int>(open / 30.0);
+    for (int i = 0; i < 3; ++i) {
+        SmithingIcons& icons = smithingIcons_[static_cast<std::size_t>(i)];
+        if (icons.list != lists[i]) icons = {lists[i], turn};
+        if (icons.list == nullptr || menu_.slot(i).hasItem()) continue;
+        const int n = static_cast<int>(icons.list->size());
+        const float alpha = n > 1 && turn > 0 ? std::min(static_cast<float>(std::fmod(open, 30.0)) / 4.0f, 1.0f) : 1.0f;
+        const auto draw = [&](int which, float a) {
+            if (a <= 0.0f) return;
+            g.blitSprite(std::string("container/slot/") + (*icons.list)[static_cast<std::size_t>((which % n + n) % n)], leftPos_ + menu_.slot(i).x, topPos_ + menu_.slot(i).y, 16, 16,
+                         static_cast<std::uint32_t>(std::lround(a * 255.0f)) << 24 | 0xFFFFFFu);
+        };
+        draw(turn - icons.from - 1, 1.0f - alpha);
+        draw(turn - icons.from, alpha);
+    }
+    if (services_.session != nullptr) services_.session->drawSmithingStand(g, leftPos_ + 121, topPos_ + 20, leftPos_ + 161, topPos_ + 80, menu_.slot(3).getItem());
 }
 
 }  // namespace falcon

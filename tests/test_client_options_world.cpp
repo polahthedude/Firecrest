@@ -1,5 +1,7 @@
 // Client tests: options, world.
 #include "test_support.hpp"
+#include "falcon/game/chat.hpp"
+#include "falcon/text/font.hpp"
 #include "falcon/game/control_hints.hpp"
 #include "falcon/ui/console_layout.hpp"
 #include "falcon/text/font.hpp"
@@ -922,4 +924,32 @@ void test_styled_text() {
     CHECK(newline.size() == 2 && falcon::plainText(newline[1]) == "two");
     const auto coloured = falcon::wrapStyledText(measure, falcon::parseLegacyFormatting("\xC2\xA7" "caa bb \xC2\xA7" "9cc"), 200, 5);
     CHECK(coloured.size() == 1 && coloured[0].size() == 2 && coloured[0][1].rgb == 0x5555FF);  // styles survive wrapping
+
+    // Click events: kept through wrapping, inherited by the extras, and an address that is no web page does nothing.
+    const auto link = falcon::parseChatComponentJson(R"({"text":"see ","extra":[{"text":"this site","click_event":{"action":"open_url","url":"https://example.com"},"extra":["!"]}," end"]})");
+    CHECK(link.size() == 3 && link[0].click.empty() && link[1].text == "this site!" && link[1].click == "open_url:https://example.com" && link[2].click.empty());
+    const auto linkLines = falcon::wrapStyledText(measure, link, 60, 5);
+    CHECK(linkLines.size() == 2 && linkLines[1][0].click == "open_url:https://example.com");
+    CHECK(falcon::clickOf("open_url", "file:///c:/x").empty() && falcon::clickOf("run_command", "/help") == "run_command:/help");
+
+    // Chat Delay: what players say waits, one each time it has passed; back at 0 all of it comes.
+    {
+        const falcon::Font font;
+        falcon::GameOptions options;
+        falcon::ChatComponent chat;
+        options.chatDelay = 1.0;
+        for (int i = 0; i < 4; ++i) chat.addPlayerMessage(falcon::parseLegacyFormatting("hi"), font, options);
+        CHECK(chat.waiting() == 4);
+        chat.tick(font, options);
+        CHECK(chat.waiting() == 3);  // (none was shown for long: the first at once)
+        for (int i = 0; i < 19; ++i) chat.tick(font, options);
+        CHECK(chat.waiting() == 3);
+        chat.tick(font, options);
+        CHECK(chat.waiting() == 2);
+        chat.showNextWaiting(font, options);
+        CHECK(chat.waiting() == 1);
+        options.chatDelay = 0.0;
+        chat.tick(font, options);
+        CHECK(chat.waiting() == 0);
+    }
 }

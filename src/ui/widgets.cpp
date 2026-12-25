@@ -501,7 +501,7 @@ int EditBox::prefixWidth(std::size_t count) const {
 
 std::size_t EditBox::positionAt(double px) const {
     // The character boundary nearest to the point.
-    const double relative = px - (bordered ? x + 4 : x);
+    const double relative = px - (bordered ? x + 4 : x) + shift_;
     std::size_t best = 0;
     double bestDistance = relative < 0 ? -relative : relative;
     for (std::size_t i = 1; i <= chars_.size(); ++i) {
@@ -549,7 +549,9 @@ void EditBox::renderContents(GuiGraphics& graphics) {
     } else if (bordered) {
         graphics.blitSprite(focused ? "widget/text_field_highlighted" : "widget/text_field", x, y, width, height, argbWhite(alpha));
     }
-    const int textX = bordered ? x + 4 : x;
+    const int inner = bordered ? width - 8 : width, caretAt = prefixWidth(selection_.cursor);
+    shift_ = prefixWidth(chars_.size()) + 6 <= inner ? 0 : std::clamp(shift_, std::max(caretAt + 6 - inner, 0), caretAt);
+    const int textX = (bordered ? x + 4 : x) - shift_;
     const int textY = bordered ? y + (height - 8) / 2 : y;
     constexpr std::uint32_t kTextColor = 0xFFE0E0E0u;  // EditBox.DEFAULT_TEXT_COLOR
     constexpr std::uint32_t kHintColor = 0xFFAAAAAAu;  // ChatFormatting.GRAY
@@ -558,6 +560,13 @@ void EditBox::renderContents(GuiGraphics& graphics) {
         graphics.text(hint_, static_cast<float>(textX), static_cast<float>(textY), kHintColor);
         return;
     }
+    struct Clip {  // (only text that is too long is clipped)
+        GuiGraphics* g;
+        ~Clip() {
+            if (g != nullptr) g->popScissor();
+        }
+    } clip{prefixWidth(chars_.size()) + 6 > inner ? &graphics : nullptr};
+    if (clip.g != nullptr) graphics.pushScissor(textX + shift_, y, textX + shift_ + inner, y + height);
     graphics.text(text(), static_cast<float>(textX), static_cast<float>(textY), kTextColor);
     if (selection_.any()) {  // what is selected: a light bar with the text in blue on it (the game inverts the colours there)
         const int from = textX + prefixWidth(selection_.begin()), to = textX + prefixWidth(selection_.end());

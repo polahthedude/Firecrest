@@ -103,6 +103,7 @@ struct GameOptions {
     KeyBindings keyBindings;              // what each action is bound to (the Key Binds screen)
 
     // ---- multiplayer ----
+    std::string tutorialStep = "movement";  // the next hint for a new player (Tutorial::kNames)
     bool skipMultiplayerWarning = false;  // the "Do not show this screen again" box of the third-party warning
     std::string lastServer;               // the address last typed into Direct Connection (options.txt "lastServer")
     bool narratorHotkey = true;
@@ -152,6 +153,7 @@ struct GameOptions {
     bool cutoutLeaves = true;             // "See-Through Leaves"
     bool dynamicLights = false;           // a carried torch lights the blocks round the player (not vanilla; options file only)
     bool improvedTransparency = false;
+    bool improvedFog = true;
     TextureFiltering textureFiltering = TextureFiltering::None;
     int maxAnisotropyBit = 2;             // 2^n x, n = 1..3
     int weatherRadius = 10;

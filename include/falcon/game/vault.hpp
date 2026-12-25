@@ -6,10 +6,10 @@ namespace falcon {
 
 enum class VaultUse { Pass, WrongKey, Rewarded, Unlock };
 
-// An ominous vault takes the ominous key; each player is rewarded by a vault once.
-constexpr VaultUse vaultUse(std::string_view held, bool ominous, bool rewarded) {
+// An ominous vault takes the ominous key, one whose config names a `key` that one; each player is rewarded by a vault once.
+constexpr VaultUse vaultUse(std::string_view held, bool ominous, bool rewarded, std::string_view key = {}) {
     if (held.empty()) return VaultUse::Pass;
-    if (held != (ominous ? "ominous_trial_key" : "trial_key")) return VaultUse::WrongKey;
+    if (held != (!key.empty() ? key : ominous ? "ominous_trial_key" : "trial_key")) return VaultUse::WrongKey;
     return rewarded ? VaultUse::Rewarded : VaultUse::Unlock;
 }
 

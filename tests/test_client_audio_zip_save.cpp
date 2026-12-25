@@ -49,6 +49,18 @@ void test_audio_mixer() {
         engine.takePeak();
     }
 
+    // Directional Audio: from the right the left ear hears it later, and less of it.
+    {
+        engine.setDirectional(true);
+        const std::uint64_t voice = engine.playSound(makeSound(48000, 1, 1000, 0.4f), 0.5f);
+        engine.setSoundPan(voice, 1.0f);
+        engine.render(out.data(), 480);
+        CHECK(out[2 * 20] == 0.0f && out[2 * 20 + 1] > 0.2f && out[2 * 400] > 0.0f && out[2 * 400] < out[2 * 400 + 1]);
+        engine.stopSound(voice);
+        engine.setDirectional(false);
+        engine.takePeak();
+    }
+
     // A looping voice starts over and keeps playing; its volume can change while it plays; stopped, it is gone.
     {
         const std::uint64_t loop = engine.playSound(makeSound(48000, 1, 300, 0.8f), 0.5f, 1.0f, true);
@@ -82,7 +94,7 @@ void test_audio_mixer() {
     CHECK(near(out[0], 0.2f) && near(out[1], -0.6f));
     CHECK(near(out[2 * 150], 0.2f));  // 150 output frames = 300 source frames: still playing
     CHECK(near(out[2 * 250], 0.0f));  // 250 output frames > 200: finished
-    CHECK(engine.stats().soundsStarted == 6);
+    CHECK(engine.stats().soundsStarted == 7);
 
     // A sample rate mismatch resamples: 300 frames at 24 kHz last 600 frames at 48 kHz.
     engine.playSound(makeSound(24000, 1, 300, 0.5f), 1.0f);

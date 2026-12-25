@@ -198,7 +198,7 @@ void GameSession::tickPortal() {
                         if (!dragonDead_) return void(mountComes_ = false);
                         returnFromEnd();
                     } else {
-                        travelTo(2, 100.5, 49.0, 0.5, false);
+                        travelTo(2, 100.5, 49.0, 0.5, true);
                     }
                 } else {
                     const int target = dimension_ == 1 ? 0 : 1;
@@ -260,6 +260,11 @@ void GameSession::tickEndGateway() {
         finishGatewayTrip();
         return;
     }
+    if (islandSearch_) {  // (the player waits by the gateway until it is known where it leads)
+        if (islandSearch_->done.load(std::memory_order_acquire)) startGatewayTrip(std::exchange(islandSearch_, nullptr)->trip);
+        else if (islandSearch_.use_count() == 1 && !islandSearch_->done.load(std::memory_order_acquire)) searchForIsland();  // (the job was dropped with the others waiting)
+        return;
+    }
     if (gatewayCooldown_ > 0) --gatewayCooldown_;
     if (gatewayCooldown_ > 0) return;
     GatewayTrip trip;
@@ -303,27 +308,46 @@ void GameSession::tickEndGateway() {
         return;
     }
     if (!trip.known) {
-        // findExitPortalXZPosTentative: from 1024 blocks out, back toward the middle while there is land, then out again until there is.
         const double gx = trip.from[0], gz = trip.from[2], len = std::sqrt(gx * gx + gz * gz);
         if (len < 1.0 || dims_[2].pipeline == nullptr) return;
+        islandSearch_ = std::make_shared<IslandSearch>();
+        islandSearch_->trip = trip;
+        searchForIsland();
+        return;
+    }
+    startGatewayTrip(trip);
+}
+
+// findExitPortalXZPosTentative: from 1024 blocks out along the gateway's own direction, back toward the middle while there is land, then out again
+// until there is. On a worker: up to 32 chunks are made for it, 0.39 s on a PC and seconds on the Wii.
+void GameSession::searchForIsland() {
+    renderer_.runOnWorker([search = islandSearch_, pipeline = dims_[2].pipeline] {
+        const double gx = search->trip.from[0], gz = search->trip.from[2], len = std::sqrt(gx * gx + gz * gz);
         double x = gx / len * 1024.0, z = gz / len * 1024.0;
-        // The small islands are features, not terrain: a chunk with no ground is made whole to look for one (thrown away after; at most 32 of
-        // them, nearly all empty). FALCON_GATEWAY_ISLANDS=0 goes by the ground alone.
+        // The small islands are features, not terrain: a chunk with no ground is made whole to look for one (thrown away after, and nearly all
+        // empty). FALCON_GATEWAY_ISLANDS=0 goes by the ground alone.
         static const char* const islands = std::getenv("FALCON_GATEWAY_ISLANDS");
         static const bool features = islands == nullptr || std::string_view(islands) != "0";
         const auto land = [&] {
             std::array<std::int16_t, 256> heights{};
-            dims_[2].pipeline->lodHeights(chunkOf(fl(x)), chunkOf(fl(z)), heights, nullptr, nullptr);
+            pipeline->lodHeights(chunkOf(fl(x)), chunkOf(fl(z)), heights, nullptr, nullptr);
             if (std::any_of(heights.begin(), heights.end(), [](std::int16_t y) { return y > 0; })) return true;  // (the void reads as its floor, y 0)
             if (!features) return false;
             worldgen::ChunkExtras extras;
-            const auto chunk = dims_[2].pipeline->generate(chunkOf(fl(x)), chunkOf(fl(z)), extras);
+            const auto chunk = pipeline->generate(chunkOf(fl(x)), chunkOf(fl(z)), extras);
             return chunk != nullptr && std::any_of(chunk->sections.begin(), chunk->sections.end(), [](const SectionPtr& s) { return s != nullptr; });
         };
-        for (int i = 0; i < 16 && land(); ++i) x -= gx / len * 16.0, z -= gz / len * 16.0;
-        for (int i = 0; i < 16 && !land(); ++i) x += gx / len * 16.0, z += gz / len * 16.0;
-        trip.exit = {fl(x), 75, fl(z)};
-    }
+        try {
+            for (int i = 0; i < 16 && land(); ++i) x -= gx / len * 16.0, z -= gz / len * 16.0;
+            for (int i = 0; i < 16 && !land(); ++i) x += gx / len * 16.0, z += gz / len * 16.0;
+        } catch (const std::bad_alloc&) {  // (the Wii: there is no room to look on; with no land there an island is made)
+        }
+        search->trip.exit = {fl(x), 75, fl(z)};
+        search->done.store(true, std::memory_order_release);
+    });
+}
+
+void GameSession::startGatewayTrip(GatewayTrip trip) {
     trip.pending = true;
     gatewayTrip_ = trip;
     sendMount(2);

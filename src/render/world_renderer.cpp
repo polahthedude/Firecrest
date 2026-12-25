@@ -31,10 +31,12 @@ constexpr char kWorldVertexBody[] = R"(// vk: world.vert
 layout(location = 0) in vec4 aPos;    // x, y, z inside the section (1/1024 block), and u (1/1024 of a texture repeat)
 layout(location = 1) in vec2 aExtra;  // v, and the texture layer | the low 4 bits of the sky light << 12 (a signed short: see PackedVertex)
 layout(location = 2) in vec4 aColor;  // the tint times the shade, and (as a byte) the top 2 bits of the sky light | the block light << 2
-layout(location = 4) in vec3 aSectionOffset;  // when drawing many sections in one call: where the section's corner is (one per command)
+layout(location = 4) in vec4 aSectionOffset;  // when drawing many sections in one call: where the section's corner is and how far it has faded in (one per command)
 uniform mat4 uViewProj;
 uniform vec3 uOffset;                 // where the section's corner is, relative to the camera (one section per call)
 uniform float uInstanced;             // 1: the corner comes from aSectionOffset
+uniform float uFade;                  // how far the section has faded in, 0..1 (Chunk Fade)
+flat out float vFade;
 out vec2 vUv;
 flat out float vLayer;
 flat out float vFace;
@@ -44,7 +46,8 @@ out vec3 vPos;     // where this is, relative to the camera
 out float vDist;
 void main() {
     vFace = 0.0;  // (not kept in the vertex: the carried light takes the face from screen derivatives)
-    vec3 p = aPos.xyz * (1.0 / 1024.0) + (uInstanced > 0.5 ? aSectionOffset : uOffset);
+    vec3 p = aPos.xyz * (1.0 / 1024.0) + (uInstanced > 0.5 ? aSectionOffset.xyz : uOffset);
+    vFade = uInstanced > 0.5 ? aSectionOffset.w : uFade;
     gl_Position = uViewProj * vec4(p, 1.0);
     float extra = aExtra.y < 0.0 ? aExtra.y + 65536.0 : aExtra.y;
     float high = floor(aColor.a * 255.0 + 0.5);
@@ -65,7 +68,12 @@ in vec3 vTint;
 in vec2 vLight;
 in vec3 vPos;
 in float vDist;
+flat in float vFade;
 uniform sampler2DArray uTex;
+uniform float uRgss;                  // Texture Filtering RGSS: four samples a pixel
+uniform vec4 uFogSky;                 // Improved Fog: the sky's colour overhead (its horizon is uFogColor), and 1 when it is on
+uniform vec4 uFogGlow;                // and the sunrise or sunset in it: colour, strength
+uniform vec3 uFogSun;                 // towards the sun, level
 uniform vec3 uFogColor;
 uniform vec2 uFogRange;               // the render distance's fog: start, end (distance from the camera)
 uniform vec2 uEnvFog;                 // the fog of the medium the eyes are in (water): start, end; far away when there is none
@@ -109,8 +117,26 @@ vec3 faceNormal(int f) {
 }
 #endif
 out vec4 frag;
+// The sky behind this pixel (kSkyFragment's gradient and glow: what the terrain fades into without a seam).
+vec3 skyBehind() {
+    vec3 d = normalize(vPos);
+    vec3 sky = mix(uFogColor, uFogSky.rgb, pow(clamp(d.y, 0.0, 1.0), 0.55));
+    float ds = dot(d, uFogSun);
+    if (uFogGlow.a > 0.0 && ds > 0.05) {
+        vec2 q = vec2(dot(d, cross(vec3(0.0, 1.0, 0.0), uFogSun)), d.y) * (100.0 / ds);
+        sky = mix(sky, uFogGlow.rgb, uFogGlow.a * clamp(1.0 - length(q) / 120.0, 0.0, 1.0));
+    }
+    return sky;
+}
 void main() {
-    vec4 c = texture(uTex, vec3(vUv, vLayer));
+    vec4 c;
+    if (uRgss > 0.5) {  // four points of a turned square inside the pixel, each from a sharper mip level
+        vec2 dx = dFdx(vUv), dy = dFdy(vUv);
+        c = 0.25 * (textureGrad(uTex, vec3(vUv + 0.125 * dx + 0.375 * dy, vLayer), 0.5 * dx, 0.5 * dy) + textureGrad(uTex, vec3(vUv - 0.125 * dx - 0.375 * dy, vLayer), 0.5 * dx, 0.5 * dy) +
+                    textureGrad(uTex, vec3(vUv + 0.375 * dx - 0.125 * dy, vLayer), 0.5 * dx, 0.5 * dy) + textureGrad(uTex, vec3(vUv - 0.375 * dx + 0.125 * dy, vLayer), 0.5 * dx, 0.5 * dy));
+    } else {
+        c = texture(uTex, vec3(vUv, vLayer));
+    }
     if (c.a < uAlphaCut) discard;
     float blockLight = vLight.y;
     if (uHeldOn > 0.5) {
@@ -125,8 +151,14 @@ void main() {
         blockLight = max(blockLight, texture(uHeldLight, (vPos + n * 0.5 - uHeldOrigin) * (1.0 / 32.0)).r);
     }
     // The game's fog is the larger of the render distance's and the medium's (water's: it starts at the eyes and ends 24 to 96 blocks on).
-    float fog = max(clamp((vDist - uFogRange.x) / (uFogRange.y - uFogRange.x), 0.0, 1.0), clamp((vDist - uEnvFog.x) / (uEnvFog.y - uEnvFog.x), 0.0, 1.0));
-    frag = vec4(mix(c.rgb * (vTint * lightColor(vLight.x, blockLight)), uFogColor, fog), c.a);
+    float haze = clamp((vDist - uFogRange.x) / (uFogRange.y - uFogRange.x), 0.0, 1.0), medium = clamp((vDist - uEnvFog.x) / (uEnvFog.y - uEnvFog.x), 0.0, 1.0);
+    vec3 behind = uFogColor, target = uFogColor;
+    if (uFogSky.a > 0.5) {  // (terrain.fsh: the medium's own colour until it hides nearly all, the sky's from there on)
+        behind = skyBehind();
+        target = mix(uFogColor, behind, max(smoothstep(0.9, 1.0, medium), haze));
+    }
+    vec3 fogged = mix(c.rgb * (vTint * lightColor(vLight.x, blockLight)), target, max(haze, medium));
+    frag = vec4(mix(behind, fogged, vFade), c.a);
 }
 )";
 
@@ -369,9 +401,9 @@ bool roomFor(std::size_t vertices, std::size_t hole) {
 }
 
 WorldRenderer::WorldRenderer(BlockModels& models, std::int64_t seed, TerrainStyle style, unsigned workerThreads,
-                             std::shared_ptr<const worldgen::OverworldGenerator> overworld)
+                             std::shared_ptr<const worldgen::OverworldGenerator> overworld, const FlatSettings* flat, std::shared_ptr<const BiomeGrid> flatBiomes)
     : models_(models),
-      generator_(seed, style),
+      generator_(seed, style, flat, std::move(flatBiomes)),
       overworld_(std::move(overworld)),
       decorator_(overworld_ ? std::make_shared<Decorator>(*overworld_, models.registry(), seed) : nullptr),
       world_("world", worldShaderSource(kWorldVertexBody).c_str(), worldShaderSource(kWorldFragmentBody).c_str()),
@@ -388,6 +420,13 @@ WorldRenderer::WorldRenderer(BlockModels& models, std::int64_t seed, TerrainStyl
     uFogRange_ = world_.uniform("uFogRange");
     uAlphaCut_ = world_.uniform("uAlphaCut");
     uGamma_ = world_.uniform("uGamma");
+    uFade_ = world_.uniform("uFade");
+    uRgss_ = world_.uniform("uRgss");
+    uFogSky_ = world_.uniform("uFogSky");
+    uFogGlow_ = world_.uniform("uFogGlow");
+    uFogSun_ = world_.uniform("uFogSun");
+    world_.use();
+    gl::Uniform1f(uFade_, 1.0f);  // (what else is drawn with this program is there at once)
     uTex_ = world_.uniform("uTex");
     uEnvFog_ = world_.uniform("uEnvFog");
     uHeldLight_ = world_.uniform("uHeldLight");
@@ -525,6 +564,7 @@ WorldRenderer::~WorldRenderer() {
     for (auto& [key, section] : sections_) destroySection(section);  // (and the pages with them)
     gl::DeleteBuffers(1, &arenaBuffer_);
     if (stagingBuffer_ != 0) gl::DeleteBuffers(1, &stagingBuffer_);
+    if (sortedBuffer_ != 0) gl::DeleteBuffers(1, &sortedBuffer_);
     gl::DeleteVertexArrays(1, &arenaVao_);
     gl::DeleteBuffers(1, &indexBuffer_);
     gl::DeleteVertexArrays(1, &emptyVao_);
@@ -546,10 +586,10 @@ void WorldRenderer::setupArenaVao() {
         gl::BindBuffer(gl::ELEMENT_ARRAY_BUFFER, indexBuffer_);
         bindVertexLayout();
         if (instanced) {
-            // The section's place, one per command (its base instance picks it): a three-float attribute that advances per instance.
+            // The section's place, one per command (its base instance picks it): a four-float attribute (the fade last) that advances per instance.
             gl::BindBuffer(gl::ARRAY_BUFFER, offsetBuffer_);
             gl::EnableVertexAttribArray(4);
-            gl::VertexAttribPointer(4, 3, gl::FLOAT, 0, 3 * sizeof(float), nullptr);
+            gl::VertexAttribPointer(4, 4, gl::FLOAT, 0, 4 * sizeof(float), nullptr);
             gl::VertexAttribDivisor(4, 1);
         }
         gl::BindVertexArray(0);
@@ -1099,6 +1139,13 @@ std::function<void()> WorldRenderer::chunkJob(ChunkPos pos) {
     };
 }
 
+void WorldRenderer::runOnWorker(std::function<void()> job) {
+    pool_.submit(-1.0f, [job = std::move(job)] {
+        const AllocMayFail mayFail;
+        job();
+    });
+}
+
 bool WorldRenderer::neighborsLit(ChunkPos pos) const {
     for (int dz = -1; dz <= 1; ++dz) {
         for (int dx = -1; dx <= 1; ++dx) {
@@ -1211,6 +1258,32 @@ void WorldRenderer::setSmoothLighting(bool on) {
     if (on == smoothLighting_) return;
     smoothLighting_ = on;
     remeshAll();
+}
+
+void WorldRenderer::setBiomeBlend(int radius) {
+    radius = std::clamp(radius, 0, 7);
+    if (radius == biomeBlend_) return;
+    biomeBlend_ = radius;
+    models_.setBiomeBlend(radius);
+    remeshAll();
+}
+
+void WorldRenderer::setTextureFiltering(int mode, int anisotropy) {
+    if (mode == filtering_ && anisotropy == anisotropy_) return;
+    filtering_ = mode, anisotropy_ = anisotropy;
+    models_.setAnisotropy(mode == 2 ? anisotropy : 1);
+}
+
+void WorldRenderer::setImprovedTransparency(bool on) {
+    if (on == sortTranslucent_) return;
+    sortTranslucent_ = on;
+    if (on) return remeshAll();  // (the places of the quads are kept as the meshes come)
+    for (auto& [key, s] : sections_) s.sorted.reset();
+}
+
+float WorldRenderer::secondsNow() {
+    static const auto start = std::chrono::steady_clock::now();
+    return std::chrono::duration<float>(std::chrono::steady_clock::now() - start).count();
 }
 
 void WorldRenderer::setCutoutLeaves(bool on) {
@@ -1560,6 +1633,8 @@ void WorldRenderer::uploadMesh(MeshResult&& result) {
         pauseRetries();
         return;
     }
+    // (Chunk Fade: only what was never drawn since its chunk came, and not what somebody just built)
+    const bool fadesIn = fadeSeconds_ > 0.0f && shown == 0 && !editAsked_.contains(result.key);
     shown = result.gen;
     if (const auto e = editAsked_.find(result.key); e != editAsked_.end() && e->second.first <= result.gen) {
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - e->second.second).count();
@@ -1645,6 +1720,20 @@ void WorldRenderer::uploadMesh(MeshResult&& result) {
     s.leftOut = result.leftOut;
     s.opaqueGroups = result.opaqueGroups;
     s.cutoutGroups = result.cutoutGroups;
+    if (fadesIn) s.born = secondsNow();
+    s.sorted.reset();
+    if (sortTranslucent_ && s.translucentVertices > 4) {
+        const std::size_t at = static_cast<std::size_t>(s.opaqueVertices + s.cutoutVertices), quads = static_cast<std::size_t>(s.translucentVertices) / 4;
+        auto sorted = std::make_shared<SortedQuads>();
+        sorted->centres.resize(quads);
+        bool flat[3] = {true, true, true};  // (all in one plane, a lake: no order to keep)
+        for (std::size_t q = 0; q < quads; ++q) {
+            const PackedVertex &a = result.vertices[at + q * 4], &c = result.vertices[at + q * 4 + 2], &first = result.vertices[at];
+            sorted->centres[q] = {static_cast<float>(a.x + c.x) / 2048.0f, static_cast<float>(a.y + c.y) / 2048.0f, static_cast<float>(a.z + c.z) / 2048.0f};
+            flat[0] = flat[0] && a.x == first.x && c.x == first.x, flat[1] = flat[1] && a.y == first.y && c.y == first.y, flat[2] = flat[2] && a.z == first.z && c.z == first.z;
+        }
+        if (!flat[0] && !flat[1] && !flat[2]) s.sorted = std::move(sorted);
+    }
     meshBytes_ += result.vertices.size() * sizeof(PackedVertex);
     quadsTotal_ += result.vertices.size() / 4;
 }

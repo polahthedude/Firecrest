@@ -182,6 +182,27 @@ struct TeamInfo {
     std::set<std::string> members;
 };
 
+// A dot of the locator bar: a player or another thing the server lets this one know the way to.
+struct Waypoint {
+    enum class Kind { None, Block, Chunk, Angle };  // how exactly: its block, its chunk, or only the direction
+    Uuid id{};
+    std::string name;   // instead of the id
+    std::string style;  // "minecraft:default"
+    int color = -1;
+    Kind kind = Kind::None;
+    int x = 0, y = 0, z = 0;
+    float angle = 0.0f;  // radians
+};
+
+// Where a line of chat comes from.
+struct ChatSource {
+    enum class Kind { System, Overlay, Player };  // the game's own words, the same over the hotbar, or what somebody said
+    Kind kind = Kind::System;
+    Uuid sender{};          // a player's
+    bool secure = true;     // signed, and shown as it was written
+    StyledText asSigned{};  // where the server changed a signed message: the line as it was written
+};
+
 // What the client says each game tick about the body.
 struct MoveState {
     double x = 0, y = 0, z = 0;
@@ -223,7 +244,7 @@ struct RemoteHandler {
     // `relative` has a bit for every part that is added to what the player has (x 1, y 2, z 4, yaw 8, pitch 16, dx 32, dy 64, dz 128).
     std::function<void(double x, double y, double z, double dx, double dy, double dz, float yaw, float pitch, int relative)> teleport;
     std::function<void(double vx, double vy, double vz, bool add)> motion;  // the player's velocity, or what is added to it (a blow, a blast)
-    std::function<void(const StyledText&, bool overlay)> chat;
+    std::function<void(const StyledText&, const ChatSource&)> chat;
     // The titles (set_title_text 0, set_subtitle_text 1; set_action_bar_text goes to chat as an overlay), their times (set_titles_animation),
     // and clear_titles (`reset`: the times too).
     std::function<void(const StyledText&, bool subtitle)> title;
@@ -231,6 +252,7 @@ struct RemoteHandler {
     std::function<void(bool reset)> clearTitles;
     std::function<void(float health, int food, float saturation)> health;
     std::function<void(float progress, int level)> experience;
+    std::function<void(int entity)> camera;  // a spectator looks through this entity (0: through their own eyes)
     std::function<void(int gameType)> gameMode;
     std::function<void(bool credits)> gameWon;
     std::function<void(bool flying, bool mayFly, bool instabuild, bool invulnerable)> abilities;
@@ -303,9 +325,16 @@ public:
     explicit MultiplayerClient(const BlockRegistry& registry);
     ~MultiplayerClient();
     // What the client information packet tells the server (ClientInformation): the options' language and render distance, which is how
-    // many chunks round the player the server sends. Set before connect. ponytail: sent once; not again when the options change.
+    // many chunks round the player the server sends. Set before connect. 
     std::string language = "en_us";
     int viewDistance = 8;
+    int chatShown = 0;        // 0 all, 1 commands only, 2 hidden
+    bool chatColors = true;
+    std::uint8_t skinParts = 0x7F;
+    bool rightHanded = true;
+    int particles = 0;        // 0 all, 1 decreased, 2 minimal
+    // Tells the server when the five above changed since it was last told (they are the options').
+    void sendInformationChanges();
 
     // Connects in the background, then sends the handshake and the login. A server that cannot be reached closes it with the reason (tick).
     void start(const std::string& host, int port, const std::string& username);
@@ -421,6 +450,9 @@ public:
     void sendInteract(int entityId, double dx, double dy, double dz, bool secondary, bool offHand = false);
     void sendAttack(int entityId);  // the player hits this entity (ServerboundAttackPacket)
     void sendSwing();                                          // the arm swings (ServerboundPunchPacket: the main hand)
+    void sendTeleportToEntity(const Uuid& id);
+    void sendSpectatorAction(int entityId);
+    [[nodiscard]] const std::vector<Waypoint>& waypoints() const { return waypoints_; }
     void sendCreativeSlot(int inventorySlot, const ItemStack& stack);  // creative mode: this slot of the inventory now holds this
     void sendContainerClose(int containerId);
     void sendContainerButton(int containerId, int button);  // a button of a menu (an enchanting table's three offers)
@@ -468,6 +500,8 @@ private:
     std::map<std::string, std::vector<std::string>> patternTags_;
     void fail(const std::string& why, RemoteHandler* h);
     void sendClientInformation(int configurationOrPlay);
+    [[nodiscard]] Bytes clientInformation() const;
+    Bytes informationSent_;
     void startEncryption(Reader& r, RemoteHandler& h);   // the server asks for encryption (online mode): tell the platform vendor, then answer
     void finishEncryption(RemoteHandler& h);              // the platform vendor has answered: send the key and turn the encryption on
     void sendChatSession();                               // the key that signs chat is told to the server
@@ -534,6 +568,7 @@ private:
     std::map<int, RemotePlayer> players_;
     std::map<Uuid, TabEntry> tab_;
     std::map<std::string, TeamInfo> teams_;
+    std::vector<Waypoint> waypoints_;
     std::unordered_map<int, ParticleData> particleKinds_;
     std::vector<std::array<int, 3>> dimensionTypes_;  // each dimension type's min_y, height and has_skylight, in the order of their numbers (registry_data)
     int firstSection_ = 0, sectionCount_ = kSectionCount;  // where the current dimension's chunk sections go in a Chunk, and how many it sends

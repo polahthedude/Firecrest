@@ -278,7 +278,7 @@ void CommandRunner::datapackCommand() {
         const std::string about = pack == "vanilla" ? "built-in" : "world";
         return std::string(kSection) + (c.packsOff.count(pack) == 0 ? "a" : "c") + "[" + pack + " (" + about + ")]" + kSection + "r";
     };
-    // ponytail: the game's three experiments (minecart_improvements, redstone_experiments, trade_rebalance) are not offered: Falcon has none of them.
+    // ponytail: the game's three experiments (minecart_improvements, redstone_experiments, trade_rebalance) are not offered here: Create World has them, and only the trades are built.
     if (has("list")) {
         std::vector<std::string> on = {shown("vanilla")}, off;
         for (const std::string& p : all.found()) (c.packsOff.count(p) == 0 ? on : off).push_back(shown(p));
@@ -1170,7 +1170,7 @@ void CommandRunner::versionCommand() {
     say(tr("commands.version.stable.yes"));
 }
 
-// ponytail: there is no locator bar, so a waypoint's colour and style are only kept. In a world for one the player is the only one that sends a waypoint.
+// ponytail: the bar shows other players only, so a waypoint's colour and style are only kept. In a world for one the player is the only one that sends a waypoint.
 void CommandRunner::waypointCommand() {
     static const char* const kDims[3] = {"minecraft:overworld", "minecraft:the_nether", "minecraft:the_end"};
     if (has("list")) return say(tr("commands.waypoint.list.success", {"1", kDims[std::clamp(s.dimension_, 0, 2)], s.services_.playerName}));

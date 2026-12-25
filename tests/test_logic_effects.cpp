@@ -1,8 +1,12 @@
 // Status effects on mobs and explosions on mobs (world/mob.cpp: Mobs::addEffect, potionOnMob, tickEffects, explosion; the clouds and arrows).
+#include "falcon/game/combat_log.hpp"
+#include "falcon/game/hud_extras.hpp"
+#include "falcon/world/attributes.hpp"
 #include "falcon/world/block_registry.hpp"
 #include "falcon/world/chunk.hpp"
 #include "falcon/world/enchantments.hpp"
 #include "falcon/world/mob.hpp"
+#include "falcon/world/player.hpp"
 #include "test_logic.hpp"
 
 #include <algorithm>
@@ -136,4 +140,75 @@ void testFrostWalkerCells() {
     const auto cells = frostWalkerCells(0.5, 0.5, 1);
     LCHECK(std::find(cells.begin(), cells.end(), std::array<int, 2>{0, 0}) != cells.end());
     LCHECK(std::find(cells.begin(), cells.end(), std::array<int, 2>{3, 0}) == cells.end());
+    // A new player's hints: nothing at first, the hint after five seconds, and each step once it is done.
+    {
+        Tutorial t;
+        t.start("movement");
+        Tutorial::Seen seen;
+        seen.survival = true;
+        for (int i = 0; i < 99; ++i) (void)t.tick(seen);
+        LCHECK(t.hint() == Tutorial::Hint::None);
+        (void)t.tick(seen);
+        LCHECK(t.hint() == Tutorial::Hint::Move);
+        seen.moved = true;
+        for (int i = 0; i < 70; ++i) (void)t.tick(seen);
+        LCHECK(t.hint() == Tutorial::Hint::Look);
+        seen.turned = true;
+        for (int i = 0; i < 41; ++i) (void)t.tick(seen);
+        LCHECK(t.step() == Tutorial::Step::FindTree && t.hint() == Tutorial::Hint::None);
+        seen.atTree = true;
+        LCHECK(t.tick(seen) && t.step() == Tutorial::Step::PunchTree);
+        seen.digging = 0.5f;
+        LCHECK(!t.tick(seen));
+        seen.digging = 1.0f;
+        LCHECK(t.tick(seen) && std::string(t.name()) == "open_inventory");
+        seen.survival = false;
+        LCHECK(t.tick(seen) && t.step() == Tutorial::Step::None);
+    }
+    // A spectator's menu: a slot is picked, then used; eight players take two pages.
+    {
+        SpectatorMenu m;
+        m.open({}, {}, 0.0);
+        LCHECK(!m.usable(0) && !m.usable(1) && m.usable(8) && !m.choose(0, 0.0));
+        std::vector<SpectatorMenu::Entry> eight(8);
+        for (int i = 0; i < 8; ++i) eight[static_cast<std::size_t>(i)].id[0] = static_cast<std::uint8_t>(i + 1);
+        m.open(eight, {}, 0.0);
+        (void)m.choose(0, 0.0), (void)m.choose(0, 0.0);
+        LCHECK(m.page == SpectatorMenu::Page::Players && m.selected == -1 && m.usable(6) && m.usable(7));
+        (void)m.choose(7, 0.0), (void)m.choose(7, 0.0);
+        LCHECK(m.slot(0) == SpectatorMenu::Slot::Back && m.entry(1)->id[0] == 8 && !m.usable(2) && !m.usable(7));
+        LCHECK(!m.choose(1, 0.0) && m.choose(1, 0.0)->at(0) == 8);
+        LCHECK(m.alpha(3000.0) == 1.0f && m.alpha(4000.0) == 0.5f && m.alpha(5000.0) <= 0.0f);
+        (void)m.choose(8, 0.0), (void)m.choose(8, 0.0);
+        LCHECK(!m.shown);
+    }
+    LCHECK(waypointPicture(10, 128, 332, 4) == 0 && waypointPicture(130, 128, 332, 4) == 1 && waypointPicture(300, 128, 332, 4) == 2 && waypointPicture(400, 128, 332, 4) == 3);
+    // The words of a death by falling.
+    {
+        CombatLog log;
+        log.add({true, false, 20.0, 17.0f, "ladder", "", ""}, 10);
+        LCHECK(log.fell().key == "death.fell.accident.ladder" && log.fell().values.empty());
+        log.clear();
+        log.add({true, false, 4.0, 1.0f, "", "", ""}, 10);
+        LCHECK(log.fell().key.empty());  // (a short one: "hit the ground too hard")
+        log.clear();
+        log.add({false, false, 0.0, 2.0f, "", "Zombie", ""}, 10);
+        log.add({true, false, 20.0, 17.0f, "", "", ""}, 40);
+        LCHECK(log.fell().key == "death.fell.assist" && log.fell().values == std::vector<std::string>{"Zombie"});  // (knocked off, and it may be gone)
+        log.clear();
+        log.add({false, false, 0.0, 2.0f, "", "Zombie", "[Biter]"}, 10);
+        log.add({true, false, 20.0, 10.0f, "", "", ""}, 40);
+        log.add({false, false, 0.0, 9.0f, "", "Husk", ""}, 60);
+        LCHECK(log.fell().key == "death.fell.assist.item");
+        log.add({false, false, 0.0, 1.0f, "", "", ""}, 1000);  // (long after: forgotten)
+        LCHECK(log.fell().key.empty());
+    }
+    // Two attributes that went unread: the scale is the body's size, and a modifier on an item counts.
+    {
+        Player p;
+        p.attributes.scale = 0.5;
+        const Aabb box = p.boundingBox();
+        LCHECK(std::abs(box.maxY - box.minY - 0.9) < 1.0e-6 && std::abs(box.maxX - box.minX - 0.3) < 1.0e-6);
+        LCHECK(std::string(attributeName(Attribute::FrictionModifier)) == "friction_modifier" && std::string(attributeName(Attribute::Scale)) == "scale");
+    }
 }

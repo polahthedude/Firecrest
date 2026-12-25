@@ -4,6 +4,7 @@
 #include "falcon/game/item_names.hpp"
 #include "falcon/game/item_render.hpp"
 #include "falcon/ui/gui_graphics.hpp"
+#include "falcon/ui/keyboard_screen.hpp"
 #include "falcon/ui/screen.hpp"
 #include "falcon/util/text_util.hpp"
 #include "falcon/world/item_registry.hpp"
@@ -247,12 +248,23 @@ void RecipeBookComponent::render(GuiGraphics& g, int mouseX, int mouseY, double 
         const Button& b = view_[static_cast<std::size_t>(page_ * kPerPage + i)];
         const Rect r = buttonRect(i);
         const bool many = b.recipes.size() > 1;
-        g.blitSprite(std::string("recipe_book/slot_") + (many ? "many_" : "") + (b.craftable ? "craftable" : "uncraftable"), r.x, r.y, 25, 25);
         const auto& recipes = collections_[static_cast<std::size_t>(b.collection)].recipes;
         const ItemStack& shown = recipes[static_cast<std::size_t>(shownRecipe(b))].result;
-        if (services_.session->isRemote()) {
-            for (const int k : b.recipes) services_.session->serverRecipeShown(recipes[static_cast<std::size_t>(k)].id);
+        for (const int k : b.recipes) {
+            const std::string& id = recipes[static_cast<std::size_t>(k)].id;
+            if (services_.session->recipeSeen(id)) bounce_[id] = millis;
         }
+        // (RecipeButton: one it has not shown before swells by a tenth and back, in 15 ticks)
+        double swell = 0.0;
+        for (const int k : b.recipes) {
+            if (const auto it = bounce_.find(recipes[static_cast<std::size_t>(k)].id); it != bounce_.end()) swell = std::max(swell, std::sin(std::min(1.0, (millis - it->second) / 750.0) * 3.14159265358979));
+        }
+        const float size = 1.0f + 0.1f * static_cast<float>(swell);
+        if (swell > 0.0) {
+            g.pushPose();
+            g.pose().translate(static_cast<float>(r.x + 8), static_cast<float>(r.y + 12)).scale(size).translate(static_cast<float>(-r.x - 8), static_cast<float>(-r.y - 12));
+        }
+        g.blitSprite(std::string("recipe_book/slot_") + (many ? "many_" : "") + (b.craftable ? "craftable" : "uncraftable"), r.x, r.y, 25, 25);
         int offset = 4;
         const bool same = std::all_of(b.recipes.begin(), b.recipes.end(), [&](int r) { return isSameItemSameComponents(recipes[static_cast<std::size_t>(r)].result.copyWithCount(1), shown.copyWithCount(1)); });
         if (many && same) {  // (the same item behind: a pile)
@@ -260,6 +272,7 @@ void RecipeBookComponent::render(GuiGraphics& g, int mouseX, int mouseY, double 
             --offset;
         }
         drawItem(g, icons, shown, r.x + offset, r.y + offset);
+        if (swell > 0.0) g.popPose();
         if (hit(r, mouseX, mouseY)) over = &b;
     }
     const struct {
@@ -337,6 +350,7 @@ void RecipeBookComponent::renderGhost(GuiGraphics& g, int mouseX, int mouseY) {
 void RecipeBookComponent::tryPlace(int collection, int recipe) {
     GameSession* session = services_.session;
     if (session == nullptr) return;
+    last_ = {collection, recipe};
     const BookRecipe& r = collections_[static_cast<std::size_t>(collection)].recipes[static_cast<std::size_t>(recipe)];
     if (session->isRemote()) {  // (what comes of it the server says, in the slots or as a ghost)
         ghost_.clear();
@@ -392,8 +406,12 @@ bool RecipeBookComponent::mouseClicked(double x, double y, int button) {
         overlayCollection_ = -1;
         if (hit({xo_, yo_, kWidth, kHeight}, x, y)) return true;
     }
-    // ponytail: the console look (the Wii, no keyboard) leaves the box alone; the on-screen keyboard is not opened for it.
-    searchFocused_ = !consoleStyle && hit({xo_ + 25, yo_ + 13, 81, 14}, x, y);
+    searchFocused_ = hit({xo_ + 25, yo_ + 13, 81, 14}, x, y);
+    if (searchFocused_ && consoleStyle) {  // (no keyboard of its own: the one on the screen)
+        navigator_.push(std::make_unique<KeyboardScreen>(navigator_, KeyboardTarget{
+            [this](unsigned int c) { searchFocused_ = true, (void)charTyped(c); }, [this](int k, int m) { return searchFocused_ = true, keyPressed(k, m); }, [this] { return search_; },
+            [this] { searchFocused_ = false; }, nullptr, nullptr, [this] { return services_.language.get("gui.recipebook.search_hint"); }}));
+    }
     if (searchFocused_) return true;
     const std::vector<int> visible = visibleTabs();
     for (std::size_t n = 0; n < visible.size(); ++n) {
@@ -456,6 +474,12 @@ bool RecipeBookComponent::mouseClicked(double x, double y, int button) {
     return hit({xo_, yo_, kWidth, kHeight}, x, y);
 }
 
+void RecipeBookComponent::repeatLast() {
+    if (last_.first < 0 || last_.first >= static_cast<int>(collections_.size()) || last_.second >= static_cast<int>(collections_[static_cast<std::size_t>(last_.first)].recipes.size())) return;
+    navigator_.playButtonClick();
+    tryPlace(last_.first, last_.second);
+}
+
 bool RecipeBookComponent::keyPressed(int key, int mods) {
     (void)mods;
     if (!open()) return false;
@@ -472,6 +496,10 @@ bool RecipeBookComponent::keyPressed(int key, int mods) {
             rebuildView();
         }
         return true;  // (every key types in the box: E does not close the window)
+    }
+    if (services_.session != nullptr && services_.session->keyIs("key.repeatRecipeOrTrade", key)) {
+        repeatLast();
+        return true;
     }
     if (!consoleStyle && services_.session != nullptr && services_.session->keyIs("key.chat", key)) {  // the chat key goes to the search box
         searchFocused_ = true;
@@ -510,6 +538,7 @@ void RecipeBookComponent::addNavTargets(std::vector<NavTarget>& out) const {
     }
     const std::vector<int> visible = visibleTabs();
     for (std::size_t n = 0; n < visible.size(); ++n) out.push_back({tabRect(static_cast<int>(n))});
+    out.push_back({{xo_ + 25, yo_ + 13, 81, 14}});
     out.push_back({{xo_ + 110, yo_ + 12, 26, 16}});
     for (int i = 0; i < kPerPage && page_ * kPerPage + i < static_cast<int>(view_.size()); ++i) out.push_back({buttonRect(i)});
     const int pages = (static_cast<int>(view_.size()) + kPerPage - 1) / kPerPage;

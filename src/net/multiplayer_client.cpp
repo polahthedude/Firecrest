@@ -154,7 +154,7 @@ void readChunkBlockEntities(Reader& r, const Chunk& chunk, int cx, int cz, const
         NbtTag data = readNetworkNbt(r);
         const int lx = xz >> 4, lz = xz & 15;
         if (r.ok && entity && !data.fields.empty()) entity(cx * 16 + lx, y, cz * 16 + lz, kind, std::move(data));
-        if (r.ok && beacon && registry.type(chunk.at(lx, y, lz)).name == "beacon") beacon(cx * 16 + lx, y, cz * 16 + lz);
+        if (r.ok && beacon && (registry.type(chunk.at(lx, y, lz)).name == "beacon" || registry.type(chunk.at(lx, y, lz)).name == "conduit")) beacon(cx * 16 + lx, y, cz * 16 + lz);
     }
     if (!r.ok) falcon::log::line("chunk %d, %d: its block entities do not read\n", cx, cz);
 }
@@ -271,18 +271,27 @@ void MultiplayerClient::fail(const std::string& why, RemoteHandler* h) {
     if (h != nullptr && h->disconnect) h->disconnect(why);
 }
 
-void MultiplayerClient::sendClientInformation(int target) {
+Bytes MultiplayerClient::clientInformation() const {
     Writer w;
     w.string(language);
     w.u8(static_cast<std::uint8_t>(viewDistance));  // the view distance asked for
-    w.varint(0);    // chat shown
-    w.boolean(true);
-    w.u8(0x7F);     // every part of the skin
-    w.varint(1);    // right hand
-    w.boolean(false);
-    w.boolean(true);
-    w.varint(0);    // particles: all
-    connection_.send(target, w.data);
+    w.varint(chatShown);
+    w.boolean(chatColors);
+    w.u8(skinParts);
+    w.varint(rightHanded ? 1 : 0);
+    w.boolean(false);  // no text filtering
+    w.boolean(true);   // in the server's list
+    w.varint(particles);
+    return w.data;
+}
+
+void MultiplayerClient::sendClientInformation(int target) {
+    informationSent_ = clientInformation();
+    connection_.send(target, informationSent_);
+}
+
+void MultiplayerClient::sendInformationChanges() {
+    if (phase_ == Phase::Play && !informationSent_.empty() && clientInformation() != informationSent_) sendClientInformation(play_out::ClientInformation);
 }
 
 void MultiplayerClient::pump(RemoteHandler& h) {
@@ -622,6 +631,7 @@ void MultiplayerClient::clearWorld(RemoteHandler& h) {
     vehicle_ = -1;
     controlledEntity_ = -1;
     if (h.newWorld) h.newWorld();
+    if (h.camera) h.camera(0);
 }
 
 void MultiplayerClient::injectPlayPacket(int id, const Bytes& body, RemoteHandler& h) {
@@ -1193,7 +1203,7 @@ void MultiplayerClient::handlePlay(const Packet& p, RemoteHandler& h) {
             break;
         case play_in::SetActionBarText: {
             const StyledText text = readComponent(r);
-            if (r.ok && h.chat) h.chat(text, true);
+            if (r.ok && h.chat) h.chat(text, {ChatSource::Kind::Overlay});
             break;
         }
         case play_in::SetSubtitleText:
@@ -1210,20 +1220,23 @@ void MultiplayerClient::handlePlay(const Packet& p, RemoteHandler& h) {
         case play_in::SystemChat: {
             const StyledText text = readComponent(r);
             const bool overlay = r.boolean();
-            if (h.chat) h.chat(text, overlay);
+            if (h.chat) h.chat(text, {overlay ? ChatSource::Kind::Overlay : ChatSource::Kind::System});
             break;
         }
         case play_in::DisguisedChat: {  // the message and who it is from
             const StyledText text = readComponent(r);
             const StyledText line = readBoundChat(r, chatTypes_, text);
-            if (r.ok && h.chat) h.chat(line, false);
+            if (r.ok && h.chat) h.chat(line, {ChatSource::Kind::Player});
             break;
         }
         case play_in::PlayerChat: {  // ClientboundPlayerChatPacket: its number among all, the sender, its number among theirs, the signature, the message, how it is shown
             r.varint();
-            r.uuid();
+            ChatSource source{ChatSource::Kind::Player};
+            source.sender = r.uuid();
             r.varint();
+            source.secure = false;
             if (r.boolean()) {  // a signed message: it counts as seen, and the server hears of it in the next message or, after sixty-four, on its own (ServerboundChatAckPacket)
+                source.secure = true;  // ponytail: the signature is not checked against the sender's key
                 MessageSignature signature{};
                 for (std::uint8_t& b : signature) b = static_cast<std::uint8_t>(r.u8());
                 if (r.ok && lastSeen_.addPending(signature) && lastSeen_.offset() > LastSeenTracker::kReportAfter) {
@@ -1239,11 +1252,16 @@ void MultiplayerClient::handlePlay(const Packet& p, RemoteHandler& h) {
             for (int i = 0; i < seen && r.ok; ++i) {
                 if (r.varint() == 0) r.skip(256);
             }
-            const StyledText text = r.boolean() ? readComponent(r) : StyledText{TextSpan{content}};  // (what the server made of it, where it changed it)
+            const bool changed = r.boolean();
+            const StyledText text = changed ? readComponent(r) : StyledText{TextSpan{content}};  // (what the server made of it, where it changed it)
             const int filter = r.varint();  // 0 shown, 1 all of it held back, 2 parts of it
             if (filter == 2) r.skip(static_cast<std::size_t>(std::max(0, r.varint())) * 8);  // ponytail: those parts are shown all the same
+            if (changed) {
+                Reader again = r;
+                source.asSigned = readBoundChat(again, chatTypes_, StyledText{TextSpan{content}});
+            }
             const StyledText line = readBoundChat(r, chatTypes_, text);
-            if (r.ok && filter != 1 && h.chat) h.chat(line, false);
+            if (r.ok && filter != 1 && h.chat) h.chat(line, source);
             break;
         }
         case play_in::SetHealth: {
@@ -1251,6 +1269,39 @@ void MultiplayerClient::handlePlay(const Packet& p, RemoteHandler& h) {
             const int food = r.varint();
             const float saturation = r.f32();
             if (r.ok && h.health) h.health(health, food, saturation);
+            break;
+        }
+        case play_in::Waypoint: {  // ClientboundTrackedWaypointPacket: 0 follow it, 1 no more, 2 it moved
+            const int operation = r.varint();
+            Waypoint w;
+            if (r.boolean()) w.id = r.uuid();
+            else w.name = r.string();
+            w.style = r.string();
+            if (r.boolean()) {
+                const int red = r.u8(), green = r.u8(), blue = r.u8();
+                w.color = red << 16 | green << 8 | blue;
+            }
+            const int kind = r.varint();
+            w.kind = kind >= 0 && kind <= 3 ? static_cast<Waypoint::Kind>(kind) : Waypoint::Kind::None;
+            if (kind == 1) w.x = r.varint(), w.y = r.varint(), w.z = r.varint();
+            else if (kind == 2) w.x = r.varint(), w.z = r.varint();
+            else if (kind == 3) w.angle = r.f32();
+            if (!r.ok) break;
+            const auto at = std::find_if(waypoints_.begin(), waypoints_.end(), [&](const Waypoint& o) { return o.id == w.id && o.name == w.name; });
+            if (operation == 1) {
+                if (at != waypoints_.end()) waypoints_.erase(at);
+            } else if (at == waypoints_.end()) {
+                if (operation == 0) waypoints_.push_back(std::move(w));
+            } else if (operation == 0) {
+                *at = std::move(w);
+            } else if (at->kind == w.kind) {
+                at->x = w.x, at->y = w.y, at->z = w.z, at->angle = w.angle;
+            }
+            break;
+        }
+        case play_in::SetCamera: {  // a spectator looks through this entity (their own number: no longer)
+            const int entity = r.varint();
+            if (r.ok && h.camera) h.camera(entity == selfEntity_ ? 0 : entity);
             break;
         }
         case play_in::SetExperience: {
@@ -1905,6 +1956,20 @@ void MultiplayerClient::sendInteract(int entityId, double dx, double dy, double 
     writeLpVec3(w, dx, dy, dz);
     w.boolean(secondary);
     connection_.send(play_out::Interact, w.data);
+}
+
+void MultiplayerClient::sendTeleportToEntity(const Uuid& id) {  // (a spectator's menu)
+    if (phase_ != Phase::Play) return;
+    Writer w;
+    w.uuid(id);
+    connection_.send(play_out::TeleportToEntity, w.data);
+}
+
+void MultiplayerClient::sendSpectatorAction(int entityId) {  // (a spectator's click on an entity: to look through it)
+    if (phase_ != Phase::Play) return;
+    Writer w;
+    w.varint(entityId);
+    connection_.send(play_out::SpectatorAction, w.data);
 }
 
 void MultiplayerClient::sendSwing() {

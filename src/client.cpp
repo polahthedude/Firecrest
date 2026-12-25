@@ -46,6 +46,7 @@
 #include "falcon/game/home_menu_screen.hpp"
 #include "falcon/game/in_game_screen.hpp"
 #include "falcon/game/lighting_audit.hpp"
+#include "falcon/game/master_block_screen.hpp"
 #include "falcon/game/reference_compare.hpp"
 #include "falcon/game/screen_services.hpp"
 #include "falcon/util/options_file.hpp"
@@ -630,6 +631,7 @@ int Client::run() {
     std::vector<ServerPackOffer> packOffers;  // the player is being asked about these
     ServerPackStatus packStatus = ServerPackStatus::Prompt;  // what was answered before, for this server (servers.dat)
     std::string packServer;
+    services.dataRoot = resources.dataRoot();
     services.joinServer = [&serverToJoin](const std::string& address) { serverToJoin = address; };
     std::optional<std::pair<std::string, std::string>> disconnected;  // a server session that ended: the title (a language key) and the reason, shown once the world is gone
     std::vector<std::unique_ptr<Screen>> screens;  // [0] is the main menu; others open on top
@@ -684,7 +686,12 @@ int Client::run() {
     };
     bool firstFocused = false;  // (the first screen's first button gets the pointer too)
     bool leftDown = false;  // drives slider dragging
+    using Clock = std::chrono::steady_clock;
+    const auto start = Clock::now();
+    auto lastInput = start;  // (Reduce FPS When: AFK)
+    double lastCursorX = 0.0, lastCursorY = 0.0;
     window.onMouseButton = [&](int button, int action) {
+        lastInput = std::chrono::steady_clock::now();
         constexpr int kRelease = 0;  // GLFW_RELEASE
         constexpr int kPress = 1;    // GLFW_PRESS
         double x = 0.0;
@@ -703,6 +710,7 @@ int Client::run() {
     std::string overlayMessage;
     double overlayUntilMillis = 0.0;
     window.onKey = [&](int key, int action, int mods) {
+        lastInput = std::chrono::steady_clock::now();
         constexpr int kEscape = 256;  // GLFW_KEY_ESCAPE
         constexpr int kPress = 1;     // GLFW_PRESS
         constexpr int kRepeat = 2;    // GLFW_REPEAT
@@ -732,6 +740,14 @@ int Client::run() {
                 window.requestClose();
             };
             navigator.push(std::make_unique<HomeMenuScreen>(navigator, *screens.back(), gameOptions.controls, std::move(actions)));
+            return;
+        }
+        // Ctrl+B (KeyboardHandler, the Narrator Hotkey option): the narrator's next setting. ponytail: nothing here can speak, which is what the game says as well then.
+        if (action == kPress && key == 66 && (mods & 2) != 0 && gameOptions.narratorHotkey && !screens.back()->bindingKey() && !screens.back()->wantsAllKeys()) {
+            gameOptions.narrator = static_cast<NarratorMode>((static_cast<int>(gameOptions.narrator) + 1) % 4);
+            saveOptions();
+            overlayMessage = language.get("narrator.toast.disabled") + ": " + language.get("options.narrator.notavailable");
+            overlayUntilMillis = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() + 5000.0;
             return;
         }
         // Keys that work on every screen, through whatever key they are bound to (a screen that is waiting for a key to
@@ -772,6 +788,7 @@ int Client::run() {
     };
     window.onChar = [&](unsigned int codePoint) { screens.back()->charTyped(codePoint); };
     window.onScroll = [&](double, double yOffset) {
+        lastInput = std::chrono::steady_clock::now();
         double x = 0.0;
         double y = 0.0;
         guiMouse(x, y);
@@ -786,8 +803,6 @@ int Client::run() {
     std::vector<ScriptedKey> scriptedKeys = options_.keys;
     std::vector<ScriptedPacks> scriptedPacks = options_.packs;
     std::vector<std::pair<int, double>> scriptedDistances = options_.renderDistances;
-    using Clock = std::chrono::steady_clock;
-    const auto start = Clock::now();
     auto last = start;
     bool lastVsync = true;
     int lastGuiScaleOption = gameOptions.guiScale;
@@ -1149,6 +1164,12 @@ int Client::run() {
                 }));
                 screens.back()->resize(guiWidth, guiHeight);
             }
+            if (auto edit = session->consumeMasterEdit()) {  // a command, structure or jigsaw block clicked
+                const std::array<int, 3> pos = edit->pos;
+                navigator.push(std::make_unique<MasterBlockScreen>(navigator, std::move(*edit), [&session, pos](const NbtTag& data, const std::string& block, bool conditional, const std::string& action) {
+                    if (session) session->setMasterBlock(pos, data, block, conditional, action);
+                }));
+            }
             const bool dialogShown = dynamic_cast<DialogScreen*>(screens.back().get()) != nullptr;
             if (session->consumeDialogClear() && dialogShown) navigator.pop();  // (/dialog clear)
             if (auto dialog = session->consumeDialog()) {  // (/dialog show: in place of the one that is up)
@@ -1433,14 +1454,24 @@ int Client::run() {
         // than spinning a core while someone is busy doing something else. A window that is not the one being
         // used (another program has the focus) is held to 20 fps, so a game running next to it keeps the machine.
         static const bool noPacing = std::getenv("FALCON_NO_PACING") != nullptr;  // (to measure a hidden window running flat out, as an uncapped one does)
+        // FramerateLimitTracker: 30 fps after a minute without any input, 10 after nine more. (Not on the Wii: its remotes are read elsewhere.)
+        int idleLimit = 260;
+        if (!consoleStyle && gameOptions.inactivityFpsLimit == InactivityFpsLimit::Afk) {
+            double cx = 0.0, cy = 0.0;
+            window.cursorPosition(cx, cy);
+            if (cx != lastCursorX || cy != lastCursorY) lastCursorX = cx, lastCursorY = cy, lastInput = Clock::now();
+            static const double hurry = std::getenv("FALCON_TEST_AFK") != nullptr ? 60.0 : 1.0;  // (for tests: a second is a minute)
+            const double idle = std::chrono::duration<double>(Clock::now() - lastInput).count() * hurry;
+            idleLimit = idle > 600.0 ? 10 : idle > 60.0 ? 30 : 260;
+        }
         if (window.background()) {
             if (!noPacing) std::this_thread::sleep_for(std::chrono::milliseconds(16));
         } else if (!window.focused()) {
             const auto spent = Clock::now() - now;
-            const auto budget = std::chrono::milliseconds(50);
+            const auto budget = std::chrono::milliseconds(window.minimized() ? 100 : 50);  // (minimized: 10 fps, both of the option's settings)
             if (spent < budget) std::this_thread::sleep_for(budget - spent);
-        } else if (gameOptions.framerateLimit < 260) {  // Max Framerate (260 means unlimited)
-            const auto frameBudget = std::chrono::duration<double, std::milli>(1000.0 / gameOptions.framerateLimit);
+        } else if (const int most = std::min(gameOptions.framerateLimit, idleLimit); most < 260) {  // Max Framerate (260 means unlimited)
+            const auto frameBudget = std::chrono::duration<double, std::milli>(1000.0 / most);
             const auto spent = Clock::now() - now;
             if (spent < frameBudget) std::this_thread::sleep_for(frameBudget - spent);
         }

@@ -270,7 +270,7 @@ std::unique_ptr<OverworldGenerator> OverworldGenerator::create(const std::filesy
             error = "unknown single biome " + options.singleBiome;
             return nullptr;
         }
-        g->biomeSource_ = BiomeSource::createFixed(g->biomeRegistry_, id, seed);
+        g->biomeSource_ = BiomeSource::createFixed(g->biomeRegistry_, id, seed, g->router_.get());
     } else if (options.biomePreset == "minecraft:nether") {
         g->biomeSource_ = BiomeSource::createNether(g->biomeRegistry_, *g->router_, seed, error);
         if (!g->biomeSource_) return nullptr;
@@ -705,12 +705,12 @@ int OverworldGenerator::preliminarySurfaceAt(int x, int z) const {
 //   1. Climate.findSpawnPosition: start at (0, 0), then two radial searches (radius 2048 in steps of 512, then radius
 //      512 in steps of 32) around the best position so far, minimising
 //      fitness = distance penalty + best fitness of the climate at that position against the settings' spawn_target
-//      (continentalness >= -0.11, weirdness away from the river valleys, ...). Single-biome worlds start at (0, 0).
+//      (continentalness >= -0.11, weirdness away from the river valleys, ...).
 //   2. A square spiral of up to 11 x 11 chunks around the chunk of that position; in the first chunk that has one,
 //      the first column (x outer, z inner) with dry solid ground (not under water, a full block to stand on) is the spawn.
 OverworldGenerator::Spawn OverworldGenerator::findSpawn(const ChunkMaker& finished) const {
     int bestX = 0, bestZ = 0;
-    if (!biomeSource_->isFixed() && !spawnTargets_.empty()) {
+    if (!spawnTargets_.empty()) {  // (a world of one biome too: its land is where the climate says)
         BiomeSource::Context& ctx = biomeSource_->threadContext();
         const auto fitnessAt = [&](int x, int z) -> long long {
             const double d0 = 2500.0 * 2500.0;
@@ -760,7 +760,9 @@ OverworldGenerator::Spawn OverworldGenerator::findSpawn(const ChunkMaker& finish
                     // The heightmaps of the chunk as it is (the extras' are the bare terrain's): MOTION_BLOCKING, WORLD_SURFACE, OCEAN_FLOOR.
                     int top = minY - 1, surface = minY - 1, floor = minY - 1;
                     for (int y = maxY; y >= minY && floor < minY; --y) {
-                        const std::uint8_t f = facts_.flags(chunk->at(x, y, z));
+                        const Block at = chunk->at(x, y, z);
+                        std::uint8_t f = facts_.flags(at);
+                        if (registry_->state(at).has(kStateWater)) f |= BlockFacts::kMotionBlocking;  // (kelp, a bubble column: they hold water too)
                         if (surface < minY && !(f & BlockFacts::kAir)) surface = y;
                         if (top < minY && (f & BlockFacts::kMotionBlocking)) top = y;
                         if (f & BlockFacts::kSolidMotion) floor = y;
@@ -769,7 +771,7 @@ OverworldGenerator::Spawn OverworldGenerator::findSpawn(const ChunkMaker& finish
                     if (surface <= top && surface > floor) continue;  // fluid on top
                     for (int y = top + 1; y >= minY; --y) {
                         const Block b = chunk->at(x, y, z);
-                        if (facts_.isFluid(b)) break;
+                        if (facts_.isFluid(b) || registry_->state(b).has(kStateWater)) break;
                         if (registry_->state(b).has(kStateFullCollision)) {
                             return {static_cast<double>((startChunkX + j) * 16 + x) + 0.5, static_cast<double>(y + 1), static_cast<double>((startChunkZ + k) * 16 + z) + 0.5};
                         }

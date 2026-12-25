@@ -29,6 +29,7 @@ public:
     void finish();
     // The Mipmap Levels option: how many of the mip levels are drawn (TEXTURE_MAX_LEVEL; 0 none, the base picture only).
     void setMaxLevel(int levels);
+    void setAnisotropy(int samples);  // 1: off (texels nearest); more: that many samples along a slanted surface, texels smoothed when small
 
     void bind(unsigned unit = 0) const;
     [[nodiscard]] int size() const { return size_; }

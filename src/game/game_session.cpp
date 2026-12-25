@@ -117,7 +117,7 @@ std::shared_ptr<const ItemRegistry> loadItems(const ScreenServices& services, co
 std::shared_ptr<const worldgen::OverworldGenerator> makeOverworld(const ResourceManager& resources, const BlockRegistry& registry, const LevelInfo& info,
                                                                   const std::filesystem::path& cacheDir, std::shared_ptr<WorldPipeline>& pipeline) {
     if (info.remote) return nullptr;  // (a server makes the world)
-    const char* preset = worldgen::worldPresetFor(info.style);
+    const char* preset = info.preset.empty() ? worldgen::worldPresetFor(info.style) : info.preset.c_str();
     if (preset == nullptr) return nullptr;
     const std::filesystem::path dataDir = resources.dataRoot();
     worldgen::GeneratorOptions options;
@@ -126,6 +126,7 @@ std::shared_ptr<const worldgen::OverworldGenerator> makeOverworld(const Resource
         falcon::log::line("world preset %s unreadable (%s): using the simple terrain\n", preset, error.c_str());
         return nullptr;
     }
+    if (!info.singleBiome.empty()) options.singleBiome = info.singleBiome;
     std::unique_ptr<worldgen::OverworldGenerator> generator = worldgen::OverworldGenerator::create(dataDir, registry, info.seed, error, options);
     if (!generator) {
         falcon::log::line("the world generator could not start (%s): using the simple terrain\n", error.c_str());
@@ -149,6 +150,25 @@ std::shared_ptr<const worldgen::OverworldGenerator> makeOverworld(const Resource
 
 }  // namespace
 
+GameSession::FlatWorld GameSession::makeFlatWorld(const ResourceManager& resources, const LevelInfo& info) {
+    FlatWorld out;
+    if (info.style != TerrainStyle::Flat || info.remote) return out;
+    if (!info.flat.empty()) out.settings = FlatSettings::parse(info.flat, [](const std::string& block) { return blockRegistry().find(block).has_value(); });
+    std::string error;
+    out.registry = worldgen::BiomeRegistry::load(resources.dataRoot() / "data" / "minecraft" / "worldgen" / "biome", error);
+    if (!out.registry) {
+        falcon::log::line("the biomes could not be read (%s)\n", error.c_str());
+        return out;
+    }
+    out.biome = out.registry->find(out.settings.biome);
+    if (out.biome == worldgen::kNoBiome) out.biome = out.registry->find("plains");
+    if (out.biome == worldgen::kNoBiome) out.biome = 0;
+    auto grid = std::make_shared<BiomeGrid>();
+    grid->ids.fill(static_cast<std::uint8_t>(out.biome));
+    out.grid = std::move(grid);
+    return out;
+}
+
 GameSession::Prepared GameSession::prepare(const ScreenServices& services, const ResourceManager& resources, const LevelInfo& info) {
     Prepared p;
     p.registry = loadRegistry(services, resources);
@@ -167,8 +187,9 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
       itemIcons_(models_),
       hand_(resources, models_, itemIcons_),
       pipeline_(std::move(prepared.pipeline)),
+      flatWorld_(makeFlatWorld(resources, info)),
       overworld_(prepared.registry ? prepared.overworld : makeOverworld(resources, *registry_, info, services.gameDir / "falcon_cache", pipeline_)),
-      renderer_(models_, info.seed, info.style, loadWorkerCount(), overworld_) {
+      renderer_(models_, info.seed, info.style, loadWorkerCount(), overworld_, info.style == TerrainStyle::Flat && !info.flat.empty() ? &flatWorld_.settings : nullptr, flatWorld_.grid) {
     renderer_.reserveMeshes(renderDistance());
     itemIcons_.inBackground = std::getenv("FALCON_LOW_MEM") != nullptr;
     itemIcons_.makeAtlas();
@@ -181,7 +202,7 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
         localSkins_ = std::make_unique<net::SkinFetcher>();
         localSkins_->requestProfile(services.playerUuid);
     }
-    models_.setBiomes(overworld_ ? &overworld_->biomes() : nullptr);  // grass, leaves and water follow the biomes
+    models_.setBiomes(overworld_ ? &overworld_->biomes() : flatWorld_.registry.get());  // grass, leaves and water follow the biomes
     gItemCooldown = [this](const ItemStack& stack) {  // (ItemCooldowns: the pearl's 20 ticks, a shield an axe knocked down for 100)
         const std::string& n = stack.type().name;
         if (remote_) {
@@ -210,6 +231,11 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
             if (!s.isEmpty()) c.is("ingredients.items", s.type().name);
         }
         advancementEvent("recipe_crafted", std::move(c));
+    };
+    menuPlayer.bundleSound = [this](const char* event) {
+        const bool fail = std::string_view(event) == "insert_fail";
+        const float pitch = fail ? 1.0f : 0.8f + randomFloat() * 0.4f;
+        playWorldSound(std::string("item.bundle.") + event, SoundSource::Players, fail ? 1.0f : 0.8f, pitch);
     };
     menuPlayer.dropHook = [this](const ItemStack& thrown) {
         countDropped(thrown);
@@ -249,7 +275,7 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
                 };
                 host.hurtPlayer = [this](float amount) {
                     const int by = mobSim_ == nullptr ? 0 : mobSim_->attacker() != 0 ? mobSim_->attacker() : mobSim_->shooter();  // (a creeper; a ghast's fireball)
-                    if (by != 0) playerHurtBy_ = by, playerHurtAt_ = gameTime_;
+                    hurtFrom(by);
                     hurt(amount, false, false, DamageKind::Explosion, by != 0 ? "explosion.player" : nullptr);
                 };
                 host.crush = [this](const Aabb& box, float amount, const char* cause) {  // (FallingBlockEntity.causeFallDamage)
@@ -274,9 +300,10 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
                 };
                 host.light = [this](int lx, int ly, int lz, int& sky, int& blockLight) { renderer_.lightAt(lx, ly, lz, sky, blockLight); };
                 host.pushPlayer = [this](double dx, double dy, double dz) {
-                    player_.vx += dx;
-                    player_.vy += dy;
-                    player_.vz += dz;
+                    const double kept = 1.0 - std::clamp(equipment().apply(Attribute::ExplosionKnockbackResistance, 0.15 * wornLevels("blast_protection")), 0.0, 1.0);
+                    player_.vx += dx * kept;
+                    player_.vy += dy * kept;
+                    player_.vz += dz * kept;
                 };
                 host.beginBatch = [this] { renderer_.beginBatch(); };
                 host.endBatch = [this] { renderer_.endBatch(); };
@@ -284,6 +311,7 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
                 host.rainingAt = [this](int rx, int ry, int rz) { return isRainingAt(rx, ry, rz); };
                 host.dayTime = [this] { return dayTime_; };
                 host.difficulty = [this] { return difficulty_; };
+                host.inTheEnd = [this] { return dimension_ == 2; };
                 host.dampBiome = [this](int x, int y, int z) {  // (ponytail: the game's biomes with gameplay/increased_fire_burnout, by name)
                     std::string_view biome = biomeNameAt(x, y, z);
                     if (biome.starts_with("minecraft:")) biome.remove_prefix(10);
@@ -406,6 +434,10 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
                         }
                         return 0;
                     }
+                    if (const Block b = renderer_.level().block(x, y, z); isMasterBlock(b)) {  // (CommandBlock.getAnalogOutputSignal: how often it succeeded)
+                        const BlockStorage* s = storages_.find({x, y, z});
+                        return s != nullptr && s->kind == StorageKind::Command ? std::clamp(static_cast<int>(s->data.getInt("SuccessCount")), 0, 15) : isBlockNamed(b, "jigsaw") || isBlockNamed(b, "structure_block") ? -1 : 0;
+                    }
                     if (const std::string& n = registry_->type(renderer_.level().block(x, y, z)).name; n == "sculk_sensor" || n == "calibrated_sculk_sensor") {
                         const auto it = sculkFrequency_.find({x, y, z});  // (SculkSensorBlock.getAnalogOutputSignal: the last vibration's frequency)
                         return it == sculkFrequency_.end() ? 0 : it->second;
@@ -461,7 +493,11 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
                     sunAngle = std::atan2(now.sunDir[0], now.sunDir[1]);  // (0 at noon, pi at midnight)
                     if (sunAngle < 0.0f) sunAngle += 6.2831855f;
                 };
-                redstone.dispense = [this](int x, int y, int z) { dispenseFrom(x, y, z); };
+                redstone.dispense = [this](int x, int y, int z) {
+                    if (isMasterBlock(renderer_.level().block(x, y, z))) tickCommandBlock(x, y, z);
+                    else dispenseFrom(x, y, z);
+                };
+                redstone.masterPower = [this](int x, int y, int z, bool power) { masterPower(x, y, z, power); };
                 redstone.ringBell = [this](int x, int y, int z) {  // (toward its facing)
                     const std::string_view f = registry_->get(renderer_.level().block(x, y, z), "facing");
                     ringBell(x, y, z, f == "east" ? 1 : f == "south" ? 2 : f == "west" ? 3 : 0);
@@ -485,6 +521,7 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
         blockTags_ = std::make_unique<BlockTags>(resources.dataRoot() / "data" / "minecraft" / "tags" / "block", *registry_);
         mining_ = std::make_unique<MiningRules>(*registry_, *blockTags_);
         loot_ = std::make_unique<BlockLoot>(resources.dataRoot(), *registry_);
+        if (info_.tradeRebalance) loot_->pack = resources.dataRoot() / "data" / "minecraft" / "datapacks" / "trade_rebalance";
         loot_->exploreMap = [this](ItemStack& s, const nlohmann::json& j) { return exploreMap(s, j); };
         loot_->blockAt = [this](int x, int y, int z) { return renderer_.level().block(x, y, z); };
         loot_->biomeAt = [this](int x, int y, int z) { return std::string(biomeNameAt(x, y, z)); };
@@ -630,8 +667,7 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
             mobHost.advancement = [this](const char* event, const Mob& mob, const std::string& subject, float amount) { mobAdvancement(event, mob, subject, amount); };
             mobHost.spawnTable = [this](const char* category, int x, int y, int z) { return biomeSpawns(category, x, y, z); };
             mobHost.slimeSurface = [this](int x, int y, int z) {
-                const worldgen::OverworldGenerator* generator = activeGenerator();
-                if (generator == nullptr || dimension_ != 0) return false;
+                if (dimension_ != 0) return false;
                 const std::string_view biome = biomeNameAt(x, y, z);
                 return biome == "minecraft:swamp" || biome == "minecraft:mangrove_swamp";
             };
@@ -644,8 +680,6 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
                 return std::array<int, 3>{found->x, found->y, found->z};
             };
             mobHost.villagerTypeAt = [this](int x, int y, int z) -> std::string {  // VillagerType.BY_BIOME
-                const auto* gen = activeGenerator();
-                if (gen == nullptr) return "plains";
                 std::string biome(biomeNameAt(x, y, z));
                 if (biome.rfind("minecraft:", 0) == 0) biome.erase(0, 10);
                 static const std::pair<const char*, const char*> kTypes[] = {
@@ -669,8 +703,8 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
                 for (int i = 0; i < 8; ++i) particles_.itemBit(std::string("item/") + item, x, y, z, 0.0, 0.0, 0.0);
             };
             mobHost.meltsSnowGolems = [this](int x, int y, int z) {  // (the game's biomes with gameplay/snow_golem_melts are those above 1.0: deserts, savannas, badlands)
-                const worldgen::OverworldGenerator* generator = activeGenerator();
-                return generator != nullptr && dimension_ == 0 && generator->biomes().info(generator->biomeAt(x, y, z)).temperature > 1.0f;
+                const worldgen::BiomeInfo* here = biomeAt(x, y, z);
+                return here != nullptr && dimension_ == 0 && here->temperature > 1.0f;
             };
             mobHost.eatGrass = [this](int x, int y, int z) {  // EatBlockGoal.tick: short grass goes; else the grass block below turns to dirt (with mob_griefing)
                 const std::string& here = registry_->type(renderer_.level().block(x, y, z)).name;
@@ -712,7 +746,7 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
                 if (gameRuleOn("mob_drops")) orbs_.award(x, y, z, points);
             };
             mobHost.catalystTakes = [this](int points, double x, double y, double z) { return catalystTakes(points, x, y, z); };
-            mobHost.burnPlayer = [this](int ticks) { burnTicks_ = std::max(burnTicks_, ticks); };
+            mobHost.burnPlayer = [this](int ticks) { ignitePlayer(ticks); };
             mobHost.throwRider = [this]() { dismount(); };
             // An item in an item tag of the game's data ("sulfur_cube_swallowable"; read once).
             const auto inTag = [this](const std::string& tag, const std::string& item) {
@@ -983,9 +1017,6 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
             renderer_.setBreakImages(stages);
         }
         if (!support_) falcon::log::line("plant rules: %s (plants will not pop off)\n", supportError.c_str());
-        std::string previewError;
-        playerPreview_ = PlayerPreview::create(resources, resources.dataRoot(), previewError);
-        if (!playerPreview_) falcon::log::line("player model: %s (the inventory will not show the player)\n", previewError.c_str());
         std::string bodyError;
         body_ = PlayerBodyRenderer::create(resources, resources.dataRoot(), bodyError);
         if (!body_) falcon::log::line("player model: %s (F5 will not show the player)\n", bodyError.c_str());
@@ -1016,9 +1047,10 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
     hand_.mapTexture = [this](const ItemStack& stack) { return mapTexture(stack); };
     renderer_.setBlockExtras([this](int cx, int sy, int cz, std::vector<BlockExtra>& out) { blockExtras(cx, sy, cz, out); });
     bonusChestPending_ = info_.madeByFalcon && info_.bonusChest && !remote_ && !std::filesystem::exists(savePath_);  // (only before the first save)
-    if (overworld_) edits_->nameBiomes(worldgen::biomeNamesOf(overworld_->biomes()));
+    if (biomes() != nullptr && !remote_) edits_->nameBiomes(worldgen::biomeNamesOf(*biomes()));
     if (info_.madeByFalcon) {
         if (!updateWorldVersion(savePath_.parent_path())) falcon::log::line("could not copy the older save or note this version in level.dat\n");
+        for (const auto& [rule, value] : info_.gameRules) setGameRule(rule, value);  // (as the world was made; a save has them as they are now)
         loadSave();
     }
     if (const char* start = std::getenv("FALCON_START_DIMENSION"); start != nullptr && !remote_) {  // (a test aid: begin in the Nether (1) or the End (2))
@@ -1028,7 +1060,7 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
         const bool placed = pos != nullptr && std::sscanf(pos + 1, "%lf,%lf,%lf", &at[0], &at[1], &at[2]) == 3;
         placeAtSpawn();  // (the way there starts from the spawn)
         if (d == 1) travelTo(1, placed ? at[0] : worldSpawn()[0] / 8.0, placed ? at[1] : 70.0, placed ? at[2] : worldSpawn()[2] / 8.0, false);
-        else if (d == 2) travelTo(2, placed ? at[0] : 100.5, placed ? at[1] : 49.0, placed ? at[2] : 0.5, false);
+        else if (d == 2) travelTo(2, placed ? at[0] : 100.5, placed ? at[1] : 49.0, placed ? at[2] : 0.5, !placed);
     }
 }
 
@@ -1098,6 +1130,7 @@ void GameSession::loadSave() {
     }
     for (const ItemEntity& e : saved.items) itemEntities_.items().push_back(e);
     storages_.fromNbt(saved.containers);
+    wantHeadSkins();
     mapsFromNbt(saved.maps);
     framesFromNbt(saved.frames);
     paintingsFromNbt(saved.paintings);
@@ -1166,12 +1199,14 @@ void GameSession::loadSave() {
     if (mobSim_ && saved.mobs.type == NbtTag::Type::Compound) mobSim_->fromNbt(saved.mobs);
     if (const NbtTag* o = saved.mobs.type == NbtTag::Type::Compound ? saved.mobs.get("XpOrbs") : nullptr; o != nullptr) orbs_.fromNbt(*o);
     redstoneFromNbt(&saved.mobs);
+    catalystsFromNbt(saved.mobs);
     dayTime_ = saved.dayTime >= 0 ? saved.dayTime : daycycle::kNoon;  // (a world from before there was a clock was always noon)
     gameTime_ = saved.gameTime;
     dragonStarted_ = saved.dragonState >= 1;
     dragonDead_ = saved.dragonState >= 2;
     seenCredits_ = saved.seenCredits;
     dragonGatewaysUsed_ = saved.dragonGateways;
+    pendingSpikes_ = static_cast<unsigned>(saved.dragonPillars);
     {
         const std::lock_guard<std::mutex> lock(gatewayExits_->mutex);
         for (const auto& g : saved.gatewayExits) gatewayExits_->byPos[{g[0], g[1], g[2]}] = {{g[3], g[4], g[5]}, false, true};
@@ -1282,6 +1317,7 @@ bool GameSession::save() try {
     out.dragonState = dragonDead_ ? 2 : dragonStarted_ ? 1 : 0;
     out.seenCredits = seenCredits_;
     out.dragonGateways = dragonGatewaysUsed_;
+    out.dragonPillars = static_cast<int>(pendingSpikes_);
     {
         const std::lock_guard<std::mutex> lock(gatewayExits_->mutex);
         for (const auto& [at, exit] : gatewayExits_->byPos)
@@ -1392,7 +1428,9 @@ Camera GameSession::camera() const {
         const bool front = perspective_ == 2;
         const Look look{front ? yaw + 180.0f : yaw, front ? -player_.pitch : player_.pitch};
         const auto forward = look.forward();
-        double distance = 4.0;
+        // (the attributes camera_distance and scale; a server sends its own)
+        const auto sent = remote_ ? serverAttributes_.find("camera_distance") : serverAttributes_.end();
+        double distance = std::clamp(!remote_ ? equipment_.apply(Attribute::CameraDistance, 4.0) : sent != serverAttributes_.end() ? sent->second : 4.0, 0.0, 32.0) * player_.attributes.scale;
         for (int i = 0; i < 8; ++i) {
             const std::array<double, 3> from = {c.x + ((i & 1) * 2 - 1) * 0.1, c.y + (((i >> 1) & 1) * 2 - 1) * 0.1, c.z + (((i >> 2) & 1) * 2 - 1) * 0.1};
             if (const auto hit = raycastBlocks(renderer_.level(), from, {-forward[0], -forward[1], -forward[2]}, distance)) distance = std::min(distance, hit->distance);
@@ -1450,7 +1488,8 @@ void GameSession::applyLook(bool active) {
     double dx = 0.0;
     double dy = 0.0;
     window_.takeCursorDelta(dx, dy);
-    if (pinnedPose_) return;
+    static const bool still = std::getenv("FALCON_TEST_STILL") != nullptr;  // (a test aid: whoever is using the computer's mouse does not turn the player)
+    if (pinnedPose_ || still) return;
     // The game's sensitivity curve (MouseHandler.handleAccumulatedMovement): f = s * 0.6 + 0.2, the turn is f^3 * 8 times the
     // mouse movement, and Player::turn applies the 0.15 degrees: 0.5 ("Sensitivity: 100%") is 0.15 degrees per pixel.
     const double f = services_.options.mouseSensitivity * 0.6000000238418579 + 0.20000000298023224;
@@ -1701,6 +1740,11 @@ void GameSession::update(double dt, bool active, int framebufferWidth, int frame
     const int distance = renderDistance();
     renderer_.setBrightness(static_cast<float>(services_.options.gamma));
     renderer_.setMipmapLevels(services_.options.mipmapLevels);
+    renderer_.setTextureFiltering(static_cast<int>(services_.options.textureFiltering), 1 << services_.options.maxAnisotropyBit);
+    renderer_.setBiomeBlend(services_.options.biomeBlendRadius);
+    renderer_.setSectionFade(services_.options.chunkSectionFadeInTime);
+    renderer_.setImprovedFog(services_.options.improvedFog);
+    renderer_.setImprovedTransparency(services_.options.improvedTransparency);
     renderer_.setGpuTiming(showDebug_ || benchmark_.running);
     renderer_.setSmoothLighting(services_.options.ambientOcclusion);
     renderer_.setCutoutLeaves(services_.options.cutoutLeaves);
@@ -1830,8 +1874,12 @@ bool GameSession::keyIs(const char* action, int key) const {
 
 void GameSession::onKey(int key, int mods) {
     for (int slot = 0; slot < 9; ++slot) {
-        if (info_.gameType != 3 && keyIs(format("key.hotbar.%d", slot + 1).c_str(), key)) inventory_.setSelected(slot);  // (a spectator has no inventory to choose from)
+        if (!keyIs(format("key.hotbar.%d", slot + 1).c_str(), key)) continue;
+        if (info_.gameType == 3) useSpectatorSlot(slot);
+        else if (creative() && (isDown("key.saveToolbarActivator") || isDown("key.loadToolbarActivator"))) useSavedHotbar(slot, isDown("key.saveToolbarActivator"));
+        else inventory_.setSelected(slot);
     }
+    if (info_.gameType == 3 && keyIs("key.spectatorHotbar", key)) useSpectatorSlot(spectatorMenu_.selected);
     // The debug key (F3): the debug screen is shown or hidden when it is let go, unless a chord (F3 + H, F3 + F4 ...) was used while it was
     // down (KeyboardHandler: handledDebugKey).
     if (keyIs("key.debug.overlay", key) || keyIs("key.debug.modifier", key)) {
@@ -1894,30 +1942,6 @@ void GameSession::onKey(int key, int mods) {
         if (remote_) remote_->sendAction(net::kSwapHands);  // SWAP_ITEM_WITH_OFFHAND: the server swaps and sends the slots
         else std::swap(inventory_.selectedItem(), inventory_.offhand());
     }
-}
-
-void GameSession::drawPlayerPreview(GuiGraphics& g, int x0, int y0, int x1, int y1, float scale, float mouseX, float mouseY) {
-    if (!playerPreview_) return;
-    PlayerPreview::View view;
-    view.x0 = x0;
-    view.y0 = y0;
-    view.x1 = x1;
-    view.y1 = y1;
-    view.guiScale = std::max(g.guiScale(), 1);
-    view.scale = scale;
-    view.mouseX = mouseX;
-    view.mouseY = mouseY;
-    view.ageTicks = playerAgeTicks_ + partialTick_;
-    view.parts = services_.options.modelParts;
-    static constexpr int kSlots[4] = {Inventory::kHead, Inventory::kChest, Inventory::kLegs, Inventory::kFeet};
-    for (int i = 0; i < 4; ++i) {
-        const ItemStack& worn = inventory_.item(kSlots[i]);
-        if (!worn.isEmpty()) view.armor[static_cast<std::size_t>(i)] = worn.type().name, view.trim[static_cast<std::size_t>(i)] = armorTrim(worn), view.dye[static_cast<std::size_t>(i)] = worn.tintColor;
-    }
-    const Image picture = playerPreview_->render(view);
-    // The picture goes through a texture of its own, replaced every frame (it is small), and is drawn 1:1 over the box.
-    g.textures().add("falcon:player_preview", picture);
-    g.blit(g.textures().get("falcon:player_preview"), x0, y0, 0.0f, 0.0f, x1 - x0, y1 - y0, x1 - x0, y1 - y0);
 }
 
 void GameSession::drawMountPreview(GuiGraphics& g, int x0, int y0, int x1, int y1, float mouseX, float mouseY, const ItemStack& saddle, const ItemStack& bodyItem) {
@@ -2026,10 +2050,15 @@ void GameSession::setGameType(int gameType) {
     } else if (gameType != 1) {
         player_.flying = false;
     }
+    if (gameType != 3) player_.flySpeed = 0.05f, spectatorMenu_.shown = false;
     sneakLatched_ = sprintLatched_ = false;
 }
 
 void GameSession::onMouseButton(int button) {
+    if (ready_ && info_.gameType == 3) {
+        if (const KeyId menu = services_.options.keyBindings.key(keyMappingIndex("key.spectatorHotbar")); menu.type == KeyId::Type::Mouse && menu.code == button) useSpectatorSlot(spectatorMenu_.selected);
+        return;
+    }
     const std::size_t index = keyMappingIndex("key.pickItem");
     if (index >= kKeyMappingCount || !ready_) return;
     const KeyId bound = services_.options.keyBindings.key(index);
@@ -2056,7 +2085,12 @@ void GameSession::pickBlock(Block block) {
 }
 
 void GameSession::onScroll(double dy) {
-    if (dy == 0.0 || info_.gameType == 3) return;
+    if (dy == 0.0) return;
+    if (info_.gameType == 3) {  // (over the menu's slots; without it, how fast a spectator flies)
+        if (spectatorMenu_.shown) spectatorMenu_.scroll(dy > 0 ? -1 : 1, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count());
+        else player_.flySpeed = std::clamp(player_.flySpeed + (dy > 0 ? 0.005f : -0.005f), 0.0f, 0.2f);
+        return;
+    }
     // ScrollWheelHandler.onMouseScroll: the notches (all of them one, with the discrete wheel) times the sensitivity add up, and a hotbar slot is moved for each whole one.
     const double step = (services_.options.discreteMouseScroll ? (dy > 0 ? 1.0 : -1.0) : dy) * services_.options.mouseWheelSensitivity;
     if (scrollAccumulator_ != 0.0 && (step > 0) != (scrollAccumulator_ > 0)) scrollAccumulator_ = 0.0;
@@ -2067,11 +2101,41 @@ void GameSession::onScroll(double dy) {
     inventory_.setSelected(inventory_.selected - (whole > 0 ? 1 : -1));
 }
 
-void GameSession::addChatMessage(const std::string& text) {
+void GameSession::addChatMessage(const std::string& text) { addChatMessage(parseLegacyFormatting(text)); }
+
+void GameSession::addChatMessage(StyledText text, bool fromPlayer) {
     // FALCON_TEST_COMMANDS: what the test commands answer goes to the log as well (the chat is over the middle of the picture).
     static const bool testLog = std::getenv("FALCON_TEST_COMMANDS") != nullptr;
-    if (testLog) log::line("[chat] %s", text.c_str());
-    if (chatFont_ != nullptr) chat_.addMessage(text, *chatFont_, services_.options);
+    if (testLog) log::line("[chat] %s", plainText(text).c_str());
+    if (chatFont_ == nullptr || (fromPlayer && services_.options.chatVisibility != ChatVisibility::Full)) return;  // ("Commands Only": nothing that players say)
+    if (!chat_.queueText) chat_.queueText = [this](std::size_t n) { return formatLanguageString(services_.language.get("chat.queue"), {std::to_string(n)}); };
+    if (fromPlayer) chat_.addPlayerMessage(std::move(text), *chatFont_, services_.options);
+    else chat_.addMessage(std::move(text), *chatFont_, services_.options);
+}
+
+// ChatListener: what a server's message goes through before it is shown.
+void GameSession::remoteChat(const StyledText& text, const net::ChatSource& from) {
+    if (from.kind == net::ChatSource::Kind::Overlay) return setActionBar(toLegacyText(text));
+    const GameOptions& o = services_.options;
+    const bool player = from.kind == net::ChatSource::Kind::Player;
+    const bool own = player && from.sender == remote_->selfId();
+    if (player && !own && o.onlyShowSecureChat && !from.secure) return;
+    if (player && hiddenPlayers_.count(from.sender) != 0) return;
+    StyledText shown = player && o.onlyShowSecureChat && !from.asSigned.empty() ? from.asSigned : text;
+    if (!player && o.hideMatchedNames && !hiddenPlayers_.empty()) {  // (guessChatUUID: a server that says it as its own words, "<name> ...")
+        const std::string plain = plainText(shown);
+        const std::size_t open = plain.find('<'), close = plain.find('>', open == std::string::npos ? 0 : open);
+        if (open != std::string::npos && close != std::string::npos) {
+            const auto who = hiddenPlayers_.begin();
+            for (auto it = who; it != hiddenPlayers_.end(); ++it) {
+                if (it->second == plain.substr(open + 1, close - open - 1)) return;
+            }
+        }
+    }
+    if (!o.chatColors) {  // ponytail: every colour a server sends goes, not only the ones written as codes in the text
+        for (TextSpan& span : shown) span.hasColor = span.bold = span.italic = span.underlined = span.strikethrough = false;
+    }
+    addChatMessage(std::move(shown), player);
 }
 
 void GameSession::chatInput(const std::string& text) {
@@ -2085,7 +2149,8 @@ void GameSession::chatInput(const std::string& text) {
     if (text[0] == '/') {
         runCommand(text.substr(1));
     } else {
-        addChatMessage("<" + services_.playerName + "> " + text);
+        if (services_.options.chatVisibility == ChatVisibility::Hidden) return addChatMessage("\xC2\xA7" "c" + services_.language.get("chat.disabled.options"));
+        addChatMessage({TextSpan{"<" + services_.playerName + "> " + text}}, true);
     }
 }
 

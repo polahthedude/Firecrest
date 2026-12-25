@@ -1,3 +1,4 @@
+#include "falcon/assets/snbt.hpp"
 #include "falcon/game/game_session.hpp"
 #include "falcon/game/spear.hpp"
 #include "falcon/game/use_prediction.hpp"
@@ -52,6 +53,13 @@ void GameSession::collectDrop(Block broken, int x, int y, int z, const ItemStack
         drops.emplace_back(own, 1);
     }
     const auto jitter = [this] { return static_cast<double>(randomFloat()) * 0.5 - 0.25; };
+    if (brokenBanner_ && brokenBanner_->first == std::array<int, 3>{x, y, z}) {  // (a player's head: the loot table's copy_components profile)
+        if (const NbtTag* profile = brokenBanner_->second.get("profile")) {
+            for (ItemStack& drop : drops) {
+                if (drop.type().name == "player_head") drop.components = editComponents(drop.components, {}, "profile", toSnbt(*profile));
+            }
+        }
+    }
     if (const std::string patterns = brokenBannerPatterns(x, y, z); !patterns.empty()) {  // (the banner loot table's copy_components)
         for (ItemStack& drop : drops) {
             if (drop.type().name.ends_with("_banner") && patterns.starts_with("[{")) drop.components = editComponents(drop.components, {}, "banner_patterns", patterns);
@@ -199,16 +207,12 @@ void GameSession::attackMob(int id) {
     playWorldSound(sound, SoundSource::Players, 1.0f, 1.0f);
     causeExhaustion(0.1f);  // (Player.attack)
     if (mobSim_) {
-        std::string species;  // (what the blow killed, for the statistics)
-        bool wasAlive = false;
+        std::string species;
         for (const Mob& m : mobSim_->mobs()) {
-            if (m.id == id) {
-                wasAlive = !m.dead();
-                species = m.species->id;
-            }
+            if (m.id == id) species = m.species->id;
         }
         // Two pushes, as the game does (LivingEntity.hurtServer: 0.4 away from the player; Player.attack: another 0.5 along where they look when they sprint): the second keeps only half of the first.
-        const int knockback = enchantmentLevel(held, "knockback") + (sprintHit ? 1 : 0);  // (Player.getKnockback: the enchantment, and one for a sprint)
+        const float knockback = static_cast<float>(std::clamp(equipment().apply(Attribute::AttackKnockback, enchantmentLevel(held, "knockback")), 0.0, 1024.0)) + (sprintHit ? 1.0f : 0.0f);  // (Player.getKnockback: the enchantment, and one for a sprint)
         mobSim_->playerLooting = enchantmentLevel(held, "looting");
         const int breach = enchantmentLevel(held, "breach");
         const Mob* struck = mobSim_->find(id);
@@ -231,9 +235,9 @@ void GameSession::attackMob(int id) {
             }
         }
         if (landed) {
-            if (knockback > 0) {
+            if (knockback > 0.0f) {
                 const double yaw = static_cast<double>(player_.yaw) * 3.14159265358979 / 180.0;
-                mobSim_->push(id, 0.5f * static_cast<float>(knockback), std::sin(yaw), -std::cos(yaw));
+                mobSim_->push(id, 0.5f * knockback, std::sin(yaw), -std::cos(yaw));
                 player_.vx *= 0.6, player_.vz *= 0.6;  // (Player.causeExtraKnockback: the push slows whoever gives it and ends the sprint)
                 player_.sprinting = false;
             }
@@ -269,7 +273,7 @@ void GameSession::attackMob(int id) {
                 }
             }
             const int edge = enchantmentLevel(held, "sweeping_edge");
-            const float ratio = edge > 0 ? static_cast<float>(edge) / static_cast<float>(edge + 1) : 0.0f;
+            const float ratio = static_cast<float>(std::clamp(equipment().apply(Attribute::SweepingDamageRatio, edge > 0 ? static_cast<double>(edge) / (edge + 1) : 0.0), 0.0, 1.0));
             const float sweepBase = 1.0f + ratio * std::max(0.0f, base + effectBonus) * (0.2f + strength * strength * 0.8f);
             const double yaw = static_cast<double>(player_.yaw) * 3.14159265358979 / 180.0;
             for (const int other : around) {
@@ -278,15 +282,7 @@ void GameSession::attackMob(int id) {
                 if (mobSim_->hurt(other, (sweepBase + enchantBonus(m->species->id)) * strength, player_.x, player_.z, 0.0f, true)) mobSim_->push(other, 0.4f, std::sin(yaw), -std::cos(yaw));
             }
         }
-        stats_["custom/damage_dealt"] += static_cast<std::int64_t>(std::lround(damage * 10.0f));
-        if (wasAlive) {
-            for (const Mob& m : mobSim_->mobs()) {
-                if (m.id == id && m.dead()) {
-                    ++stats_["custom/mob_kills"];
-                    ++stats_["killed/" + species];
-                }
-            }
-        }
+        if (const Mob* after = landed ? mobSim_->find(id) : nullptr) addStat("custom/damage_dealt", std::lround((healthBefore - std::max(0.0f, after->health)) * 10.0f));
     }
     if (!creative()) damageHeldTool(held.type().maxDamage > 0 && held.type().attackDamageBonus > 0.0f ? 1 : 0);
 }
@@ -359,6 +355,7 @@ void GameSession::breakBlockAt(int x, int y, int z, bool survival) {
     if (mobSim_ && !remote_ && blockTags_ && blockTags_->contains("guarded_by_piglins", registry_->state(broken).block)) mobSim_->angerPiglins(player_.x, player_.y, player_.z);
     particles_.blockBroken(broken, x, y, z, services_.options.particles);
     ++stats_["mined/" + registry_->type(broken).name];
+    if (physics_ && !remote_ && isBlockNamed(broken, "frosted_ice")) physics_->frostedIceGone(x, y, z);
     if (survival) causeExhaustion(0.005f);  // (Player.destroyBlock's food exhaustion)
     {  // the break sound of the block, heard where it was (a fire put out hisses instead)
         const std::array<double, 3> where = {x + 0.5, y + 0.5, z + 0.5};
@@ -597,10 +594,11 @@ void GameSession::digSurvival(double dt, bool fresh) {
     float effectSpeed = 1.0f;
     if (const int h = std::max(effects_.level("haste"), effects_.level("conduit_power")); h >= 0) effectSpeed *= 1.0f + 0.2f * static_cast<float>(h + 1);  // (a conduit's power counts as haste)
     if (const int f = effects_.level("mining_fatigue"); f >= 0) effectSpeed *= f == 0 ? 0.3f : f == 1 ? 0.09f : f == 2 ? 0.0027f : 8.1e-4f;
-    const bool slowUnderWater = player_.isUnderWater() && enchantmentLevel(inventory_.item(Inventory::kHead), "aqua_affinity") == 0;  // (aqua affinity: the submerged speed is 1)
+    // (submerged_mining_speed: a fifth; aqua affinity makes it whole)
+    if (player_.isUnderWater()) effectSpeed *= static_cast<float>(std::clamp(equipment().apply(Attribute::SubmergedMiningSpeed, enchantmentLevel(inventory_.item(Inventory::kHead), "aqua_affinity") == 0 ? 0.2 : 1.0), 0.0, 20.0));
     const float breakSpeed = std::max(0.0f, static_cast<float>(equipment().apply(Attribute::BlockBreakSpeed, 1.0)));
     const float efficiency = static_cast<float>(equipment().apply(Attribute::MiningEfficiency, 0.0));
-    const auto perTick = [&](Block b) { return mining_ ? mining_->progressPerTick(tool, b, player_.onGround, slowUnderWater, efficiency) * effectSpeed * breakSpeed : 1.0f; };
+    const auto perTick = [&](Block b) { return mining_ ? mining_->progressPerTick(tool, b, player_.onGround, false, efficiency) * effectSpeed * breakSpeed : 1.0f; };
     if (fresh) digClock_ = 0.0;
     digClock_ += dt;
     int ticks = static_cast<int>(digClock_ / kTickSeconds);
@@ -783,7 +781,20 @@ void GameSession::interactPass(double dt, bool active) {
         return;
     }
     // Spectators do nothing; adventure players cannot break or place blocks (on a server they can still hit).
-    if (info_.gameType == 3 || (info_.gameType == 2 && !remote_)) return;
+    if (info_.gameType == 3) {  // (but a click on a mob looks through its eyes: Player.attack for a spectator)
+        const bool click = isDown("key.attack");
+        if (click && !attackRawO_ && camera_ == 0) {
+            const double reach = std::min(3.0, target_ ? target_->distance : 3.0);
+            if (remote_) {
+                if (const int entity = entityUnderCrosshair(eye, look, reach); entity >= 0) remote_->sendSpectatorAction(entity);
+            } else if (const int mob = mobSim_ ? mobSim_->pick(eye, look, reach) : -1; mob > 0) {
+                camera_ = mob;
+            }
+        }
+        attackRawO_ = click;
+        return;
+    }
+    if (info_.gameType == 2 && !remote_) return;
 
     // ToggleKeyMapping: with the option on a press switches the action on or off instead of holding it.
     // A mouse button still down from the click that closed a menu is not a click in the world (KeyMapping.setAll takes up held keys, not buttons).
@@ -1087,6 +1098,10 @@ void GameSession::interactPass(double dt, bool active) {
             placeCooldown_ = kRepeatDelay;
             return;
         }
+        if (!inventory_.selectedItem().isEmpty() && inventory_.selectedItem().type().name.ends_with("bundle")) {  // (BundleItem.use: tickBundle)
+            if (bundleTicks_ < 0) bundleTicks_ = 0;
+            return;
+        }
         // Snowball / EggItem / EnderpearlItem.use: thrown at 1.5 the way the player looks (shootFromRotation, inaccuracy 1) with the player's
         // own movement; one used up (not in creative); a pearl waits a second before the next (the item's cooldown; ponytail: not shown on the
         // hotbar).
@@ -1186,7 +1201,8 @@ void GameSession::interactPass(double dt, bool active) {
     }
     if (attack && creative() && breakCooldown_ <= 0.0 && target_) {  // creative: every block goes at once, five ticks apart
         breakCooldown_ = kRepeatDelay;
-        if (target_->y > kMinY) {  // the floor of the world stays
+        const bool kept = isMasterBlock(renderer_.level().block(target_->x, target_->y, target_->z)) && !remote_ && !canUseMasterBlocks();  // (GameMasterBlock: only a game master breaks one)
+        if (target_->y > kMinY && !kept) {  // the floor of the world stays
             if (remote_) remote_->sendDig(net::kStartDestroy, target_->x, target_->y, target_->z, target_->face);
             breakBlockAt(target_->x, target_->y, target_->z, false);
             target_ = raycastBlocks(renderer_.level(), eye, look, equipment().apply(Attribute::BlockReach, kReach));
@@ -1432,6 +1448,7 @@ void GameSession::interactPass(double dt, bool active) {
                 if (next == there) return;
                 placed = registry_->get(placed, "waterlogged") == "true" ? registry_->with(next, "waterlogged", "true") : next;
             }
+            if (!remote_ && isMasterBlock(placed) && !canUseMasterBlocks()) return;  // (GameMasterBlockItem)
             // Level.isUnobstructed: not into the player's own body nor a mob's, but only where the new block collides (a flower, leaf litter or a
             // carpet's sliver can go at the player's feet; a whole block cannot).
             bool blocked = false;  // (the player, a mob, a boat or cart, falling sand)

@@ -21,9 +21,13 @@ struct TextSpan {
     bool italic = false;
     bool underlined = false;
     bool strikethrough = false;
+    std::string click;  // what a click on it does (click_event): the action, a colon, and its value ("open_url:https://..."); empty: nothing
     bool operator==(const TextSpan&) const = default;
 };
 using StyledText = std::vector<TextSpan>;
+
+// A component's click event as TextSpan::click; empty for one the chat does not know.
+[[nodiscard]] std::string clickOf(std::string_view action, std::string_view value);
 
 // The text of `styled` with the styling dropped.
 [[nodiscard]] std::string plainText(const StyledText& styled);
