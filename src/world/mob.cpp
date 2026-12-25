@@ -4000,7 +4000,13 @@ struct MobBrain {
     bool stompEggs() {
         if (!in.mobGriefing || !mobs.host_.setBlock) return false;
         const BlockRegistry& registry = blockRegistry();
-        const auto egg = [&](int x, int y, int z) { return registry.type(level.block(x, y, z)).name == "turtle_egg"; };
+        const BlockType* seen = nullptr;  // (the kind asked last: the search looks at 17,000 blocks, most of a few kinds)
+        bool seenEgg = false;
+        const auto egg = [&](int x, int y, int z) {
+            const BlockType& type = registry.type(level.block(x, y, z));
+            if (&type != seen) seen = &type, seenEgg = type.name == "turtle_egg";
+            return seenEgg;
+        };
         if (m.farmAt && !egg((*m.farmAt)[0], (*m.farmAt)[1], (*m.farmAt)[2])) m.farmAt.reset(), m.layTicks = 0;
         if (!m.farmAt && mobs.randomInt(200) == 0) {
             for (int r = 0; r <= 24 && !m.farmAt; ++r) {
@@ -8111,7 +8117,7 @@ void Mobs::tick(const MobTick& in) {
         const Aabb ab = a.box();
         for (std::size_t j = i + 1; j < mobs_.size(); ++j) {
             Mob& b = mobs_[j];
-            if (!pushable(b) || a.vehicle == b.id || b.vehicle == a.id || (a.vehicle != 0 && a.vehicle == b.vehicle) || !ab.intersects(b.box())) continue;
+            if (!ab.intersects(b.box()) || !pushable(b) || a.vehicle == b.id || b.vehicle == a.id || (a.vehicle != 0 && a.vehicle == b.vehicle)) continue;  // (the boxes first: pushable reads names)
             if (host_.mayPush && !host_.mayPush(a.id, b.id)) continue;
             ++crowd_[i], ++crowd_[j];
             double px = 0.0, pz = 0.0;

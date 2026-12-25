@@ -7,6 +7,7 @@
 #include "falcon/world/world_pipeline.hpp"
 #include "falcon/worldgen/overworld_generator.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <map>
@@ -224,6 +225,24 @@ int testStructureLoot(const std::filesystem::path& dataDir, const std::filesyste
         const auto fresh = WorldPipeline::create(*generator, blocks, dataDir, cacheDir, 12345, error);
         const auto found = fresh->locate(fresh->structures().structuresNamed("minecraft:stronghold"), x, 32, z);
         check(found && found->x >> 4 == nearest.first && found->z >> 4 == nearest.second, "not the nearest one", "strongholds");
+    }
+    {   // what a place is part of, asked chunk by chunk: the same whether the chunk was asked about before or not, and nothing outside a structure's box
+        const auto village = pipeline->locate(pipeline->structures().structuresNamed("#minecraft:village"), 0, 64, 0);
+        int inside = 0, outside = 0, pieces = 0;
+        bool same = village.has_value();
+        for (int i = 0; same && i < 40 * 40; ++i) {
+            const int x = village->x - 160 + i % 40 * 8, z = village->z - 160 + i / 40 * 8;
+            for (int y : {-40, 60, 64, 68, 72, 76, 80, 84, 88, 92, 96, 100, 300}) {
+                const auto first = pipeline->structuresAt(x, y, z), again = pipeline->structuresAt(x, y, z);
+                same = same && first == again;
+                const bool here = std::any_of(first.begin(), first.end(), [](const auto& s) { return s.first.find("village") != std::string::npos; });
+                pieces += std::any_of(first.begin(), first.end(), [](const auto& s) { return s.second; }) ? 1 : 0;
+                (here ? inside : outside) += 1;
+                if (y == 300 && here) std::printf("  a village at y 300: %d %d\n", x, z), same = false;
+            }
+        }
+        std::printf("  structures at a place: %d in a village's box, %d outside, %d in a piece, same %d\n", inside, outside, pieces, same ? 1 : 0);
+        check(same && inside > 0 && outside > 0 && pieces > 0 && pieces < inside + outside, "not told right", "structures at a place");
     }
     return failures;
 }

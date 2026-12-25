@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <limits>
 #include <list>
 #include <map>
 #include <exception>
@@ -548,6 +549,15 @@ struct WorldPipeline::Impl {
         auto made = std::make_shared<const Starts>(structures->createStarts(cx, cz, context));
         return made;
     }
+    // What structuresAt answers from, by chunk: natural spawning asks it many times a tick, and startsReaching looks at 289 chunks each time.
+    struct Reaching {
+        int structure;
+        BoundingBox box;
+        std::vector<BoundingBox> pieces;  // (those in the chunk's column)
+    };
+    std::map<std::pair<int, int>, std::vector<Reaching>> columns;
+    std::mutex columnsMutex;
+
     // The starts whose pieces reach `box`.
     Starts startsReaching(int cx, int cz, const BoundingBox& box) {
         // (first the ones nobody is making, then wait for the rest)
@@ -763,6 +773,8 @@ void WorldPipeline::park() {
     impl_->runs.setCap(0);
     if (std::getenv("FALCON_LOW_MEM") != nullptr) {  // (and the plans of the starts and caves, ~1.5 MB on the Wii)
         impl_->starts.setCap(0);
+        const std::lock_guard<std::mutex> lock(impl_->columnsMutex);
+        impl_->columns.clear();
         if (impl_->carvers) impl_->carvers->forgetPlans();
     }
 }
@@ -788,11 +800,25 @@ bool WorldPipeline::wake(std::string& error) {
 std::vector<std::pair<std::string, bool>> WorldPipeline::structuresAt(int x, int y, int z) const {
     Impl& m = *impl_;
     std::vector<std::pair<std::string, bool>> out;
-    for (const auto& start : m.startsReaching(x >> 4, z >> 4, {x, y, z, x, y, z})) {
-        if (!start->box.isInside(x, y, z)) continue;
-        bool inPiece = false;
-        for (const auto& piece : start->pieces) inPiece = inPiece || piece->box.isInside(x, y, z);
-        out.emplace_back(m.structures->structureName(start->structure), inPiece);
+    const int cx = x >> 4, cz = z >> 4;
+    const std::lock_guard<std::mutex> lock(m.columnsMutex);
+    auto found = m.columns.find({cx, cz});
+    if (found == m.columns.end()) {
+        const BoundingBox column{cx * 16, std::numeric_limits<int>::min(), cz * 16, cx * 16 + 15, std::numeric_limits<int>::max(), cz * 16 + 15};
+        std::vector<Impl::Reaching> reaching;
+        for (const auto& start : m.startsReaching(cx, cz, column)) {
+            Impl::Reaching& r = reaching.emplace_back(Impl::Reaching{start->structure, start->box, {}});
+            for (const auto& piece : start->pieces) {
+                if (piece->box.intersects(column)) r.pieces.push_back(piece->box);
+            }
+        }
+        if (m.columns.size() >= 512) m.columns.clear();  // (more than the chunks mobs spawn in, 17 x 17)
+        found = m.columns.emplace(std::pair{cx, cz}, std::move(reaching)).first;
+    }
+    for (const Impl::Reaching& r : found->second) {
+        if (!r.box.isInside(x, y, z)) continue;
+        const bool inPiece = std::any_of(r.pieces.begin(), r.pieces.end(), [&](const BoundingBox& b) { return b.isInside(x, y, z); });
+        out.emplace_back(m.structures->structureName(r.structure), inPiece);
     }
     return out;
 }
