@@ -2,6 +2,7 @@
 #include "falcon/world/world_pipeline.hpp"
 #include "falcon/util/thread_local.hpp"
 #include "falcon/util/console.hpp"
+#include "falcon/util/priority_pool.hpp"
 
 #include "falcon/world/block_registry.hpp"
 #include "falcon/world/block_support.hpp"
@@ -676,6 +677,7 @@ struct WorldPipeline::Impl {
     std::atomic<bool> stopAhead{false};
     std::vector<std::pair<int, int>> wanted;  // (columnsMutex)
     bool makingWanted = false;                // (columnsMutex)
+    std::unique_ptr<PriorityPool> aside;      // (startsAhead's thread, kept from the first column on)
     void wantColumn(int cx, int cz) {
         {
             const std::unique_lock<std::mutex> l(columnsMutex, std::try_to_lock);
@@ -684,8 +686,7 @@ struct WorldPipeline::Impl {
             if (makingWanted || (startsAhead.valid() && startsAhead.wait_for(std::chrono::seconds(0)) != std::future_status::ready)) return;
             makingWanted = true;
         }
-        nextThreadMakesChunks(0);
-        try { startsAhead = std::async(std::launch::async, [this] {
+        try { if (!aside) aside = std::make_unique<PriorityPool>(1); startsAhead = aside->ask([this] {
             for (;;) {
                 std::pair<int, int> at;
                 {

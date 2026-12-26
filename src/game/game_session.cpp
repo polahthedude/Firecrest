@@ -163,6 +163,7 @@ GameSession::Prepared::Rules readRules(const std::filesystem::path& root, const 
     steps.done("rules: behaviours");
     if (!loadKeyframeAnimations(root)) log::line("mobs: keyframe-animations.txt is missing or old in the game data (falcon_make_animations or Firecrest Builder makes it): some mobs move less\n");
     indexEntityModels(root);  // (here, not when the first mob of a kind comes into view mid-game)
+    indexMobBlocks();  // (nor these when the first one walks: 0.2 to 0.35 s of a 3DS's frame)
     steps.done("rules: mob models");
     r.advancements = AdvancementTree::load(root);
     steps.done("rules: advancements");
@@ -1064,7 +1065,7 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
     steps.done("session: body");
         if (!body_) falcon::log::line("player model: %s (F5 will not show the player)\n", bodyError.c_str());
         std::string mobError;
-        mobs_ = MobRenderer::create(resources, resources.dataRoot(), mobError);
+        mobs_ = MobRenderer::create(resources, resources.dataRoot(), mobError, models_.cardReader());
     steps.done("session: mob models");
         if (!mobs_) falcon::log::line("mobs: %s (they will not be drawn)\n", mobError.c_str());
     }
@@ -1138,6 +1139,7 @@ void GameSession::placeAtSpawn() {
 }
 
 GameSession::~GameSession() {
+    std::optional<SlowPart> waiting(std::in_place, "leaving: what was begun");
     if (trip_.ready.valid()) trip_.ready.wait();  // (its thread reads into this session)
     mapWorkStops_ = true;
     if (mapSearch_) mapSearch_->found.wait();  // ponytail: a search begun is ended first, seconds on a console
@@ -1150,10 +1152,12 @@ GameSession::~GameSession() {
     } catch (const std::exception& e) {
         falcon::log::line("spawn search: %s\n", e.what());
     }
+    waiting.reset();
     gItemCooldown = nullptr;
     for (const AmbientLoop& l : ambientLoops_) services_.sounds.stop(l.voice);  // (the world's ambience goes with it)
     if (remote_) net::setComponentTranslator(nullptr);
     if (ready_) addStat("custom/leave_game");
+    const SlowPart saving("leaving: the save");
     save();
 }
 
@@ -1428,9 +1432,12 @@ bool GameSession::save(bool aside) try {
     };
     gathering.reset();
     if (aside) {
-        nextThreadMakesChunks(0);  // (a New 3DS: on the core it leaves to the game)
         try {
+#ifdef __3DS__
+            savingAside_ = saver_.ask(write);
+#else
             savingAside_ = std::async(std::launch::async, write);
+#endif
             return true;
         } catch (const std::system_error&) {  // (no thread to be had: here, then)
         }

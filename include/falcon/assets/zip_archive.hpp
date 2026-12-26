@@ -29,6 +29,7 @@ public:
     [[nodiscard]] std::optional<std::string> readText(const std::string& name) const;
     [[nodiscard]] std::size_t entryCount() const { return entries_.size(); }
     [[nodiscard]] std::vector<std::string> entryNames() const;
+    [[nodiscard]] bool anyEntry(const std::function<bool(const std::string&)>& is) const;  // (without a list of the names)
 
 private:
     struct Entry {

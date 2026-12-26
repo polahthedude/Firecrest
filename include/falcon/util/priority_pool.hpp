@@ -7,10 +7,13 @@
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <future>
+#include <memory>
 #include <mutex>
 #include <new>
 #include <queue>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 namespace falcon {
@@ -44,6 +47,15 @@ public:
     PriorityPool& operator=(const PriorityPool&) = delete;
 
     void submit(float priority, std::function<void()> job) { push(Task{priority, next_, std::move(job)}); }
+    // A job with a result, as std::async's but on this pool's thread: a new thread each time needs its stack in one piece, which a console long at play no
+    // longer had (a New 3DS after nine minutes, 28 MB free, 2026-12-25). A job dropped with the pool leaves a broken promise.
+    template <class Job>
+    [[nodiscard]] std::future<std::invoke_result_t<Job>> ask(Job job) {
+        auto task = std::make_shared<std::packaged_task<std::invoke_result_t<Job>()>>(std::move(job));
+        auto result = task->get_future();
+        submit(0.0f, [task] { (*task)(); });
+        return result;
+    }
     // A job about the chunk (x, z): reprioritize() can give it a new priority later, `bias` plus what it says for (x, z).
     void submitAt(int x, int z, float bias, float priority, std::function<void()> job) {
         Task t{priority, 0, std::move(job)};

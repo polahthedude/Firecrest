@@ -355,7 +355,7 @@ int main(int argc, char** argv) {
         threadCreate(watch, nullptr, 16 * 1024, falcon::n3ds::kSoundPriority + 1, 0, true);
         const char* wanted = std::getenv("FALCON_REPORT");
         g_reporting = wanted != nullptr && wanted[0] == '1';
-        if (g_reporting) setenv("FALCON_SLOW_PARTS", "150", 0);  // (and what a frame stood still for; not FALCON_GPU_TEST: it draws the world wrongly behind the pause menu)
+        if (g_reporting) setenv("FALCON_SLOW_PARTS", "60", 0);  // (and what a frame stood still for; not FALCON_GPU_TEST: it draws the world wrongly behind the pause menu)
         if (!g_reporting) {
             const std::lock_guard lock(g_reportMutex);
             std::string().swap(g_report);

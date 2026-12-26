@@ -276,6 +276,7 @@ std::uint32_t climateColor(const Image& map, double temperature, double downfall
 
 BlockModels::BlockModels(const ResourceManager& resources, const BlockRegistry& registry)
     : resources_(resources), registry_(registry) {
+    if (std::getenv("FALCON_LOW_MEM") != nullptr) cardReader_ = std::make_unique<PriorityPool>(1, true);
     slots_ = std::make_unique<std::atomic<const StateRender*>[]>(registry.stateCount());
     for (std::size_t i = 0; i < registry.stateCount(); ++i) slots_[i].store(nullptr, std::memory_order_relaxed);
     // The size of every layer: the size of the stone picture (16 in the game, bigger in a high-resolution pack).
@@ -329,6 +330,7 @@ bool BlockModels::addPicture(const std::string& name, Image image, const std::fu
         });
     }
     pictures_[name] = {std::move(image), ++pictureUses_};
+    ++picturesChanged_;
     for (const auto& [piece, layer] : places) {  // (its layers go to the new one)
         layerOf_[piece] = makeLayer(piece, layer);
         if (layer < uploaded_) replaced_.push_back(layer);
@@ -368,14 +370,65 @@ void BlockModels::setHeadPicture(const std::string& components, const std::strin
 }
 
 std::uint16_t BlockModels::layerFor(const std::string& texture) const {
-    std::string name = stripNamespace(texture);
-    std::lock_guard<std::mutex> lock(textureMutex_);
-    if (const auto it = layerOf_.find(name); it != layerOf_.end()) return it->second;
-    if (layerMips_.size() >= 4000) return 0;
-    return makeLayer(name, -1);
+    const std::string name = stripNamespace(texture);
+    std::unique_lock<std::mutex> lock(textureMutex_);
+    const auto there = [&] { return layerOf_.count(name) != 0 && (soon_.empty() || soon_.count(name) == 0); };
+    if (there()) return layerOf_[name];
+    if (layerMips_.size() >= 4000 && layerOf_.count(name) == 0) return 0;
+    Layer made = readUnlocked(name, lock);
+    if (there()) return layerOf_[name];  // (another thread was as quick)
+    if (const auto it = layerOf_.find(name); it != layerOf_.end()) {  // (layerSoon's, wanted now: what is baked goes by its kind)
+        soon_.erase(name);
+        if (it->second < uploaded_) replaced_.push_back(it->second);
+        return putLayer(name, std::move(made), it->second);
+    }
+    return putLayer(name, std::move(made), -1);
+}
+
+std::uint16_t BlockModels::layerSoon(const std::string& texture) const {
+    if (!cardReader_) return layerFor(texture);
+    const std::string name = stripNamespace(texture);
+    std::uint16_t layer = 0;
+    {
+        const std::lock_guard<std::mutex> lock(textureMutex_);
+        if (const auto it = layerOf_.find(name); it != layerOf_.end()) return it->second;
+        if (layerMips_.size() >= 4000) return 0;
+        Layer none;
+        none.mips = generateMipLevels(blank(tile_, 0), kMipLevels, MipmapStrategy::Mean);
+        none.kind = RenderType::Cutout;
+        layer = putLayer(name, std::move(none), -1);
+        soon_.insert(name);
+    }
+    cardReader_->submit(0.0f, [this, name] { (void)layerFor(name); });
+    return layer;
+}
+
+BlockModels::Layer BlockModels::readUnlocked(const std::string& name, std::unique_lock<std::mutex>& lock) const {
+    for (;;) {
+        const std::uint64_t before = picturesChanged_;
+        const int tile = tile_;
+        std::optional<Image> own;
+        if (const auto it = pictures_.find(name.substr(0, name.find('@'))); it != pictures_.end()) own = it->second.image;
+        lock.unlock();
+        Layer made;
+        try {
+            made = readLayer(name, own ? &*own : nullptr, tile);
+        } catch (...) {
+            lock.lock();
+            throw;
+        }
+        lock.lock();
+        if (before == picturesChanged_) return made;
+    }
 }
 
 std::uint16_t BlockModels::makeLayer(const std::string& name, int replace) const {
+    const auto own = pictures_.find(name.substr(0, name.find('@')));
+    return putLayer(name, readLayer(name, own != pictures_.end() ? &own->second.image : nullptr, tile_), replace);
+}
+
+BlockModels::Layer BlockModels::readLayer(const std::string& name, const Image* own, int size) const {
+    Layer made;
     Image tile;
     Image strip;  // the whole picture, when it is a strip of animation frames
     int cell = -1, across = 1;
@@ -387,18 +440,17 @@ std::uint16_t BlockModels::makeLayer(const std::string& name, int replace) const
         if (std::sscanf(name.c_str() + at + 1, "%d,%d,%d,%d", &rx, &ry, &rw, &rh) != 4 || rw <= 0 || rh <= 0) rw = rh = 0;
     }
     if (rw > 0) {
-        const auto own = pictures_.find(file);
-        if (const auto bytes = own != pictures_.end() ? std::nullopt : resources_.readBytes(locationOf(file, "textures/", ".png")); bytes || own != pictures_.end()) {
-            if (const auto image = bytes ? decodePng(*bytes) : std::optional<Image>(own->second.image); image && !image->empty()) {
-                const double s = std::min(1.0, static_cast<double>(tile_) / std::max(rw, rh));
+        if (const auto bytes = own != nullptr ? std::nullopt : resources_.readBytes(locationOf(file, "textures/", ".png")); bytes || own != nullptr) {
+            if (const auto image = bytes ? decodePng(*bytes) : std::optional<Image>(*own); image && !image->empty()) {
+                const double s = std::min(1.0, static_cast<double>(size) / std::max(rw, rh));
                 const int w = std::max(1, static_cast<int>(std::lround(rw * s))), h = std::max(1, static_cast<int>(std::lround(rh * s)));
-                tile = blank(tile_, 0);
-                for (int y = 0; y < tile_; ++y) {
-                    for (int x = 0; x < tile_; ++x) {
+                tile = blank(size, 0);
+                for (int y = 0; y < size; ++y) {
+                    for (int x = 0; x < size; ++x) {
                         const int px = rx + (2 * std::min(x, w - 1) + 1) * rw / (2 * w), py = ry + (2 * std::min(y, h - 1) + 1) * rh / (2 * h);  // (texel middles: no edge row lost)
                         if (px < 0 || py < 0 || px >= image->width || py >= image->height) continue;
                         std::copy_n(&image->rgba[(static_cast<std::size_t>(py) * static_cast<std::size_t>(image->width) + static_cast<std::size_t>(px)) * 4], 4,
-                                    &tile.rgba[(static_cast<std::size_t>(y) * static_cast<std::size_t>(tile_) + static_cast<std::size_t>(x)) * 4]);
+                                    &tile.rgba[(static_cast<std::size_t>(y) * static_cast<std::size_t>(size) + static_cast<std::size_t>(x)) * 4]);
                     }
                 }
             }
@@ -417,20 +469,19 @@ std::uint16_t BlockModels::makeLayer(const std::string& name, int replace) const
                 const std::size_t from = (static_cast<std::size_t>((cell / across) * h + y) * static_cast<std::size_t>(image->width) + static_cast<std::size_t>((cell % across) * w)) * 4;
                 std::copy_n(&image->rgba[from], static_cast<std::size_t>(w) * 4, &piece.rgba[static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4]);
             }
-            tile = resizeNearest(piece, tile_);
+            tile = resizeNearest(piece, size);
         } else if (image && !image->empty()) {
-            tile = resizeNearest(firstFrame(*image), tile_);
+            tile = resizeNearest(firstFrame(*image), size);
             if (image->height > image->width && image->width > 0) strip = std::move(*image);
         }
     }
-    if (name == kPlainPicture) tile = blank(tile_, 0xFFFFFFFFu);
+    if (name == kPlainPicture) tile = blank(size, 0xFFFFFFFFu);
     const bool missing = tile.empty();
     if (missing) {
         falcon::log::line("block texture %s not found\n", name.c_str());
-        tile = missingTile(tile_);
+        tile = missingTile(size);
     }
-    const auto layer = static_cast<std::uint16_t>(replace >= 0 ? static_cast<std::size_t>(replace) : layerMips_.size());
-    const RenderType kind = missing ? RenderType::Opaque : classify(tile);
+    made.kind = missing ? RenderType::Opaque : classify(tile);
     // The smaller mip levels, made the way the game makes them: each texture's .png.mcmeta says how ("dark_cutout" for leaves,
     // "strict_cutout" for flowers, "mean" for glass; nothing: cutout if it has transparent texels, else mean). Besides averaging in
     // linear light this keeps the holes of leaves and plants the same size at every distance, and fills the colours of transparent
@@ -452,15 +503,14 @@ std::uint16_t BlockModels::makeLayer(const std::string& name, int replace) const
     }
     // A picture that is a strip of frames plays them (water, lava, fire ...): every frame is made ready with its mip levels, animate() swaps them in.
     if (!missing && !strip.empty() && strip.height >= strip.width * 2) {
-        Animation anim;
-        anim.layer = layer;
+        Animation& anim = made.animation;
         const int frameCount = strip.height / strip.width;
         for (int f = 0; f < frameCount; ++f) {
             Image frame;
             frame.width = frame.height = strip.width;
             const std::size_t bytes = static_cast<std::size_t>(strip.width) * static_cast<std::size_t>(strip.width) * 4;
             frame.rgba.assign(strip.rgba.begin() + static_cast<std::ptrdiff_t>(bytes * static_cast<std::size_t>(f)), strip.rgba.begin() + static_cast<std::ptrdiff_t>(bytes * static_cast<std::size_t>(f + 1)));
-            anim.frames.push_back(generateMipLevels(resizeNearest(frame, tile_), kMipLevels, strategy, alphaBias));
+            anim.frames.push_back(generateMipLevels(resizeNearest(frame, size), kMipLevels, strategy, alphaBias));
         }
         const int defaultTime = std::max(1, animation.is_object() ? animation.value("frametime", 1) : 1);
         if (animation.is_object() && animation.contains("frames") && animation["frames"].is_array()) {
@@ -478,9 +528,19 @@ std::uint16_t BlockModels::makeLayer(const std::string& name, int replace) const
             }
         }
         for (const int t : anim.ticks) anim.total += t;
-        animations_.push_back(std::move(anim));
     }
-    std::vector<Image> mips = generateMipLevels(std::move(tile), kMipLevels, strategy, alphaBias);
+    made.mips = generateMipLevels(std::move(tile), kMipLevels, strategy, alphaBias);
+    return made;
+}
+
+std::uint16_t BlockModels::putLayer(const std::string& name, Layer made, int replace) const {
+    const auto layer = static_cast<std::uint16_t>(replace >= 0 ? static_cast<std::size_t>(replace) : layerMips_.size());
+    std::erase_if(animations_, [layer](const Animation& a) { return a.layer == layer; });
+    if (!made.animation.frames.empty()) {
+        made.animation.layer = layer;
+        animations_.push_back(std::move(made.animation));
+    }
+    std::vector<Image>& mips = made.mips;
     std::array<std::uint32_t, 4> sum{};  // (what it looks like far off: the average of what is there of the smallest level)
     for (std::size_t i = 0; i + 3 < mips.back().rgba.size(); i += 4) {
         const std::uint32_t a = mips.back().rgba[i + 3];
@@ -489,12 +549,12 @@ std::uint16_t BlockModels::makeLayer(const std::string& name, int replace) const
     }
     if (sum[3] != 0 && layer < plain_.size()) plain_[layer].store(sum[0] / sum[3] << 16 | sum[1] / sum[3] << 8 | sum[2] / sum[3], std::memory_order_relaxed);
     if (replace >= 0) {
-        layerTypes_[layer] = kind;
+        layerTypes_[layer] = made.kind;
         layerMips_[layer] = std::move(mips);
         pendingFlag_.store(true, std::memory_order_release);
         return layer;
     }
-    layerTypes_.push_back(kind);
+    layerTypes_.push_back(made.kind);
     layerMips_.push_back(std::move(mips));
     layerOf_[name] = layer;
     pendingFlag_.store(true, std::memory_order_release);
@@ -506,6 +566,7 @@ bool BlockModels::reload(const ResourceManager& next) {
     const std::lock_guard<std::mutex> lock(textureMutex_);
     const ResourceManager before(resources_);
     resources_.setPacks(next.packs());
+    ++picturesChanged_;
     const auto moved = [&](const ResourceLocation& file) { return before.providers(file) != resources_.providers(file); };
     bool changed = false;
     // A pack of larger pictures: the tiles grow with it (not with FALCON_LOW_MEM, where they are scaled down to the size there is).
@@ -523,7 +584,6 @@ bool BlockModels::reload(const ResourceManager& next) {
     for (const auto& [name, layer] : layerOf_) {
         const std::string file = name.substr(0, name.find_first_of("@#"));
         if (layer == 0 || (!all && (pictures_.count(file) != 0 || (!moved(locationOf(file, "textures/", ".png")) && !moved(locationOf(file, "textures/", ".png.mcmeta")))))) continue;
-        std::erase_if(animations_, [layer = layer](const Animation& a) { return a.layer == layer; });
         const RenderType was = layerTypes_[layer];
         (void)makeLayer(name, layer);
         changed = changed || layerTypes_[layer] != was;

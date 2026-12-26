@@ -437,12 +437,7 @@ std::optional<nlohmann::json> GameSession::dataFileSoon(const std::string& file)
         return nlohmann::json::parse(in, nullptr, false);
     };
 #ifdef __3DS__
-    std::future<nlohmann::json>& coming = filesComing_[file];
-    if (!coming.valid()) coming = std::async(std::launch::async, read);
-    if (coming.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return std::nullopt;
-    nlohmann::json doc = coming.get();
-    filesComing_.erase(file);
-    return doc;
+    return filesComing_.take(models_.cardReader(), file, read);
 #else
     return read();
 #endif

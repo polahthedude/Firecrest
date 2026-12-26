@@ -462,6 +462,31 @@ void test_item_icons_real(const std::filesystem::path& assetsRoot, const std::sh
     const ResolvedItemModel& statue = icons.resolved("copper_golem_statue");
     CHECK(statue.parts.size() == 1 && statue.parts[0].special == "copper_golem_statue" && statue.parts[0].at[7] == 1.5 && statue.parts[0].at[5] == -1.0);
     CHECK(icons.kindOf(S("diamond_pickaxe")) == "flat" && icons.kindOf(S("stone")) == "block" && icons.kindOf(S("white_banner")) == "entity" && icons.kindOf(S("oak_stairs")) == "block");
+    // On a console a picture first wanted mid-game is a layer with nothing to be seen until its thread has read it; then the same as read at once.
+    {
+#ifdef _WIN32
+        _putenv_s("FALCON_LOW_MEM", "1");
+#else
+        setenv("FALCON_LOW_MEM", "1", 1);
+#endif
+        BlockModels console(resources, *blocks);
+#ifdef _WIN32
+        _putenv_s("FALCON_LOW_MEM", "");
+#else
+        unsetenv("FALCON_LOW_MEM");
+#endif
+        CHECK(console.cardReader() != nullptr && models.cardReader() == nullptr);
+        std::vector<std::uint16_t> layers;
+        const char* names[] = {"particle/flame", "particle/heart", "block/fire_0", "entity/experience/experience_orb#3/4"};
+        for (const char* n : names) layers.push_back(console.layerSoon(n));
+        for (std::size_t i = 0; i < layers.size(); ++i) CHECK(console.layerSoon(names[i]) == layers[i]);
+        CHECK(console.layerFor(names[1]) == layers[1] && console.layerImage(layers[1]).rgba == models.layerImage(models.layerFor(names[1])).rgba);  // (needed now: read now)
+        console.cardReader()->waitIdle();
+        for (std::size_t i = 0; i < layers.size(); ++i) {
+            const std::uint16_t whole = models.layerFor(names[i]);
+            CHECK(console.layerImage(layers[i]).rgba == models.layerImage(whole).rgba && console.layerType(layers[i]) == models.layerType(whole));
+        }
+    }
     // Pictures made in the background are the same as the ones made at once.
     {
         ResourceManager again(assetsRoot);

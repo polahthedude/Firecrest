@@ -584,7 +584,14 @@ struct ItemIcons::Rendered {
     std::string kind;  // "flat", "block", "stand-in", "missing"
 };
 
-ItemIcons::ItemIcons(BlockModels& models) : models_(models), usePackIcons_(!models.resources().packs().empty()) {}
+// Whether a pack changes what items look like: the baked pictures are the game's own. ponytail: then every icon is made live (0.14 s each on a New
+// 3DS), also those of items the pack leaves alone.
+static bool packsChangeItems(const ResourceManager& resources) {
+    const auto packs = resources.packs();
+    return std::any_of(packs.begin(), packs.end(), [](const auto& pack) { return pack->changesItems(); });
+}
+
+ItemIcons::ItemIcons(BlockModels& models) : models_(models), usePackIcons_(packsChangeItems(models.resources())) {}
 
 ItemIcons::~ItemIcons() {
     if (bakedFile_ != nullptr) std::fclose(bakedFile_);
@@ -1029,12 +1036,13 @@ void ItemIcons::setScale(int guiScale) {
 }
 
 void ItemIcons::reload() {
+    if (PriorityPool* reader = models_.cardReader()) reader->waitIdle();  // (a held item's model being made reads what goes here)
     {
         const std::lock_guard<std::mutex> lock(renderMutex_);
         resolved_.clear();
         textures_.clear();
     }
-    usePackIcons_ = !models_.resources().packs().empty();
+    usePackIcons_ = packsChangeItems(models_.resources());
     cell_.clear();
     next_ = 0;
     const std::lock_guard<std::mutex> lock(queueMutex_);

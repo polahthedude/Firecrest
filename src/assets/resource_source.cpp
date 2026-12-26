@@ -1,12 +1,27 @@
 #include "falcon/assets/resource_source.hpp"
 
+#include <algorithm>
 #include <fstream>
-#include <iterator>
 #include <system_error>
 
 namespace falcon {
 namespace fs = std::filesystem;
+
+std::optional<std::vector<unsigned char>> readWholeFile(const fs::path& file) {
+    std::ifstream in(file, std::ios::binary | std::ios::ate);
+    if (!in) return std::nullopt;
+    const auto size = static_cast<std::streamoff>(in.tellg());
+    std::vector<unsigned char> bytes(size > 0 ? static_cast<std::size_t>(size) : 0);
+    in.seekg(0);
+    in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    bytes.resize(static_cast<std::size_t>(std::max<std::streamsize>(in.gcount(), 0)));
+    return bytes;
+}
+
 namespace {
+
+constexpr const char* kItemFolders[] = {"assets/minecraft/items/", "assets/minecraft/models/", "assets/minecraft/blockstates/", "assets/minecraft/textures/item/",
+                                        "assets/minecraft/textures/block/", "assets/minecraft/textures/entity/"};
 
 class DirectoryPack final : public ResourceSource {
 public:
@@ -18,10 +33,14 @@ public:
     }
 
     std::optional<std::vector<unsigned char>> read(const ResourceLocation& loc) const override {
-        std::ifstream in(path(loc), std::ios::binary);
-        if (!in) return std::nullopt;
-        return std::vector<unsigned char>(std::istreambuf_iterator<char>(in),
-                                          std::istreambuf_iterator<char>());
+        return readWholeFile(path(loc));
+    }
+
+    bool changesItems() const override {
+        std::error_code ec;
+        for (const char* folder : kItemFolders)
+            if (fs::is_directory(root_ / folder, ec)) return true;
+        return false;
     }
 
 private:
@@ -40,6 +59,14 @@ public:
 
     std::optional<std::vector<unsigned char>> read(const ResourceLocation& loc) const override {
         return zip_.read(name(loc));
+    }
+
+    bool changesItems() const override {
+        return zip_.anyEntry([](const std::string& name) {
+            for (const char* folder : kItemFolders)
+                if (name.starts_with(folder) && !name.ends_with('/')) return true;
+            return false;
+        });
     }
 
 private:

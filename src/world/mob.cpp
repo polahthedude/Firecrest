@@ -8101,6 +8101,7 @@ void Mobs::tick(const MobTick& in) {
         r.vx = r.vy = r.vz = 0.0;
         r.fallDistance = 0.0;
     }
+    std::optional<SlowPart> rest(std::in_place, "mobs: crowds, shots, going");
     boardVehicles(in);
     // LivingEntity.pushEntities / Entity.push: mobs whose boxes overlap push each other apart, 0.05 at most a tick each way along the larger of
     // the two horizontal gaps; the player too. Not a mob with its rider or mount, a sleeping villager, carts, boats, armour stands. ponytail:
@@ -8174,6 +8175,7 @@ void Mobs::tick(const MobTick& in) {
     if (in.difficulty == 0) {  // peaceful: the hostile ones are gone
         mobs_.erase(std::remove_if(mobs_.begin(), mobs_.end(), [](const Mob& m) { return m.species->kind == MobKind::Hostile; }), mobs_.end());
     }
+    rest.reset();
     { const SlowPart slow("mobs: spawning"); naturalSpawning(in); }
     { const SlowPart slow("mobs: chunks' own"); populateChunks(in); }
 }

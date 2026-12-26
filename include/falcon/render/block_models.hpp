@@ -5,6 +5,7 @@
 #include "falcon/gfx/mipmaps.hpp"
 #include "falcon/gfx/texture_array.hpp"
 #include "falcon/render/entity_model.hpp"
+#include "falcon/util/priority_pool.hpp"
 #include "falcon/world/block_render.hpp"
 #include "falcon/world/item_stack.hpp"
 #include "falcon/world/mesher.hpp"
@@ -19,6 +20,7 @@
 #include <nlohmann/json_fwd.hpp>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace falcon {
@@ -73,6 +75,10 @@ public:
     // The layer of a block texture ("ns:block/stone", "block/stone"); a magenta layer if it is missing. "entity/experience/experience_orb#3/4" is cell 3
     // (left to right, then down) of a picture cut into 4 x 4 cells.
     std::uint16_t layerFor(const std::string& texture) const;
+    // The same for the main thread mid-game: with FALCON_LOW_MEM a picture not read yet is a layer with nothing to be seen until another thread has read it.
+    std::uint16_t layerSoon(const std::string& texture) const;
+    // The thread that reads what is first wanted mid-game (FALCON_LOW_MEM; else null: it is read at once). It is gone with this.
+    [[nodiscard]] PriorityPool* cardReader() const { return cardReader_.get(); }
     [[nodiscard]] std::uint32_t plainColor(std::uint16_t layer) const override { return layer < plain_.size() ? plain_[layer].load(std::memory_order_relaxed) : 0xFFFFFF; }
     [[nodiscard]] std::uint16_t plainLayer() const override { return plainLayer_; }
     [[nodiscard]] RenderType layerType(std::uint16_t layer) const;
@@ -248,8 +254,7 @@ private:
     std::size_t nextAnimation_ = 0, animationsLeft_ = 0;  // (animate)
     std::uint64_t animatedTick_ = 0;
     mutable std::size_t uploaded_ = 0;
-    std::vector<std::uint16_t> replaced_;  // layers below uploaded_ whose picture is another now
-    std::uint16_t makeLayer(const std::string& name, int replace) const;  // (under textureMutex_) a new layer, or that one made again
+    mutable std::vector<std::uint16_t> replaced_;  // layers below uploaded_ whose picture is another now
     // A picture that is a strip of frames (the .mcmeta animation): each frame with its mip levels, the order they play in and for how many ticks each.
     struct Animation {
         std::uint16_t layer = 0;
@@ -259,6 +264,19 @@ private:
         int shown = -1;
     };
     mutable std::vector<Animation> animations_;
+    // A layer ready to be put among the others. readLayer needs no lock (the card is slow, and the frame waited for it); `own`: the picture of addPicture() it is a piece of.
+    struct Layer {
+        std::vector<Image> mips;
+        RenderType kind = RenderType::Opaque;
+        Animation animation;  // (no frames: none)
+    };
+    Layer readLayer(const std::string& name, const Image* own, int tile) const;
+    std::uint16_t putLayer(const std::string& name, Layer made, int replace) const;  // (under textureMutex_) a new layer, or that one another picture
+    std::uint16_t makeLayer(const std::string& name, int replace) const;             // (under textureMutex_) both
+    // Reads it with the lock let go of, and again if the packs or pictures changed meanwhile.
+    Layer readUnlocked(const std::string& name, std::unique_lock<std::mutex>& lock) const;
+    mutable std::unordered_set<std::string> soon_;  // (layerSoon: layers whose picture has not been read)
+    mutable std::uint64_t picturesChanged_ = 0;  // (reload, addPicture)
     mutable std::atomic<bool> pendingFlag_{false};
     TextureArray2D array_;
     int arrayCapacity_ = 0;
@@ -270,6 +288,7 @@ private:
     int anisotropy_ = 1;
     std::atomic<int> biomeBlend_{2};
     std::vector<BiomeColor> biomeColors_;  // by biome id; empty: no biomes, plains colours everywhere
+    std::unique_ptr<PriorityPool> cardReader_;  // (last: its thread ends before what it fills is gone)
 };
 
 [[nodiscard]] TintSource tintSourceOf(const std::string& blockName);

@@ -1,5 +1,6 @@
 // Client tests: options, world.
 #include "test_support.hpp"
+#include "falcon/util/first_use.hpp"
 #include "falcon/game/chat.hpp"
 #include "falcon/text/font.hpp"
 #include "falcon/game/control_hints.hpp"
@@ -180,6 +181,27 @@ void test_resource_layers() {
         CHECK(zip.has_value());
         if (!zip) return;
         const auto p2 = falcon::makeZipPack(std::move(*zip));
+        // Only a pack with something an item is drawn from makes the icons live.
+        CHECK(!p1->changesItems() && !p2->changesItems());
+        writeText(base / "p3" / "assets" / "minecraft" / "textures" / "item" / "stick.png", "x");
+        CHECK(falcon::makeDirectoryPack(base / "p3")->changesItems());
+        writeBytes(base / "p4.zip", makeZip({{"assets/minecraft/textures/gui/a.png", "x", false}, {"assets/minecraft/textures/block/stone.png", "x", false}}));
+        CHECK(falcon::makeZipPack(std::move(*falcon::ZipArchive::open(base / "p4.zip")))->changesItems());
+        // What is first wanted mid-game: nothing until the other thread has made it, then once; at once without one; begun again when it failed.
+        {
+            falcon::PriorityPool pool(1);
+            falcon::FirstUse<std::string> first;
+            int made = 0;
+            const auto make = [&made] { return ++made == 1 ? throw std::bad_alloc() : std::string("mob"); };
+            CHECK(!first.take(&pool, "a", make) && first.pending("a"));
+            pool.waitIdle();
+            CHECK(!first.take(&pool, "a", make) && !first.pending("a"));
+            CHECK(!first.take(&pool, "a", make));
+            pool.waitIdle();
+            CHECK(first.take(&pool, "a", make) == "mob" && made == 2 && !first.pending("a"));
+            CHECK(pool.ask([] { return 7; }).get() == 7);
+            CHECK(first.take(nullptr, "b", make) == "mob" && made == 3);
+        }
         const ResourceLocation a("minecraft", "a.txt");
         const ResourceLocation b("minecraft", "b.txt");
         const ResourceLocation c("minecraft", "c.txt");

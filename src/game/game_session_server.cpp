@@ -636,7 +636,7 @@ void GameSession::resourcesReloaded() {
     hand_.reload();
     std::string error;
     if (auto fresh = PlayerBodyRenderer::create(resources_, resources_.dataRoot(), error)) body_ = std::move(fresh);
-    if (auto fresh = MobRenderer::create(resources_, resources_.dataRoot(), error)) mobs_ = std::move(fresh);
+    if (auto fresh = MobRenderer::create(resources_, resources_.dataRoot(), error, models_.cardReader())) mobs_ = std::move(fresh);
 }
 
 void GameSession::drawWornHead(const ItemStack& worn, const BodyHands& body, int sky, int block, const Matrix4f* viewProj) {

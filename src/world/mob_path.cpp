@@ -35,6 +35,7 @@ const std::vector<std::uint8_t>& gateTable() {
         for (std::size_t i = 0; i < t.size(); ++i) {
             const Block b = static_cast<Block>(i);
             const std::string& name = registry.blocks()[registry.state(b).block].name;
+            if (!name.ends_with("_fence") && !name.ends_with("_wall") && !name.ends_with("_fence_gate") && !name.ends_with("_door")) continue;  // (most: their properties are slow to read)
             const bool closed = registry.get(b, "open") != "true";
             if (name.ends_with("_fence") || name.ends_with("_wall") || (name.ends_with("_fence_gate") && closed) || (name == "iron_door" && closed)) t[i] = 1;
             else if (name.ends_with("_door") && closed) t[i] = 2;
@@ -66,6 +67,8 @@ struct Node {
 };
 
 }  // namespace
+
+void indexMobBlocks() { (void)hazardTable(), (void)gateTable(); }
 
 bool mobBlocks(Block b) {
     if (b == Block::Air) return false;

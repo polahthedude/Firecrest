@@ -64,6 +64,7 @@
 #include "falcon/world/villager_trades.hpp"
 #include "falcon/world/world_pipeline.hpp"
 #include "falcon/game/subtitle_overlay.hpp"
+#include "falcon/util/first_use.hpp"
 #include "falcon/util/random_seed.hpp"
 
 #include <array>
@@ -524,7 +525,7 @@ public:
     std::map<std::string, std::map<std::string, std::vector<MobSpawnChoice>>> biomeSpawns_;
     // A file of the game's data; on a New 3DS read beside the game, null until it is there (the card kept a tick waiting for 2 s, 2026-12-25).
     std::optional<nlohmann::json> dataFileSoon(const std::string& file);
-    std::map<std::string, std::future<nlohmann::json>> filesComing_;
+    FirstUse<nlohmann::json> filesComing_;
 
 public:
     // The background music where the player is (the environment attribute minecraft:audio/background_music: the dimension's, or the
@@ -1551,6 +1552,9 @@ private:
     std::filesystem::path savePath_;
     bool savingEnabled_ = true;
     double lastSaveTicks_ = 0.0;
+#ifdef __3DS__
+    PriorityPool saver_{1};  // (its own from the start: with no thread to be had the save stopped the game for seconds)
+#endif
     std::future<bool> savingAside_;  // (it uses nothing of this session)
     std::mt19937 rng_{static_cast<std::mt19937::result_type>(randomSeed())};
     struct TakenItem {

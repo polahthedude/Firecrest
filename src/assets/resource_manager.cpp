@@ -32,11 +32,7 @@ fs::path ResourceManager::resolve(const ResourceLocation& loc) const {
 
 namespace {
 
-std::optional<std::vector<unsigned char>> readFile(const fs::path& file) {
-    std::ifstream in(file, std::ios::binary);
-    if (!in) return std::nullopt;
-    return std::vector<unsigned char>(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-}
+std::optional<std::vector<unsigned char>> readFile(const fs::path& file) { return readWholeFile(file); }
 
 }  // namespace
 

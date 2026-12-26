@@ -246,10 +246,11 @@ std::vector<std::string> MobRenderer::supportedTypes() {
     return out;
 }
 
-std::unique_ptr<MobRenderer> MobRenderer::create(const ResourceManager& resources, const std::filesystem::path& gameDataDir, std::string&) {
+std::unique_ptr<MobRenderer> MobRenderer::create(const ResourceManager& resources, const std::filesystem::path& gameDataDir, std::string&, PriorityPool* cardReader) {
     auto out = std::unique_ptr<MobRenderer>(new MobRenderer());
     out->resources_ = &resources;
     out->dataDir_ = gameDataDir;
+    out->cardReader_ = cardReader;
     out->shader_ = ShaderProgram("mob", kVertex, kFragment);
     out->uProj_ = out->shader_.uniform("uProj");
     out->uLight_ = out->shader_.uniform("uLight");
@@ -368,78 +369,91 @@ MobRenderer::~MobRenderer() {
     if (vbo_ != 0) gl::DeleteBuffers(1, &vbo_);
 }
 
-// The model and the picture of a type, read the first time one is wanted (a type whose files are missing is remembered as not drawable).
+// The model and the picture of a type, read the first time one is wanted (a type whose files are missing is remembered as not drawable). On a
+// console the mob is drawn some frames later, when another thread has read them.
 MobRenderer::Loaded& MobRenderer::load(const std::string& type) {
-    const auto found = loaded_.find(type);
-    if (found != loaded_.end()) return found->second;
-    Loaded& entry = loaded_[type];
+    static Loaded none;
+    if (const auto found = loaded_.find(type); found != loaded_.end()) return found->second;
+    std::optional<Loaded> made = loading_.take(cardReader_, type, [type, resources = resources_, dataDir = dataDir_] { return read(type, *resources, dataDir); });
+    if (!made) return none;
+    const auto texture = [](Image& picture) {
+        const Image image = std::exchange(picture, {});
+        return image.empty() ? nullptr : std::make_unique<Texture2D>(image, FilterMode::Nearest);
+    };
+    made->texture = texture(made->picture);
+    made->woolTexture = texture(made->woolPicture);
+    return loaded_.emplace(type, std::move(*made)).first->second;
+}
+
+MobRenderer::Loaded MobRenderer::read(const std::string& type, const ResourceManager& resources, const std::filesystem::path& dataDir) {
+    Loaded entry;
     const bool baby = type.ends_with("#baby");  // (the baby model: "<type>#baby")
     const std::string base = baby ? type.substr(0, type.size() - 5) : type;
     const MobSpec* spec = specOf(base);
     if (spec == nullptr) return entry;
     const std::string modelName = std::string(spec->model) + (baby ? "_baby" : "");
     std::string error;
-    auto model = loadEntityModel(dataDir_, "minecraft:" + modelName + (type.starts_with("sulfur_cube") ? "#inner" : "#main"), error);
+    auto model = loadEntityModel(dataDir, "minecraft:" + modelName + (type.starts_with("sulfur_cube") ? "#inner" : "#main"), error);
     if (!model) return entry;
-    const auto bytes = resources_->readBytes(ResourceLocation("minecraft", std::string("textures/entity/") + spec->texture + (baby ? "_baby" : "") + ".png"));
+    const auto bytes = resources.readBytes(ResourceLocation("minecraft", std::string("textures/entity/") + spec->texture + (baby ? "_baby" : "") + ".png"));
     auto image = bytes ? decodePng(*bytes) : std::nullopt;
     if (!image || image->empty()) return entry;
     entry.model = std::move(*model);
-    entry.texture = std::make_unique<Texture2D>(*image, FilterMode::Nearest);
+    entry.picture = std::move(*image);
     entry.kind = spec->kind;
     entry.scale = spec->scale;
     if (base == "armor_stand") {  // the small stand has a model of its own
         std::string smallError;
-        if (auto small = loadEntityModel(dataDir_, "minecraft:armor_stand_small#main", smallError)) entry.small = std::move(*small);
+        if (auto small = loadEntityModel(dataDir, "minecraft:armor_stand_small#main", smallError)) entry.small = std::move(*small);
     }
     static const char* const kLayers[4] = {"#helmet", "#chestplate", "#leggings", "#boots"};
     for (std::size_t i = 0; i < 4; ++i) {  // HumanoidArmorLayer: the model's own armour layers, where the game has them
         std::string layerError;
-        if (auto layer = loadEntityModel(dataDir_, "minecraft:" + modelName + kLayers[i], layerError)) entry.armor[i] = std::move(*layer);
+        if (auto layer = loadEntityModel(dataDir, "minecraft:" + modelName + kLayers[i], layerError)) entry.armor[i] = std::move(*layer);
     }
     if (!baby && (type == "horse" || type == "donkey" || type == "mule" || type == "pig" || type == "strider" || type == "camel" || type == "camel_husk" || type.find("nautilus") != std::string::npos)) {
         std::string saddleError;
-        if (auto saddle = loadEntityModel(dataDir_, std::string("minecraft:") + (type == "zombie_nautilus_coral" ? "zombie_nautilus" : spec->model) + "#saddle", saddleError)) entry.saddle = std::move(*saddle);
+        if (auto saddle = loadEntityModel(dataDir, std::string("minecraft:") + (type == "zombie_nautilus_coral" ? "zombie_nautilus" : spec->model) + "#saddle", saddleError)) entry.saddle = std::move(*saddle);
     }
     if (base == "horse" || base.ends_with("llama")) {  // HorseArmorLayer / LlamaDecorLayer (a baby llama's decor on its own model)
         std::string bodyError;
         const char* layerModel = base == "horse" ? (baby ? nullptr : "minecraft:horse_armor#main") : baby ? "minecraft:llama_baby#decor" : "minecraft:llama#decor";
         if (layerModel != nullptr) {
-            if (auto layer = loadEntityModel(dataDir_, layerModel, bodyError)) entry.bodyLayer = std::move(*layer);
+            if (auto layer = loadEntityModel(dataDir, layerModel, bodyError)) entry.bodyLayer = std::move(*layer);
         }
     }
     if (!baby && (type.find("nautilus") != std::string::npos)) {  // the NAUTILUS_BODY equipment layer
         std::string bodyError;
-        if (auto layer = loadEntityModel(dataDir_, "minecraft:nautilus_armor#main", bodyError)) entry.bodyLayer = std::move(*layer);
+        if (auto layer = loadEntityModel(dataDir, "minecraft:nautilus_armor#main", bodyError)) entry.bodyLayer = std::move(*layer);
     }
     if (type == "wolf") {  // WolfArmorLayer
         std::string bodyError;
-        if (auto layer = loadEntityModel(dataDir_, "minecraft:wolf_armor#main", bodyError)) entry.bodyLayer = std::move(*layer);
+        if (auto layer = loadEntityModel(dataDir, "minecraft:wolf_armor#main", bodyError)) entry.bodyLayer = std::move(*layer);
     }
     if (base == "happy_ghast") {  // HappyGhastHarnessLayer: the harness has a model of its own (the ghastling's too)
         std::string harnessError;
-        if (auto harness = loadEntityModel(dataDir_, baby ? "minecraft:happy_ghast_baby_harness#main" : "minecraft:happy_ghast_harness#main", harnessError)) entry.harness = std::move(*harness);
-        if (auto ropes = loadEntityModel(dataDir_, baby ? "minecraft:happy_ghast_baby_ropes#main" : "minecraft:happy_ghast_ropes#main", harnessError)) entry.ropes = std::move(*ropes);
+        if (auto harness = loadEntityModel(dataDir, baby ? "minecraft:happy_ghast_baby_harness#main" : "minecraft:happy_ghast_harness#main", harnessError)) entry.harness = std::move(*harness);
+        if (auto ropes = loadEntityModel(dataDir, baby ? "minecraft:happy_ghast_baby_ropes#main" : "minecraft:happy_ghast_ropes#main", harnessError)) entry.ropes = std::move(*ropes);
     }
     if (base.starts_with("tropical_fish")) {  // TropicalFishPatternLayer: the pattern on a model of its own
         std::string patternError;
-        if (auto pattern = loadEntityModel(dataDir_, "minecraft:" + std::string(spec->model) + "#pattern", patternError)) entry.ropes = std::move(*pattern);
+        if (auto pattern = loadEntityModel(dataDir, "minecraft:" + std::string(spec->model) + "#pattern", patternError)) entry.ropes = std::move(*pattern);
     }
     if (type == "breeze" || type == "creaking") {  // their eyes' own model, and the breeze's wind
         std::string layerError;
-        if (auto eyes = loadEntityModel(dataDir_, "minecraft:" + type + "#eyes", layerError)) entry.eyes = std::move(*eyes);
+        if (auto eyes = loadEntityModel(dataDir, "minecraft:" + type + "#eyes", layerError)) entry.eyes = std::move(*eyes);
         if (type == "breeze") {
-            if (auto wind = loadEntityModel(dataDir_, "minecraft:breeze#wind", layerError)) entry.wind = std::move(*wind);
+            if (auto wind = loadEntityModel(dataDir, "minecraft:breeze#wind", layerError)) entry.wind = std::move(*wind);
         }
     }
     if (type.starts_with("sulfur_cube")) {
         std::string outerError;
-        if (auto outer = loadEntityModel(dataDir_, "minecraft:" + type + "#main", outerError)) entry.outer = std::move(*outer);
+        if (auto outer = loadEntityModel(dataDir, "minecraft:" + type + "#main", outerError)) entry.outer = std::move(*outer);
         entry.outerTexture = type == "sulfur_cube" ? "sulfur_cube/sulfur_cube_outer" : "sulfur_cube/sulfur_cube_outer_small";
     }
     if (type == "slime") {  // SlimeOuterLayer: the see-through jelly round the core
         std::string outerError;
-        if (auto outer = loadEntityModel(dataDir_, "minecraft:slime#outer", outerError)) entry.outer = std::move(*outer);
+        if (auto outer = loadEntityModel(dataDir, "minecraft:slime#outer", outerError)) entry.outer = std::move(*outer);
     }
     // SkeletonClothingLayer, DrownedOuterLayer, FrostbiteOuterLayer (a frostbite's baby has none)
     static constexpr std::pair<std::string_view, const char*> kClothes[] = {
@@ -447,15 +461,15 @@ MobRenderer::Loaded& MobRenderer::load(const std::string& type) {
     for (const auto& [kind, picture] : kClothes) {
         if (base != kind || (baby && kind != "drowned")) continue;
         std::string clothesError;
-        if (auto clothes = loadEntityModel(dataDir_, "minecraft:" + modelName + "#outer", clothesError)) entry.clothes = std::move(*clothes), entry.clothesTexture = std::string(picture) + (baby ? "_baby" : "");
+        if (auto clothes = loadEntityModel(dataDir, "minecraft:" + modelName + "#outer", clothesError)) entry.clothes = std::move(*clothes), entry.clothesTexture = std::string(picture) + (baby ? "_baby" : "");
     }
     if (base == "sheep") {  // the fleece: a second model with its own (grey) picture, which is coloured by the sheep's dye (white here)
         std::string woolError;
-        const auto woolBytes = resources_->readBytes(ResourceLocation("minecraft", baby ? "textures/entity/sheep/sheep_wool_baby.png" : "textures/entity/sheep/sheep_wool.png"));
+        const auto woolBytes = resources.readBytes(ResourceLocation("minecraft", baby ? "textures/entity/sheep/sheep_wool_baby.png" : "textures/entity/sheep/sheep_wool.png"));
         auto woolImage = woolBytes ? decodePng(*woolBytes) : std::nullopt;
-        if (auto wool = loadEntityModel(dataDir_, baby ? "minecraft:sheep_baby#wool" : "minecraft:sheep#wool", woolError); wool && woolImage && !woolImage->empty()) {
+        if (auto wool = loadEntityModel(dataDir, baby ? "minecraft:sheep_baby#wool" : "minecraft:sheep#wool", woolError); wool && woolImage && !woolImage->empty()) {
             entry.wool = std::move(*wool);
-            entry.woolTexture = std::make_unique<Texture2D>(*woolImage, FilterMode::Nearest);
+            entry.woolPicture = std::move(*woolImage);
         }
     }
     entry.ok = true;
@@ -524,6 +538,7 @@ void MobRenderer::render(const Matrix4f& viewProj, const std::array<double, 3>& 
     // A baby with a model of its own is drawn with it, at its own size, and with the baby pictures: "<name>_baby", a villager's type
     // under baby/ (no profession or level layers on a baby); a layer with no baby picture is left off.
     const bool baby = pose.baby && load(type + "#baby").ok;
+    if (pose.baby && loading_.pending(type + "#baby")) return;  // (not grown up meanwhile)
     Loaded& loaded = load(baby ? type + "#baby" : type);
     if (!loaded.ok) return;
     const auto babyPicture = [&](const std::string& name) -> std::string {
@@ -1083,6 +1098,7 @@ void MobRenderer::render(const Matrix4f& viewProj, const std::array<double, 3>& 
     gl::Uniform1f(uHurt_, pose.hurt > 0.0f ? 1.0f : 0.0f);
     const std::string ownName = babyPicture(pose.texture), collarName = babyPicture(pose.collar), overlayName = babyPicture(pose.overlay);
     const Texture2D* own = ownName.empty() ? nullptr : entityTexture(ownName);
+    if (own == nullptr && !ownName.empty() && reading_.pending("entity/" + ownName)) return gl::BindVertexArray(0);  // (not in another's coat meanwhile)
     if (pose.glowing) {  // (kept for the outline pass: renderGlowOutlines)
         Glow g;
         g.texture = own != nullptr ? own : loaded.texture.get();
@@ -1390,15 +1406,19 @@ void MobRenderer::render(const Matrix4f& viewProj, const std::array<double, 3>& 
     gl::BindVertexArray(0);
 }
 
+const Texture2D* MobRenderer::picture(Pictures& kept, const std::string& key, const std::string& path) {
+    if (const auto it = kept.find(key); it != kept.end()) return it->second.get();
+    const auto read = reading_.take(cardReader_, path, [path, resources = resources_] {
+        const auto bytes = resources->readBytes(ResourceLocation("minecraft", "textures/" + path + ".png"));
+        return bytes ? decodePng(*bytes) : std::nullopt;
+    });
+    if (!read) return nullptr;
+    const std::optional<Image>& image = *read;
+    return kept.emplace(key, image && !image->empty() ? std::make_unique<Texture2D>(*image, FilterMode::Nearest) : nullptr).first->second.get();
+}
+
 const Texture2D* MobRenderer::entityTexture(const std::string& key) {
-    auto it = armorTextures_.find(key);
-    if (it == armorTextures_.end()) {
-        std::unique_ptr<Texture2D> texture;
-        const auto bytes = resources_->readBytes(ResourceLocation("minecraft", (key.starts_with("block/") ? "textures/" : "textures/entity/") + key + ".png"));  // (a block's picture: the snow golem's pumpkin)
-        if (auto image = bytes ? decodePng(*bytes) : std::nullopt; image && !image->empty()) texture = std::make_unique<Texture2D>(*image, FilterMode::Nearest);
-        it = armorTextures_.emplace(key, std::move(texture)).first;
-    }
-    return it->second.get();
+    return picture(armorTextures_, key, (key.starts_with("block/") ? "" : "entity/") + key);  // (a block's picture: the snow golem's pumpkin)
 }
 
 // The model of an item frame (block/template_item_frame: a few boxes; template_item_frame_map, flat and full size, holding a map) with its two
@@ -1511,14 +1531,8 @@ void MobRenderer::renderItemFrame(const Matrix4f& viewProj, const std::array<dou
 // EntityRenderDispatcher.renderFlame: the layers of flames face the camera, full bright, cutout (no blending), each picture at the frame its
 // animation (one frame a tick) has reached.
 void MobRenderer::renderFlame(const Matrix4f& viewProj, const std::array<double, 3>& cam, const std::array<double, 3>& position, float width, float height, double ageTicks) {
-    if (!fireTried_) {
-        fireTried_ = true;
-        for (int i = 0; i < 2; ++i) {
-            const auto bytes = resources_->readBytes(ResourceLocation("minecraft", "textures/block/fire_" + std::to_string(i) + ".png"));
-            if (const auto image = bytes ? decodePng(*bytes) : std::nullopt) fire_[i] = std::make_unique<Texture2D>(*image, FilterMode::Nearest);
-        }
-    }
-    if (!fire_[0] || !fire_[1]) return;
+    const Texture2D* const fire[2] = {entityTexture("block/fire_0"), entityTexture("block/fire_1")};
+    if (fire[0] == nullptr || fire[1] == nullptr) return;
     const double cx = position[0] - cam[0], cy = position[1] - cam[1], cz = position[2] - cam[2];
     // ponytail: the quads face the camera's position (atan2 of the way to the entity) rather than the camera's own yaw; they differ off the middle of the view only
     const double yaw = std::atan2(-cx, cz);
@@ -1527,7 +1541,7 @@ void MobRenderer::renderFlame(const Matrix4f& viewProj, const std::array<double,
     std::vector<Vertex> lists[2];
     int index = 0;
     for (const FlameLayer& l : flameLayers(width, height)) {
-        const Texture2D& t = *fire_[index % 2];
+        const Texture2D& t = *fire[index % 2];
         const int frames = std::max(1, t.height() / std::max(1, t.width()));
         const float frame = static_cast<float>(static_cast<long long>(ageTicks) % frames);
         const float v0 = frame / static_cast<float>(frames), v1 = (frame + 1.0f) / static_cast<float>(frames);
@@ -1556,7 +1570,7 @@ void MobRenderer::renderFlame(const Matrix4f& viewProj, const std::array<double,
     gl::BindBuffer(gl::ARRAY_BUFFER, vbo_);
     for (int i = 0; i < 2; ++i) {
         if (lists[i].empty()) continue;
-        fire_[i]->bind(0);
+        fire[i]->bind(0);
         gl::BufferData(gl::ARRAY_BUFFER, static_cast<gl::GLsizeiptr>(lists[i].size() * sizeof(Vertex)), lists[i].data(), gl::STREAM_DRAW);
         gl::DrawArrays(gl::TRIANGLES, 0, static_cast<gl::GLsizei>(lists[i].size()));
     }
@@ -1567,19 +1581,10 @@ void MobRenderer::renderFlame(const Matrix4f& viewProj, const std::array<double,
 // faces (0 faces south, a quarter turn at a time as the game turns paintings). Nothing is drawn for a picture the game's files do not have.
 void MobRenderer::renderPainting(const Matrix4f& viewProj, const std::array<double, 3>& cam, const std::string& name, int widthBlocks, int heightBlocks, const std::array<double, 3>& position,
                                  float yaw, const std::array<float, 3>& light) {
-    const auto textureOf = [&](const std::string& file) -> Texture2D* {
-        auto it = paintingTextures_.find(file);
-        if (it == paintingTextures_.end()) {
-            std::unique_ptr<Texture2D> texture;
-            const auto bytes = resources_->readBytes(ResourceLocation("minecraft", "textures/painting/" + file + ".png"));
-            if (const auto image = bytes ? decodePng(*bytes) : std::nullopt) texture = std::make_unique<Texture2D>(*image, FilterMode::Nearest);
-            it = paintingTextures_.emplace(file, std::move(texture)).first;
-        }
-        return it->second.get();
-    };
-    Texture2D* front = textureOf(name);
+    const auto textureOf = [&](const std::string& file) { return picture(paintingTextures_, file, "painting/" + file); };
+    const Texture2D* front = textureOf(name);
     if (front == nullptr || widthBlocks <= 0 || heightBlocks <= 0) return;
-    Texture2D* back = textureOf("back");
+    const Texture2D* back = textureOf("back");
     const double radians = static_cast<double>(yaw) * static_cast<double>(kDegrees);
     const double fx = -std::sin(radians), fz = std::cos(radians);   // the way it faces
     const double rx = std::cos(radians), rz = std::sin(radians);    // to the right of someone who looks at it

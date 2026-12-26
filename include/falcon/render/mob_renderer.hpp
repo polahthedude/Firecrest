@@ -5,6 +5,7 @@
 #include "falcon/render/camera.hpp"
 #include "falcon/render/entity_model.hpp"
 #include "falcon/render/player_body.hpp"
+#include "falcon/util/first_use.hpp"
 
 #include <array>
 #include <filesystem>
@@ -147,7 +148,8 @@ inline std::vector<FlameLayer> flameLayers(float width, float height) {
 class MobRenderer {
 public:
     // Null (and `error`) when the shader cannot be made.
-    [[nodiscard]] static std::unique_ptr<MobRenderer> create(const ResourceManager& resources, const std::filesystem::path& gameDataDir, std::string& error);
+    [[nodiscard]] static std::unique_ptr<MobRenderer> create(const ResourceManager& resources, const std::filesystem::path& gameDataDir, std::string& error,
+                                                             PriorityPool* cardReader = nullptr);
     ~MobRenderer();
     MobRenderer(const MobRenderer&) = delete;
     MobRenderer& operator=(const MobRenderer&) = delete;
@@ -199,10 +201,17 @@ private:
         std::optional<EntityPart> bodyLayer;  // horse_armor#main (a horse), llama#decor (a llama's carpet)
         std::array<std::optional<EntityPart>, 4> armor;  // the model's armour layers (#helmet ... #boots), for the kinds that have them
         std::unique_ptr<Texture2D> texture, woolTexture;
+        Image picture, woolPicture;  // (read, and not yet textures)
         char kind = 's';
         float scale = 1.0f;
     };
     Loaded& load(const std::string& type);
+    static Loaded read(const std::string& type, const ResourceManager& resources, const std::filesystem::path& dataDir);
+    PriorityPool* cardReader_ = nullptr;  // (reads what is first wanted, where there is one; not this one's)
+    FirstUse<Loaded> loading_;
+    FirstUse<std::optional<Image>> reading_;  // by the path of the picture
+    using Pictures = std::map<std::string, std::unique_ptr<Texture2D>>;
+    const Texture2D* picture(Pictures& kept, const std::string& key, const std::string& path);  // textures/<path>.png, kept by `key`; null while it is being read, or if there is none
 
     const ResourceManager* resources_ = nullptr;
     std::filesystem::path dataDir_;
@@ -225,8 +234,6 @@ private:
     };
     void loadFrame(FrameModel& frame, bool glow, bool map);
     FrameModel plainFrame_, glowFrame_, plainMapFrame_, glowMapFrame_;
-    std::unique_ptr<Texture2D> fire_[2];  // block/fire_0 and fire_1 (their frames stacked down the picture), loaded the first time something burns
-    bool fireTried_ = false;
     std::map<std::string, std::unique_ptr<Texture2D>> paintingTextures_;  // by file name; null for one the game does not have
     ShaderProgram shader_;
     struct Glow {

@@ -1076,6 +1076,7 @@ struct RidingJump {
 // A flyer's path through the air (open, dry, safe cells) to next to `goal`; the nearest it got if out of reach.
 [[nodiscard]] std::vector<std::array<int, 3>> findFlyPath(const Level& level, const std::array<int, 3>& from, const std::array<int, 3>& goal, int maxNodes);
 // Whether a cell stops a walking mob (a full block) and whether it hurts one (lava, fire, a cactus ...).
+void indexMobBlocks();  // works out what each block is to a walking mob now, not when the first one walks
 [[nodiscard]] bool mobBlocks(Block b);
 [[nodiscard]] bool mobHazard(Block b);
 // A spot for a player taken at random near (x, y, z) (ChorusFruit: TeleportRandomlyConsumeEffect): up to 16 cells within `reach` blocks each way, with air at feet and head and

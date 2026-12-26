@@ -181,7 +181,7 @@ bool Particles::generic(const std::string& type, double x, double y, double z, d
                 for (const nlohmann::json& t : doc["textures"]) {
                     std::string name = t.is_string() ? t.get<std::string>() : std::string();
                     if (name.starts_with("minecraft:")) name.erase(0, 10);
-                    if (!name.empty()) sheet.layers.push_back(models_.layerFor("particle/" + name));
+                    if (!name.empty()) sheet.layers.push_back(models_.layerSoon("particle/" + name));
                 }
             }
             for (std::size_t i = 1; i < std::size(kKinds); ++i) {
@@ -229,7 +229,7 @@ void Particles::itemBit(const std::string& texture, double x, double y, double z
     p.size = static_cast<float>(0.1 * (random() * 0.5 + 0.5));  // (half the usual size)
     p.gravity = 1.0f;
     p.lifetime = static_cast<int>(4.0 / (random() * 0.9 + 0.1));
-    p.layer = models_.layerFor(texture);
+    p.layer = models_.layerSoon(texture);
     p.uo = static_cast<std::uint8_t>(random() * 3.0);
     p.vo = static_cast<std::uint8_t>(random() * 3.0);
     p.rgb = {255, 255, 255};
@@ -240,7 +240,7 @@ void Particles::itemBit(const std::string& texture, double x, double y, double z
 void Particles::addSmoke(double x, double y, double z) {
     if (live_.size() >= kMaxParticles) return;
     if (!smokeLoaded_) {
-        for (std::size_t i = 0; i < smokeLayers_.size(); ++i) smokeLayers_[i] = models_.layerFor("particle/big_smoke_" + std::to_string(i));
+        for (std::size_t i = 0; i < smokeLayers_.size(); ++i) smokeLayers_[i] = models_.layerSoon("particle/big_smoke_" + std::to_string(i));
         smokeLoaded_ = true;
     }
     Particle p{};
@@ -260,23 +260,23 @@ void Particles::addSmoke(double x, double y, double z) {
 
 void Particles::loadAmbient() {
     if (ambientLoaded_) return;
-    for (std::size_t i = 0; i < genericLayers_.size(); ++i) genericLayers_[i] = models_.layerFor("particle/generic_" + std::to_string(i));
-    flameLayer_ = models_.layerFor("particle/flame");
-    soulFlameLayer_ = models_.layerFor("particle/soul_fire_flame");
-    copperFlameLayer_ = models_.layerFor("particle/copper_fire_flame");
-    lavaLayer_ = models_.layerFor("particle/lava");
-    heartLayer_ = models_.layerFor("particle/heart");
-    angryLayer_ = models_.layerFor("particle/angry");
-    for (std::size_t i = 0; i < splashLayers_.size(); ++i) splashLayers_[i] = models_.layerFor("particle/splash_" + std::to_string(i));
-    bubbleLayer_ = models_.layerFor("particle/bubble");
-    bobberLayer_ = models_.layerFor("entity/fishing/fishing_hook");
-    for (std::size_t i = 0; i < sparkLayers_.size(); ++i) sparkLayers_[i] = models_.layerFor("particle/spark_" + std::to_string(i));
-    flashLayer_ = models_.layerFor("particle/flash");
-    dripHangLayer_ = models_.layerFor("particle/drip_hang");
-    dripFallLayer_ = models_.layerFor("particle/drip_fall");
-    dripLandLayer_ = models_.layerFor("particle/drip_land");
-    glitterLayer_ = models_.layerFor("particle/glitter_4");
-    glintLayer_ = models_.layerFor("particle/glint");
+    for (std::size_t i = 0; i < genericLayers_.size(); ++i) genericLayers_[i] = models_.layerSoon("particle/generic_" + std::to_string(i));
+    flameLayer_ = models_.layerSoon("particle/flame");
+    soulFlameLayer_ = models_.layerSoon("particle/soul_fire_flame");
+    copperFlameLayer_ = models_.layerSoon("particle/copper_fire_flame");
+    lavaLayer_ = models_.layerSoon("particle/lava");
+    heartLayer_ = models_.layerSoon("particle/heart");
+    angryLayer_ = models_.layerSoon("particle/angry");
+    for (std::size_t i = 0; i < splashLayers_.size(); ++i) splashLayers_[i] = models_.layerSoon("particle/splash_" + std::to_string(i));
+    bubbleLayer_ = models_.layerSoon("particle/bubble");
+    bobberLayer_ = models_.layerSoon("entity/fishing/fishing_hook");
+    for (std::size_t i = 0; i < sparkLayers_.size(); ++i) sparkLayers_[i] = models_.layerSoon("particle/spark_" + std::to_string(i));
+    flashLayer_ = models_.layerSoon("particle/flash");
+    dripHangLayer_ = models_.layerSoon("particle/drip_hang");
+    dripFallLayer_ = models_.layerSoon("particle/drip_fall");
+    dripLandLayer_ = models_.layerSoon("particle/drip_land");
+    glitterLayer_ = models_.layerSoon("particle/glitter_4");
+    glintLayer_ = models_.layerSoon("particle/glint");
     ambientLoaded_ = true;
 }
 
@@ -668,7 +668,7 @@ void Particles::addLeaf(const std::string& leaves, double x, double y, double z,
     p.x = p.xo = x;
     p.y = p.yo = y;
     p.z = p.zo = z;
-    p.layer = models_.layerFor(poplar ? "particle/" + leaves.substr(0, leaves.size() - 7) + "_" + std::to_string(1 + static_cast<int>(random() * 4.0))
+    p.layer = models_.layerSoon(poplar ? "particle/" + leaves.substr(0, leaves.size() - 7) + "_" + std::to_string(1 + static_cast<int>(random() * 4.0))
                                       : std::string("particle/") + (cherry ? "cherry_" : pale ? "pale_oak_" : "leaf_") + std::to_string(static_cast<int>(random() * 12.0)));
     p.rgb = cherry || pale || poplar ? std::array<std::uint8_t, 3>{255, 255, 255} : rgb;
     p.size = static_cast<float>((random() < 0.5 ? 0.05 : 0.075) * (cherry ? 1.0 : 2.0));
@@ -700,7 +700,7 @@ void Particles::addLetter(double x, double y, double z, double xd, double yd, do
     const double f = random() * 0.6 + 0.4;
     p.rgb = {static_cast<std::uint8_t>(f * 0.9 * 255), static_cast<std::uint8_t>(f * 0.9 * 255), static_cast<std::uint8_t>(f * 255)};
     p.lifetime = static_cast<int>(random() * 10.0) + 30;
-    p.layer = models_.layerFor(std::string("particle/sga_") + static_cast<char>('a' + static_cast<int>(random() * 26.0)));
+    p.layer = models_.layerSoon(std::string("particle/sga_") + static_cast<char>('a' + static_cast<int>(random() * 26.0)));
     p.uo = p.vo = 255;
     p.smoke = true;
     p.kind = Particle::Kind::Letter;
@@ -1070,7 +1070,7 @@ void Particles::animateTick(const WorldRenderer& world, int x, int y, int z) {
         world.lightAt(x, y, z, sky, block);
         if (oneIn(30) && sky >= 15 && static_cast<float>(sky) - fireflySky_ <= 13.0f) sound("block.firefly_bush.idle", 1.0f, 1.0f);
         if (block > 13 || static_cast<float>(sky) - fireflySky_ > 13.0f || random() > 0.7 || live_.size() >= kMaxParticles) return;
-        addSprite(x + random() * 10.0 - 5.0, y + random() * 5.0, z + random() * 10.0 - 5.0, (random() - 0.5) * 0.03, (random() - 0.5) * 0.03, (random() - 0.5) * 0.03, models_.layerFor("particle/firefly"),
+        addSprite(x + random() * 10.0 - 5.0, y + random() * 5.0, z + random() * 10.0 - 5.0, (random() - 0.5) * 0.03, (random() - 0.5) * 0.03, (random() - 0.5) * 0.03, models_.layerSoon("particle/firefly"),
                   0xFFFFFF, 0.075f, 200 + static_cast<int>(random() * 100.0), 0.0f);
         live_.back().spell = false;
         live_.back().kind = Particle::Kind::Firefly;
@@ -1154,7 +1154,7 @@ bool Particles::spawn(const std::string& type, double x, double y, double z, dou
     else if (type == "noxious_gas" || type == "geyser_plume") {  // potent sulfur: its gas drifts, its eruption's plume shoots up
         const bool gas = type == "noxious_gas";
         const std::string sprite = "particle/" + type + "_0" + static_cast<char>('1' + static_cast<int>(random() * 8.0));
-        addSprite(x, y, z, 0.0, 0.0, 0.0, models_.layerFor(sprite), 0xFFFFFF, gas ? 0.5f : 0.4f, gas ? 30 + static_cast<int>(random() * 15) : 14 + static_cast<int>(random() * 8), gas ? 0.0f : 0.4f);
+        addSprite(x, y, z, 0.0, 0.0, 0.0, models_.layerSoon(sprite), 0xFFFFFF, gas ? 0.5f : 0.4f, gas ? 30 + static_cast<int>(random() * 15) : 14 + static_cast<int>(random() * 8), gas ? 0.0f : 0.4f);
         if (live_.size() > before) live_.back().spell = false, live_.back().kind = Particle::Kind::Suspended;
     }
     else if (type == "lava") addLava(x, y, z);
@@ -1180,15 +1180,15 @@ bool Particles::spawn(const std::string& type, double x, double y, double z, dou
     else if (type == "bubble") addWater(Particle::Kind::Bubble, x, y, z, xd, yd, zd);
     else if (type == "firework") addSpark(x, y, z, 0.0, 0.0, 0.0, nullptr);
     else if (type == "composter" || type == "happy_villager") addSprite(x, y, z, 0.0, 0.0, 0.0, glintLayer_, 0xFFFFFF, static_cast<float>(0.1 * (random() * 0.5 + 0.5) * 2.0 * (random() * 0.6 + 0.6)), 3 + static_cast<int>(random() * 5), 0.0f);  // (SuspendedTownParticle.ComposterFillProvider)
-    else if (type == "crit") return addCrit(x, y, z, xd, yd, zd, models_.layerFor("particle/critical_hit"), {1.0, 1.0, 1.0}), true;
-    else if (type == "enchanted_hit") return addCrit(x, y, z, xd, yd, zd, models_.layerFor("particle/enchanted_hit"), {0.3, 0.8, 1.0}), true;
+    else if (type == "crit") return addCrit(x, y, z, xd, yd, zd, models_.layerSoon("particle/critical_hit"), {1.0, 1.0, 1.0}), true;
+    else if (type == "enchanted_hit") return addCrit(x, y, z, xd, yd, zd, models_.layerSoon("particle/enchanted_hit"), {0.3, 0.8, 1.0}), true;
     else if (type == "damage_indicator") {
-        addCrit(x, y, z, xd, yd + 1.0, zd, models_.layerFor("particle/damage"), {1.0, 1.0, 1.0});
+        addCrit(x, y, z, xd, yd + 1.0, zd, models_.layerSoon("particle/damage"), {1.0, 1.0, 1.0});
         if (live_.size() > before) live_.back().lifetime = 20;
         return true;
     } else if (type == "sweep_attack") {  // AttackSweepParticle: the arc of a sweeping blow, eight pictures in four ticks
         const auto grey = static_cast<std::uint32_t>((random() * 0.6 + 0.4) * 255.0);
-        addSprite(x, y, z, 0.0, 0.0, 0.0, models_.layerFor("particle/sweep_0"), grey << 16 | grey << 8 | grey, 1.0f, 4, 0.0f);
+        addSprite(x, y, z, 0.0, 0.0, 0.0, models_.layerSoon("particle/sweep_0"), grey << 16 | grey << 8 | grey, 1.0f, 4, 0.0f);
         if (live_.size() > before) live_.back().spell = false, live_.back().kind = Particle::Kind::Sweep;
         return true;
     } else if (type == "ash" || type == "white_ash") {  // AshParticle / WhiteAshParticle
@@ -1215,12 +1215,12 @@ bool Particles::spawn(const std::string& type, double x, double y, double z, dou
     else if (type == "enchant") return addLetter(x, y, z, xd, yd, zd), true;
     else if (type == "nautilus") {  // (NautilusProvider: the same way, a shell)
         addLetter(x, y, z, xd, yd, zd);
-        if (live_.size() > before) live_.back().layer = models_.layerFor("particle/nautilus");
+        if (live_.size() > before) live_.back().layer = models_.layerSoon("particle/nautilus");
         return true;
     }
     else if (type == "vault_connection") {  // FlyTowardsPositionParticle.VaultConnectionProvider: the same way, a spark half as big again
         addLetter(x, y, z, xd, yd, zd);
-        if (live_.size() > before) live_.back().layer = models_.layerFor("particle/vault_connection"), live_.back().size *= 1.5f;
+        if (live_.size() > before) live_.back().layer = models_.layerSoon("particle/vault_connection"), live_.back().size *= 1.5f;
         return true;
     }
     else return generic(type, x, y, z, xd, yd, zd);
@@ -1263,7 +1263,7 @@ void Particles::explosion(double x, double y, double z, bool large) {
 void Particles::addBoom(double x, double y, double z, float size) {  // HugeExplosionParticle: still, grey, lit by itself
     if (live_.size() >= kMaxParticles) return;
     if (!boomLoaded_) {
-        for (std::size_t i = 0; i < boomLayers_.size(); ++i) boomLayers_[i] = models_.layerFor("particle/explosion_" + std::to_string(i));
+        for (std::size_t i = 0; i < boomLayers_.size(); ++i) boomLayers_[i] = models_.layerSoon("particle/explosion_" + std::to_string(i));
         boomLoaded_ = true;
     }
     Particle p{};
@@ -1283,7 +1283,7 @@ void Particles::addBoom(double x, double y, double z, float size) {  // HugeExpl
 void Particles::addGust(double x, double y, double z) {
     if (live_.size() >= kMaxParticles) return;
     if (!gustLoaded_) {
-        for (std::size_t i = 0; i < gustLayers_.size(); ++i) gustLayers_[i] = models_.layerFor("particle/gust_" + std::to_string(i));
+        for (std::size_t i = 0; i < gustLayers_.size(); ++i) gustLayers_[i] = models_.layerSoon("particle/gust_" + std::to_string(i));
         gustLoaded_ = true;
     }
     Particle p{};
@@ -1302,7 +1302,7 @@ void Particles::addGust(double x, double y, double z) {
 void Particles::effect(double x, double y, double z, double xd, double yd, double zd, std::uint32_t rgb) {
     if (live_.size() >= kMaxParticles) return;
     if (!effectLoaded_) {
-        for (std::size_t i = 0; i < effectLayers_.size(); ++i) effectLayers_[i] = models_.layerFor("particle/effect_" + std::to_string(i));
+        for (std::size_t i = 0; i < effectLayers_.size(); ++i) effectLayers_[i] = models_.layerSoon("particle/effect_" + std::to_string(i));
         effectLoaded_ = true;
     }
     Particle p{};
@@ -1473,7 +1473,7 @@ void Particles::tick(const WorldRenderer& world, double px, double py, double pz
             continue;
         }
         if (p.kind == Particle::Kind::Sweep) {
-            p.layer = models_.layerFor("particle/sweep_" + std::to_string(std::min(7, p.age * 8 / std::max(1, p.lifetime))));
+            p.layer = models_.layerSoon("particle/sweep_" + std::to_string(std::min(7, p.age * 8 / std::max(1, p.lifetime))));
             continue;
         }
         if (p.kind == Particle::Kind::Sheet) {
@@ -1834,7 +1834,7 @@ void Particles::render(WorldRenderer& world, const Camera& camera, double partia
 void Particles::renderLeashes(WorldRenderer& world, const Camera& camera, const std::vector<Rope>& ropes) {
     if (ropes.empty()) return;
     if (!whiteLoaded_) {
-        whiteLayer_ = models_.layerFor("block/white_concrete");
+        whiteLayer_ = models_.layerSoon("block/white_concrete");
         whiteLoaded_ = true;
     }
     std::vector<MeshVertex> quads;
@@ -1892,7 +1892,7 @@ void Particles::renderLeashes(WorldRenderer& world, const Camera& camera, const 
 void Particles::renderOrbs(WorldRenderer& world, const Camera& camera, double partialTick, const std::vector<ExperienceOrb>& orbs) {
     if (orbs.empty()) return;
     if (!orbsLoaded_) {
-        for (std::size_t i = 0; i < orbLayers_.size(); ++i) orbLayers_[i] = models_.layerFor("entity/experience/experience_orb#" + std::to_string(i) + "/4");
+        for (std::size_t i = 0; i < orbLayers_.size(); ++i) orbLayers_[i] = models_.layerSoon("entity/experience/experience_orb#" + std::to_string(i) + "/4");
         orbsLoaded_ = true;
     }
     const auto forward = camera.look.forward();
@@ -2125,7 +2125,7 @@ void Particles::renderWeather(WorldRenderer& world, const Camera& camera, double
     }
     if (bolts.empty()) return;
     if (!whiteLoaded_) {
-        whiteLayer_ = models_.layerFor("block/white_concrete");
+        whiteLayer_ = models_.layerSoon("block/white_concrete");
         whiteLoaded_ = true;
     }
     const auto forward = camera.look.forward();

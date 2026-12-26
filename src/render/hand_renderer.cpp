@@ -239,6 +239,7 @@ HandRenderer::HandRenderer(const ResourceManager& resources, BlockModels& models
 }
 
 HandRenderer::~HandRenderer() {
+    if (PriorityPool* reader = models_.cardReader()) reader->waitIdle();  // (it may be building a model of this one's)
     if (armVao_ != 0) gl::DeleteVertexArrays(1, &armVao_);
     if (armVbo_ != 0) gl::DeleteBuffers(1, &armVbo_);
 }
@@ -428,7 +429,10 @@ const HandRenderer::HeldModel& HandRenderer::modelFor(const ItemStack& stack, co
             if (now - oldest->second.used < std::chrono::seconds(5)) break;  // (all in sight)
             cache.erase(oldest);
         }
-        it = cache.emplace(key, buildHeldModel(stack, variant)).first;
+        std::optional<HeldModel> built = building_.take(dial ? nullptr : models_.cardReader(), key, [this, stack, variant] { return buildHeldModel(stack, variant); });
+        static const HeldModel none;
+        if (!built) return none;  // (a console: seen some frames later, when its files have been read)
+        it = cache.emplace(key, std::move(*built)).first;
         it->second.id = ++modelsBuilt_;
     }
     it->second.used = now;
@@ -966,7 +970,7 @@ void HandRenderer::renderBlockEntities(WorldRenderer& world, const Matrix4f& vie
     static const auto tntItem = itemRegistry().find("tnt");
     if (!tnt.empty() && tntItem) {
         const HeldModel& model = modelFor(ItemStack(*tntItem, 1));
-        const std::uint16_t whiteLayer = models_.layerFor("minecraft:block/white_concrete");
+        const std::uint16_t whiteLayer = models_.layerSoon("minecraft:block/white_concrete");
         for (const PrimedTnt& e : tnt) {
             if (e.id < 0 || model.empty) continue;
             const int cx = chunkOf(static_cast<int>(std::floor(e.x)));
@@ -1093,7 +1097,7 @@ void HandRenderer::renderMovingBlocks(WorldRenderer& world, const Matrix4f& view
 
 // A block's model as it stands in no world (no neighbours, one light), white all over when `white`.
 std::vector<MeshVertex> HandRenderer::looseBlock(Block block, bool white, int sky, int blockLight) const {
-    const std::uint16_t whiteLayer = white ? models_.layerFor("minecraft:block/white_concrete") : 0;
+    const std::uint16_t whiteLayer = white ? models_.layerSoon("minecraft:block/white_concrete") : 0;
     std::vector<MeshVertex> vertices;
     const std::uint32_t tint = models_.tintColor(models_.render(block), 0, 0, 0);  // (the plains' green)
     for (const ModelPart& part : models_.render(block).parts) {

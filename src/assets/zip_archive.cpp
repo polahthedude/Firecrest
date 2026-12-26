@@ -181,6 +181,12 @@ std::vector<std::string> ZipArchive::entryNames() const {
     return names;
 }
 
+bool ZipArchive::anyEntry(const std::function<bool(const std::string&)>& is) const {
+    bool any = false;
+    (void)eachEntry([&](std::string&& name, const Entry&) { any = any || is(name); });
+    return any;
+}
+
 std::optional<std::string> ZipArchive::readText(const std::string& name) const {
     const auto bytes = read(name);
     if (!bytes) return std::nullopt;
