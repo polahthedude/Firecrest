@@ -61,6 +61,7 @@ private:
     // Opens Create New World; when a world was made the list is read again and that world is selected.
     void openCreateWorld(std::optional<NewWorldSettings> like = std::nullopt);
     void editSelected();
+    void openSaveOptions();
     void recreateSelected();
     [[nodiscard]] std::filesystem::path savesDir() const { return services_.gameDir / "saves"; }
 
@@ -83,7 +84,10 @@ private:
 };
 
 // The console look's Play Game screen: Load (0), Create (1) or Join (2), in place of the one showing.
-void openPlayGameTab(ScreenNavigator& navigator, ScreenServices& services, int tab);
+// (`instead` false: on top of it)
+void openPlayGameTab(ScreenNavigator& navigator, ScreenServices& services, int tab, bool instead = true);
+// Create New World, played as soon as it is made.
+void openNewWorld(ScreenNavigator& navigator, ScreenServices& services);
 // The panel the Play Game tabs sit on, for a screen of this size: the list's rectangle.
 [[nodiscard]] Rect playGameList(int width, int height);
 [[nodiscard]] int playGameRowWidth(int width);

@@ -6,6 +6,7 @@
 #include "falcon/text/font.hpp"
 #include "falcon/ui/sprite_manager.hpp"
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -99,6 +100,9 @@ public:
     [[nodiscard]] int textWidth(std::string_view text, bool bold = false) const {
         return font_.width(text, bold);
     }
+    // A line that has `room` from x: from its left, or in its middle (`centred`). One that is wider ends in "..." or, while it is `pointed` at,
+    // slides to its end and back without the dots. Its size stays the same.
+    void textIn(const std::string& text, float x, float y, int room, std::uint32_t argb, bool pointed, bool shadow = true, bool centred = false);
     // The same at smallText's size.
     void textSmall(std::string_view text, float x, float y, std::uint32_t argb, bool shadow = true);
     [[nodiscard]] int textSmallWidth(std::string_view text) const;
@@ -115,6 +119,8 @@ public:
     // box clear of it. Text is wrapped to 170 px; '\n' starts a new paragraph.
     void setTooltip(const std::string& text, int mouseX, int mouseY, int wx, int wy, int ww, int wh);
     void renderTooltip();
+    // The plain tooltip asked for this frame, which is then not drawn: a screen with a place of its own for it.
+    [[nodiscard]] std::string takeTooltip();
     // An item's tooltip (the game's default positioner: beside the cursor, 12 right and 12 up, kept on the screen): lines
     // in their own colours with a 2 pixel gap under the first, which is the item's name. The last request of a frame wins.
     void setItemTooltip(std::vector<TooltipLine> lines, int mouseX, int mouseY);
@@ -170,6 +176,11 @@ private:
     int framebufferHeight_ = 0;
     CursorType cursor_ = CursorType::Default;
     double timeMillis_ = 0.0;
+    struct Sliding {
+        std::size_t line = 0;
+        double since = 0.0, seen = -1.0e9;
+    };
+    std::array<Sliding, 4> sliding_{};  // the lines textIn() slides now (a row has a few at most)
     bool tooltipPending_ = false;
     std::vector<TooltipLine> itemTooltipLines_;
     int itemTooltipMouseX_ = 0;

@@ -1,4 +1,5 @@
 #include "falcon/resource_reloader.hpp"
+#include "falcon/util/console.hpp"
 #include "falcon/util/log.hpp"
 
 #include "falcon/game/edition_badge.hpp"
@@ -241,8 +242,12 @@ std::unique_ptr<ResourceReloader::Job> ResourceReloader::prepare(const Request& 
         tasks.push_back(guarded([&sprite, &next] { sprite.data = SpriteManager::decode(next, sprite.key); }));
     }
 
+#ifdef FALCON_CONSOLE
+    runParallel(tasks, 1);  // (one picture's memory at a time, and the game's own thread goes first)
+#else
     const unsigned cores = std::max(1u, std::thread::hardware_concurrency());
     runParallel(tasks, std::min(4u, std::max(2u, cores / 2)));
+#endif
     if (superseded()) return nullptr;
 
     for (const auto& texture : job->textures) job->resourceCount += texture.image ? 1 : 0;

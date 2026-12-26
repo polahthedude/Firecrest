@@ -110,16 +110,19 @@ PlayerBodyRenderer::~PlayerBodyRenderer() {
     if (vbo_ != 0) gl::DeleteBuffers(1, &vbo_);
 }
 
+std::string PlayerBodyRenderer::defaultSkinPath(int index) {
+    static const char* const kNames[9] = {"alex", "ari", "efe", "kai", "makena", "noor", "steve", "sunny", "zuri"};
+    return std::string("entity/player/") + (index < 9 ? "slim/" : "wide/") + kNames[index % 9] + ".png";
+}
+
 // One of the default skins (see BodyPose::skin); the plain Steve for -1 or for a picture the game's files do not have.
 const Texture2D& PlayerBodyRenderer::skinTexture(int index) {
     if (index < 0 || index > 17) return skin_;
     auto it = skins_.find(index);
     if (it == skins_.end()) {
-        static const char* const kNames[9] = {"alex", "ari", "efe", "kai", "makena", "noor", "steve", "sunny", "zuri"};
         std::unique_ptr<Texture2D> texture;
         if (resources_ != nullptr) {
-            const std::string path = std::string("textures/entity/player/") + (index < 9 ? "slim/" : "wide/") + kNames[index % 9] + ".png";
-            const auto bytes = resources_->readBytes(ResourceLocation("minecraft", path));
+            const auto bytes = resources_->readBytes(ResourceLocation("minecraft", "textures/" + defaultSkinPath(index)));
             if (const auto image = bytes ? decodePng(*bytes) : std::nullopt) texture = std::make_unique<Texture2D>(*image, FilterMode::Nearest);
         }
         it = skins_.emplace(index, std::move(texture)).first;

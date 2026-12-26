@@ -62,6 +62,8 @@ protected:
     // Whether this window's own part fits between the hotbar and the inventory there: y 17 to 69 of the game's picture.
     [[nodiscard]] virtual bool fillsSecond() const { return true; }
     [[nodiscard]] virtual std::string titleAbove() const { return {}; }
+    // Something of the window's own on the first screen, between `top` and `bottom`, in place of the item pointed at.
+    virtual bool drawAbove(GuiGraphics&, int /*width*/, int /*top*/, int /*bottom*/) { return false; }
     [[nodiscard]] bool filling() const { return secondScreen.menu && scaleBelow() == 2; }
     // The player's own slots where they are there (window coordinates), whatever the window.
     virtual void settle(std::vector<SlotView>& views) const;
@@ -100,6 +102,8 @@ protected:
     // The recipe book of a crafting grid or a furnace (AbstractRecipeBookScreen): set by the screen that has one.
     std::unique_ptr<RecipeBookComponent> book_;
     void addRecipeBook(RecipeBookComponent::Setup setup);
+    int mouseX_ = 0;
+    int mouseY_ = 0;
 
 private:
     std::vector<SlotView> placedViews();
@@ -124,8 +128,6 @@ private:
     double lastClickMillis_ = -1.0e9;
     double nowMillis_ = 0.0;
     ItemStack lastQuickMoved_;
-    int mouseX_ = 0;
-    int mouseY_ = 0;
 };
 
 }  // namespace falcon

@@ -271,6 +271,8 @@ void test_pack_repository_and_model() {
     std::ofstream(gameDir / "resourcepacks" / "Old Pack" / "pack.mcmeta")
         << R"({"pack":{"pack_format":5,"description":{"text":"Ancient"}}})";
 
+    const std::vector<unsigned char> big(300 * 256 * 4, 0x80);
+    CHECK(falcon::writePng(gameDir / "resourcepacks" / "Old Pack" / "pack.png", 300, 256, big.data()));
     const falcon::ResourceManager resources(assets);
     const falcon::Language language = falcon::Language::load(resources, "en_us");
     const auto repo = falcon::PackRepository::load(language, assets, gameDir);
@@ -281,6 +283,8 @@ void test_pack_repository_and_model() {
     CHECK((ids == std::vector<std::string>{"file/Old Pack", "high_contrast", "programmer_art", "vanilla"}));
     CHECK(repo.find("vanilla")->description == "Default look (built-in)" && repo.find("vanilla")->required);
     CHECK(repo.find("high_contrast")->description == "Contrast (built-in)");
+    const auto& icon = repo.find("file/Old Pack")->icon;  // (a large picture is held small)
+    CHECK(icon && icon->width == 100 && icon->height == 85 && icon->rgba.size() == 100u * 85u * 4u && icon->rgba.back() == 0x80);
     CHECK(repo.find("high_contrast")->compatibility == falcon::PackCompatibility::Compatible);
     CHECK(repo.find("file/Old Pack")->compatibility == falcon::PackCompatibility::TooOld);
     CHECK(repo.find("file/Old Pack")->description == "Ancient");
@@ -632,6 +636,14 @@ void test_pad_shapes() {  // each button in its own outline: two that share a le
     const auto red = [](const falcon::Image& i, int px, int py) { return static_cast<int>(i.rgba[static_cast<std::size_t>(py * i.width + px) * 4]); };
     CHECK(a.width == 26 && a.height == 26 && a.alphaAt(0, 0) == 0 && a.alphaAt(13, 0) > 200 && red(a, 13, 0) < 60 && red(a, 13, 5) > 230 && red(a, 13, 22) < red(a, 13, 5));
     CHECK(red(left, 4, 13) < 120 && red(left, 21, 13) > 180 && left.alphaAt(2, 2) == 0);
+    for (const char* name : {"world", "gear", "players", "paper", "door"}) {  // (the 3DS main menu's: whole, with a clear corner and no dot of an unknown colour)
+        const falcon::Image i = falcon::menuIcon(name);
+        CHECK(i.width == 16 && i.height == 16 && i.rgba.size() == 1024 && i.alphaAt(15, 0) == 0);
+        int drawn = 0;
+        for (int dot = 0; dot < 256; ++dot) drawn += i.alphaAt(dot % 16, dot / 16) != 0;
+        CHECK(drawn > 100);
+    }
+    CHECK(falcon::menuIcon("none").empty());
     const falcon::Image zl = falcon::padImage("ZL", true, false), zr = falcon::padImage("ZR", true, false);  // (each other's mirror picture)
     CHECK(zl.width == zr.width && zl.alphaAt(1, 1) == 0 && zl.alphaAt(zl.width - 2, 1) != 0 && zr.alphaAt(1, 1) != 0 && zr.alphaAt(zr.width - 2, 1) == 0);
     CHECK(falcon::padGlyphWidth("-&A", false) > falcon::padGlyphWidth("-", false) + falcon::padGlyphWidth("A", false));

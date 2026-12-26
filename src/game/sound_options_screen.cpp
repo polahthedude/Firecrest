@@ -29,20 +29,7 @@ std::string SoundOptionsScreen::deviceLabel(int choice) const {
     if (index == 0 || index >= deviceChoices_.size()) {
         return optionLabel("options.audioDevice", text("options.audioDevice.default"));
     }
-    // Device names can be long: cut at a character boundary and add "..." so the label fits.
-    std::string name = deviceChoices_[index];
-    const int room = kBigWidth - 8 - services_.font.width(optionLabel("options.audioDevice", ""));
-    if (services_.font.width(name) > room) {
-        while (!name.empty() && services_.font.width(name + "...") > room) {
-            std::size_t n = name.size();  // drop the last code point: its continuation bytes, then its lead
-            do {
-                --n;
-            } while (n > 0 && (static_cast<unsigned char>(name[n]) & 0xC0) == 0x80);
-            name.resize(n);
-        }
-        name += "...";
-    }
-    return optionLabel("options.audioDevice", name);
+    return optionLabel("options.audioDevice", deviceChoices_[index]);
 }
 
 void SoundOptionsScreen::syncDeviceButton() {

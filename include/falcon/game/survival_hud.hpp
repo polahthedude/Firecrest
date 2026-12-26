@@ -52,18 +52,23 @@ struct SurvivalLayout {
     return l;
 }
 
-// With the hotbar on a second screen (platform/second_screen.hpp), as Minecraft: New Nintendo 3DS Edition has them: the experience bar along the
-// top edge, under it the hearts on the left (more rows go down) and the food on the right, the armour in the bottom left corner.
+// With the hotbar on a second screen (platform/second_screen.hpp) the bars are along the first one's top edge, as Minecraft: New Nintendo 3DS Edition has
+// them, and drawn at twice the size (every pixel stays square): the size is in those units, 200 for 400. That is the edition's own
+// size (measured: a heart every 16 pixels, the bar 364 wide). The hearts are under the bar's left end (more rows go down), the food under its right
+// one with the bubbles below, the armour in the bottom left corner.
+inline constexpr int kCornerScale = 2;
 [[nodiscard]] inline SurvivalLayout cornerSurvivalLayout(int guiWidth, int guiHeight) {
     SurvivalLayout l;
-    l.left = 3, l.right = guiWidth - 3;
+    l.left = guiWidth / 2 - 91, l.right = guiWidth / 2 + 91;
     l.rowY = 8, l.rowHeight = -10;
-    l.xpLeft = 0, l.xpTop = 0, l.xpWidth = guiWidth;
-    l.levelBaselineY = 7;
-    l.airY = 18;
-    l.armorY = guiHeight - 12;
+    l.xpLeft = l.left, l.xpTop = 1;
+    l.levelBaselineY = 8;
+    l.airY = l.rowY + 10;
+    l.armorY = guiHeight - 11;
     return l;
 }
+// Where what stands under so many rows begins, in GUI units.
+[[nodiscard]] inline constexpr int cornerFoot(int rows) { return kCornerScale * (8 + 10 * rows); }
 
 // A heart: it is full if both its halves are within the health, half if only the first one is (the health is rounded up).
 [[nodiscard]] inline BarFill heartFill(int heart, float health) {

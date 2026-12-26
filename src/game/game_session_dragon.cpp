@@ -286,14 +286,15 @@ void GameSession::drawOneBossBar(GuiGraphics& g, int guiWidth, int y, const std:
 }
 
 void GameSession::drawBossBar(GuiGraphics& g, int guiWidth, int) {
-    int y = secondScreen.there() ? 28 : 12;  // (under the level's number there)
+    const int first = secondScreen.there() ? underBars() + 10 : 12;  // (under the hearts there)
+    int y = first;
     for (const CustomBossbar& b : bossbars_) {  // (the custom bars the player is shown, 19 apart)
         if (!b.visible || !b.player) continue;
         drawOneBossBar(g, guiWidth, y, b.name, b.color, b.style, b.max > 0 ? static_cast<float>(b.value) / static_cast<float>(b.max) : 0.0f);
         y += 19;
     }
     if (!mobSim_) return;
-    if (y == 12 && drawRaidBar(g, guiWidth)) return;
+    if (y == first && drawRaidBar(g, guiWidth, y)) return;
     const Mob* boss = dimension_ == 2 ? findDragon(*mobSim_) : nullptr;
     if (boss == nullptr || boss->dead()) {
         boss = witherNear();

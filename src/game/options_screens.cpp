@@ -5,6 +5,12 @@
 #include "falcon/game/control_scheme_screen.hpp"
 #include "falcon/game/options_video_screens.hpp"
 #include "falcon/game/pack_selection_screen.hpp"
+#include "falcon/game/end_screen.hpp"
+#include "falcon/game/how_to_play_screen.hpp"
+#include "falcon/game/language_screen.hpp"
+#include "falcon/game/progress_screens.hpp"
+#include "falcon/game/sound_options_screen.hpp"
+#include "falcon/game/title_screen.hpp"
 #include "falcon/util/text_util.hpp"
 
 #include <algorithm>
@@ -290,6 +296,7 @@ void ConsoleInterfaceScreen::addOptions() {
     }
     addHeader("HUD");
     addBig(optionToggle("Animated Character", &GameOptions::animatedCharacter));
+    if (!handheld) addBig(percentSlider("Interface Opacity", &GameOptions::interfaceOpacity));  // (the 3DS's hotbar is on its other screen)
     addBig(makeChoice("options.attackIndicator", {"options.off", "options.attack.crosshair", "options.attack.hotbar"}, static_cast<int>(o.attackIndicator), kBigWidth,
                       [&o](int i) { o.attackIndicator = static_cast<AttackIndicator>(i); }));
     addBig(makeDisplayTime());
@@ -310,10 +317,31 @@ void ConsoleInterfaceScreen::addOptions() {
     addBig(optionToggle("options.hideSplashTexts", &GameOptions::hideSplashTexts));
 }
 
+void HandheldOptionsScreen::addOptions() {
+    const auto page = [this](const char* label, std::function<void()> open) {
+        auto b = std::make_unique<Button>(text(label), 0, 0, kBigWidth, 18);
+        b->onPress = std::move(open);
+        addBig(std::move(b));
+    };
+    page("Game Options", openScreen<ConsoleGameOptionsScreen>(navigator_, services_));
+    if (services_.session != nullptr) page("Host Options", openScreen<WorldOptionsScreen>(navigator_, services_));
+    page("Controls", openScreen<HandheldControlsScreen>(navigator_, services_));
+    page("Graphics", openScreen<ConsoleGraphicsScreen>(navigator_, services_));
+    page("Sound", openScreen<SoundOptionsScreen>(navigator_, services_));
+    page("User Interface", openScreen<ConsoleInterfaceScreen>(navigator_, services_));
+    page("Select Language", openScreen<LanguageSelectScreen>(navigator_, services_));
+    page("options.resourcepack", openScreen<PackSelectionScreen>(navigator_, services_));
+    if (services_.session != nullptr) page("Skins", openScreen<SkinCustomizationScreen>(navigator_, services_));
+    page("Manual", openScreen<HowToPlayScreen>(navigator_, services_));
+    if (services_.resources != nullptr && services_.session == nullptr) page("Credits", [this] { navigator_.push(std::make_unique<EndScreen>(navigator_, services_, *services_.resources, [] {}, true)); });
+    page("Reset to Defaults", [this] { resetSettings(navigator_, services_); });
+}
+
 void HandheldControlsScreen::addOptions() {
     GameOptions& o = services_.options;
     ControlSettings& c = o.controls;
     const auto percent = [](const char* name, double times) { return [name, times](double v) { return std::string(name) + ": " + std::to_string(std::lround(v * times)) + "%"; }; };
+    addBig(makeLink("Button Mapping", kBigWidth, [this] { return std::make_unique<ControlSchemeScreen>(navigator_, services_, ControlSchemeScreen::Page::Mapping); }));
     addHeader("Looking");
     addBig(makeSlider(o.mouseSensitivity, kBigWidth, percent("Look Speed", 200.0), [&o](double v) { o.mouseSensitivity = v; }));
     addBig(optionToggle("Invert Up and Down", &GameOptions::invertYMouse));

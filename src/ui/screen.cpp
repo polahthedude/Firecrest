@@ -26,6 +26,16 @@ void Screen::render(GuiGraphics& graphics, int mouseX, int mouseY, const FrameTi
     graphics.renderTooltip();  // a hovered widget's tooltip goes on top of everything
 }
 
+void Screen::renderBeneath(GuiGraphics& graphics, const FrameTime& time, std::uint32_t shade) {
+    Screen* under = navigator_.beneath(*this);
+    if (under == nullptr || under->width_ != width_ || under->fullHeight_ != fullHeight_ || under->staysOnFirst() != staysOnFirst()) {
+        ui().drawBackdrop(graphics, width_, height_, time.deltaTicks);
+        return;
+    }
+    under->render(graphics, -10000, -10000, time);
+    if (shade != 0) graphics.renderer().flush(), graphics.fillScreen(shade);
+}
+
 bool Screen::mouseClicked(double x, double y, int button) {
     // Topmost widget first.
     for (auto it = widgets_.rbegin(); it != widgets_.rend(); ++it) {
@@ -116,6 +126,64 @@ void Screen::pointAtTarget(int index) {
     navigator_.pointAt(r.x + r.width / 2.0, r.y + r.height / 2.0);
 }
 
+std::optional<std::pair<double, double>> Screen::settlesOn(double x, double y) {
+    constexpr double kReach = 8.0;
+    constexpr int kSmall = 40;  // (on a wide one the pointer stays where it is)
+    std::vector<NavTarget> targets;
+    for (auto& widget : widgets_) widget->navTargets(targets);
+    addNavTargets(targets);
+    std::optional<std::pair<double, double>> best;
+    double nearest = kReach * kReach;
+    for (const NavTarget& t : targets) {
+        const Rect& r = t.rect;
+        const double dx = std::max({r.x - x, x - (r.x + r.width), 0.0}), dy = std::max({r.y - y, y - (r.y + r.height), 0.0});
+        const double away = dx * dx + dy * dy;
+        if (r.width > kSmall && away == 0.0) return std::nullopt;
+        if (r.width > kSmall || away >= nearest) continue;
+        nearest = away, best = {r.x + r.width / 2.0, r.y + r.height / 2.0};
+    }
+    return best;
+}
+
+std::string Screen::navReport() {
+    const auto collect = [this] {
+        std::vector<NavTarget> targets;
+        for (auto& widget : widgets_) widget->navTargets(targets);
+        addNavTargets(targets);
+        return targets;
+    };
+    double px = 0.0, py = 0.0;
+    navigator_.pointerPosition(px, py);
+    const std::size_t count = collect().size();
+    std::vector<bool> seen(count, false);
+    std::vector<int> open;
+    const auto visit = [&](int at) {
+        if (at >= 0 && at < static_cast<int>(count) && !seen[static_cast<std::size_t>(at)]) seen[static_cast<std::size_t>(at)] = true, open.push_back(at);
+    };
+    focusFirst();
+    visit(pointedTarget());
+    while (!open.empty()) {
+        const int at = open.back();
+        open.pop_back();
+        for (const int key : {265, 264, 263, 262}) {
+            const auto now = collect();
+            if (at >= static_cast<int>(now.size())) break;
+            if (const NavTarget& t = now[static_cast<std::size_t>(at)]; t.list != nullptr) t.list->scrollToEntry(t.entry);
+            pointAtTarget(at);
+            (void)keyPressed(key, 0);
+            visit(pointedTarget());
+        }
+    }
+    std::string missed;
+    const auto now = collect();
+    for (std::size_t i = 0; i < std::min(count, now.size()); ++i) {
+        const Rect& r = now[i].rect;
+        if (!seen[i]) missed += " " + std::to_string(r.x) + "," + std::to_string(r.y) + " " + std::to_string(r.width) + "x" + std::to_string(r.height);
+    }
+    navigator_.pointAt(px, py);
+    return std::to_string(count) + " things to reach" + (missed.empty() ? "" : ", NOT REACHED:" + missed);
+}
+
 bool Screen::moveFocus(int key, int mods) {
     constexpr int kEnter = 257, kRight = 262, kLeft = 263, kDown = 264, kUp = 265;
     if (key == kEnter) {  // a click where the pointer is (the keyboard's A)
@@ -147,6 +215,14 @@ bool Screen::moveFocus(int key, int mods) {
         if (along < 1.0 || &t == at) continue;
         if (dx != 0 ? t.rect.x <= ox && t.rect.x + t.rect.width > ox : t.rect.y <= oy && t.rect.y + t.rect.height > oy) continue;  // (a wide row under a tab is not beside it)
         if (const double score = along + 2.0 * across; score < bestScore) bestScore = score, best = &t;
+    }
+    if (best == nullptr && at != nullptr && dy != 0 && !alwaysShowsPointer()) {  // (past the last one of a menu: round to its other end)
+        bestScore = 0.0;
+        for (const NavTarget& t : targets) {
+            const double cx = t.rect.x + t.rect.width / 2.0, cy = t.rect.y + t.rect.height / 2.0;
+            const double back = (oy - cy) * dy;
+            if (back >= 1.0 && back - 2.0 * std::abs(cx - ox) > bestScore) bestScore = back - 2.0 * std::abs(cx - ox), best = &t;
+        }
     }
     if (best == nullptr && at == nullptr && !targets.empty()) best = &targets[0];  // (the pointer over nothing, nothing that way: the first)
     if (best == nullptr) return false;

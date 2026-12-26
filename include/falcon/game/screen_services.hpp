@@ -12,12 +12,22 @@
 
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace falcon {
 
 class GameSession;
+class ResourceManager;
+
+// What Load Save changed about a world before it was opened: done to it once it is there.
+struct WorldChanges {
+    std::optional<int> gameType, difficulty;
+    std::optional<bool> commands;
+    std::map<std::string, std::string> rules;
+};
 
 // Everything the screens share. Screens hold a reference and pass it on to the screens they open.
 struct ScreenServices {
@@ -55,6 +65,8 @@ struct ScreenServices {
     std::function<void(const std::string& address)> joinServer;
     // The game's own files (assets/ and data/), for menus that read them before a world is open.
     std::filesystem::path dataRoot;
+    WorldChanges worldChanges;
+    const ResourceManager* resources = nullptr;  // (the game's texts, for the credits)
 };
 
 // The name and the uuid of the account that is chosen (call it when that changed).

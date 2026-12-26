@@ -38,12 +38,16 @@ class CraftingScreen : public Screen {
 public:
     static constexpr int kSecondCols = 8, kSecondRows = 3;
     [[nodiscard]] static constexpr Rect secondCell(int i) { return {4 + i % kSecondCols * 17, 30 + i / kSecondCols * 17, 17, 17}; }
-    [[nodiscard]] static constexpr Rect secondTab(int i) { return {3 + i * 22, 102, 22, 18}; }
+    [[nodiscard]] static constexpr Rect secondTab(int i) { return {i * 20, 102, 20, 18}; }  // (the inventory's after the categories)
     [[nodiscard]] static constexpr Rect secondType(int i) { return {2 + i * 18, 0, 18, 17}; }
     static constexpr Rect kSecondBar{142, 30, 16, 52}, kSecondFilter{132, 0, 26, 16}, kSecondCraft{52, 83, 106, 18}, kSecondBack{4, 83, 22, 18}, kSecondNext{27, 83, 22, 18};
 
     // `closed`: after the screen has gone (a crafting table's menu is closed there).
     CraftingScreen(ScreenNavigator& navigator, ScreenServices& services, int grid, std::function<void()> closed = nullptr);
+
+    void openAt(int category) { category_ = category; }
+    // The row of tabs at the foot of a second screen, `current` of them the one shown (kCategories: the inventory's).
+    static void drawSecondTabs(GuiGraphics& graphics, ItemIcons& icons, int current);
 
     void render(GuiGraphics& graphics, int mouseX, int mouseY, const FrameTime& time) override;
     bool mouseClicked(double x, double y, int button) override;
@@ -83,6 +87,7 @@ private:
     };
     void build();         // every recipe that fits the grid, sorted into categories and groups
     void showCategory(int category);
+    void openInventory();  // (the last tab on a second screen)
     void craft(Group& group);
     [[nodiscard]] bool mayCraft(const CraftingMatch& match) const;
     [[nodiscard]] std::vector<Cell> plan(const Option& option) const;

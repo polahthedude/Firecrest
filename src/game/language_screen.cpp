@@ -27,10 +27,10 @@ std::string lowered(std::string s) {
 class LanguageEntry : public ScrollList::Entry {
 public:
     LanguageEntry(const LanguageInfo& info, int screenWidth, std::function<void(const std::string& code)> choose)
-        : Entry(kRowHeight), code_(info.code), text_(info.display()), screenWidth_(screenWidth), choose_(std::move(choose)) {}
+        : Entry(consoleStyle && secondScreen.roomy() ? 26 : kRowHeight), code_(info.code), text_(info.display()), screenWidth_(screenWidth), choose_(std::move(choose)) {}
 
-    void render(GuiGraphics& g, const Rect& r, int, int, const ScrollList::RowState&) override {
-        g.text(text_, static_cast<float>(screenWidth_ / 2 - g.textWidth(text_) / 2), static_cast<float>(r.y + 5), kWhite);
+    void render(GuiGraphics& g, const Rect& r, int, int, const ScrollList::RowState& state) override {
+        g.textIn(text_, static_cast<float>(r.x + 4), static_cast<float>(r.y + (r.height - 8) / 2), r.width - 8, kWhite, state.hovered, true, true);
     }
 
     ScrollList::ClickOutcome mouseClicked(const Rect&, double, double, int) override {
@@ -106,7 +106,7 @@ void LanguageSelectScreen::fillEntries(bool centreOnSelection) {
     }
     list_->setSelectedIndex(index);
     if (centreOnSelection && index >= 0) {
-        list_->setScrollAmount(static_cast<double>(index * kRowHeight + kRowHeight / 2 - list_->height / 2));
+        list_->setScrollAmount(static_cast<double>((2 * index + 1) * (secondScreen.roomy() ? 26 : kRowHeight) / 2 - list_->height / 2));
     }
 }
 
@@ -120,13 +120,18 @@ void LanguageSelectScreen::done() {
 
 void LanguageSelectScreen::init() {
     if (consoleStyle) {  // LCE's Languages: the list alone, under the logo; A picks a language
-        const Rect p = consolePage(width_, height_);
-        list_ = &addWidget<ScrollList>(0, p.y + 7, width_, p.height - 14, kRowHeight, p.width - 2 * ScrollList::kConsolePad, ScrollList::ScrollbarPlacement::RightOfRow,
+        Rect p = consolePage(width_, height_);
+        const int head = secondScreen.roomy() ? 30 : 16;  // (over the rows, on the same panel: the tick)
+        list_ = &addWidget<ScrollList>(0, p.y + 7 + head, width_, p.height - 14 - head, secondScreen.roomy() ? 26 : kRowHeight, p.width - 2 * ScrollList::kConsolePad, ScrollList::ScrollbarPlacement::RightOfRow,
                                        /*shrinkRowsWhenScrollable=*/false, /*selectable=*/true);
         list_->onSelectionChanged = [this](int index) {
             selectedCode_ = index >= 0 && index < static_cast<int>(shown_.size()) ? shown_[static_cast<std::size_t>(index)]->code : std::string();
         };
         list_->onActivate = [this](int) { done(); };
+        list_->consoleHead = head;
+        auto& unicode = addWidget<CycleButton>(list_->consoleFrame().x + 8, p.y + 5, p.width - 16, head - 2, 2, services_.options.forceUnicodeFont ? 0 : 1, [](int) { return std::string(); }, [] { return false; });
+        unicode.tickCaption = text("options.forceUnicodeFont");
+        unicode.onChange = [this](int i) { services_.options.forceUnicodeFont = i == 0; };
         fillEntries(/*centreOnSelection=*/true);
         return;
     }

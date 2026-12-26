@@ -119,6 +119,7 @@ private:
     std::map<int, std::unique_ptr<Texture2D>> skins_;  // the default skins, loaded when a player wears one; null for one that cannot be read
 public:
     const Texture2D& skinTexture(int index);  // (BodyPose::skin's)
+    [[nodiscard]] static std::string defaultSkinPath(int index);  // under textures/: 0 to 17
 private:
     EntityPart capeModel_;          // the cape (ns:player#cape)
     bool haveCape_ = false;

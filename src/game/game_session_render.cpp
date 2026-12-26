@@ -1324,9 +1324,14 @@ void GameSession::renderHud(GuiGraphics& g, int guiWidth, int guiHeight, bool ch
         guiHeight -= kConsolePromptRow;
     }
     drawBossBar(g, guiWidth, guiHeight);
-    if (consoleStyle && services_.options.showAutosaveIndicator && lastSaveTicks_ > 0.0 && playerAgeTicks_ - lastSaveTicks_ < 60.0) {  // LCE's autosave note, for 3 s after a save, top right
-        static constexpr const char* kSaving = "Saving...";
-        g.text(kSaving, static_cast<float>(guiWidth - g.textWidth(kSaving) - 6), 6.0f, 0xFFFFFFFFu);
+    if (consoleStyle && services_.options.showAutosaveIndicator) {  // LCE's autosave note, top right: the last five seconds counted down, then for 3 s that it saves
+        const double left = !remote_ && savingEnabled_ && lastSaveTicks_ > 0.0 ? (saveEvery() - (playerAgeTicks_ - lastSaveTicks_)) / 20.0 : 1.0e9;
+        if (saveNoteUntil_ < 0.0) saveNoteUntil_ = g.timeMillis() + 3000.0;
+        const bool saving = g.timeMillis() < saveNoteUntil_;
+        if (saving || (left > 0.0 && left <= 5.0)) {
+            const std::string note = saving ? "Saving..." : "Autosave in " + std::to_string(static_cast<int>(std::ceil(left))) + "...";
+            g.text(note, static_cast<float>(guiWidth - g.textWidth(note) - 6), secondScreen.there() ? static_cast<float>(cornerFoot(1)) : 6.0f, 0xFFFFFFFFu);
+        }
     }
 
     // F1 hides the crosshair and the hotbar (the debug screen stays, which is what people take screenshots with).
@@ -1337,10 +1342,14 @@ void GameSession::renderHud(GuiGraphics& g, int guiWidth, int guiHeight, bool ch
         if (vitals_.progress != progressSeen_) progressSeen_ = vitals_.progress, progressAt_ = playerAgeTicks_;
         const std::vector<LocatorDot> dots = jumpBarShown() || (survivalBars() && playerAgeTicks_ - progressAt_ < 100.0) ? std::vector<LocatorDot>() : locatorDots();
         locatorShown_ = !dots.empty();
-        if (survivalBars()) drawSurvivalBars(g, guiWidth, guiHeight);
-        if (locatorShown_) drawLocatorBar(g, dots, guiWidth, guiHeight);
+        const int scale = secondScreen.there() ? kCornerScale : 1, barsWidth = guiWidth / scale, barsHeight = guiHeight / scale;
+        g.pushPose();
+        g.pose().scale(static_cast<float>(scale));
+        if (survivalBars()) drawSurvivalBars(g, barsWidth, barsHeight);
+        if (locatorShown_) drawLocatorBar(g, dots, barsWidth, barsHeight);
+        if (info_.gameType != 3) drawMountBars(g, barsWidth, barsHeight);
+        g.popPose();
         if (info_.gameType == 3) drawSpectatorMenu(g, guiWidth, guiHeight);
-        if (info_.gameType != 3) drawMountBars(g, guiWidth, guiHeight);
     }
     drawPlayerList(g, guiWidth);
 
@@ -1532,17 +1541,29 @@ void GameSession::drawAttackIndicator(GuiGraphics& g, int x, int y) {
     }
 }
 
+// LCE's Interface Opacity: the bars let the world through, but for the moment after another slot was chosen, while the item's name shows.
+std::uint32_t GameSession::interfaceTint() const {
+    if (!consoleStyle || secondScreen.there()) return 0xFFFFFFFFu;
+    const int alpha = std::max(highlight_.alpha(), static_cast<int>(std::lround(services_.options.interfaceOpacity * 255.0)));
+    return (static_cast<std::uint32_t>(std::clamp(alpha, 0, 255)) << 24) | 0xFFFFFFu;
+}
+
 // Hud.extractItemHotbar and extractSelectedItemName: the 182x22 bar at the bottom middle with the nine hotbar stacks, the selected
 // slot ringed, the offhand stack in its own little frame to the left, and the fading name of the held item above.
 void GameSession::drawHotbar(GuiGraphics& g, int guiWidth, int guiHeight) {
     HotbarLayout layout = computeHotbarLayout(guiWidth, guiHeight, survivalBars());  // (the name sits higher where the bars are)
     if (secondScreen.there()) layout.nameY = guiHeight - 24;
     if (!secondScreen.there()) {  // (there it is on that one: renderTouchPanel)
-    g.blitSprite("hud/hotbar", layout.left, layout.top, 182, 22);
-    g.blitSprite("hud/hotbar_selection", layout.selectionX(inventory_.selected), layout.selectionY(), 24, 23);
+    const std::uint32_t tint = interfaceTint();
+    g.blitSprite("hud/hotbar", layout.left, layout.top, 182, 22, tint);
+    g.blitSprite("hud/hotbar_selection", layout.selectionX(inventory_.selected), layout.selectionY(), 24, 23, tint);
+    if (consoleStyle) {  // (its lower edge, which the picture leaves out: there the screen ends under it, here it does not)
+        const int x = layout.selectionX(inventory_.selected), y = layout.selectionY() + 23;
+        g.fill(x, y, x + 24, y + 1, tint & 0xFF000000u);
+    }
     const ItemStack& offhand = inventory_.offhand();
     if (!offhand.isEmpty()) {
-        g.blitSprite("hud/hotbar_offhand_left", layout.offhandSpriteX, layout.offhandSpriteY, 29, 24);
+        g.blitSprite("hud/hotbar_offhand_left", layout.offhandSpriteX, layout.offhandSpriteY, 29, 24, tint);
         drawItemStack(g, itemIcons_, offhand, layout.offhandItemX, layout.offhandItemY);
     }
     for (int slot = 0; slot < 9; ++slot) drawItemStack(g, itemIcons_, inventory_.item(slot), layout.slotX(slot), layout.slotY());
@@ -1644,10 +1665,10 @@ void GameSession::drawSurvivalBars(GuiGraphics& g, int guiWidth, int guiHeight) 
         for (int i = 0; i < bubbles + popping; ++i) g.blitSprite(i < bubbles ? "hud/air" : "hud/air_bursting", l.foodX(i), l.airY, 9, 9);
     }
     // The experience strip: the sprite is 182 wide and only the filled part of it is drawn.
-    if (!jumpBarShown() && !locatorShown_) g.blitSprite("hud/experience_bar_background", l.xpLeft, l.xpTop, l.xpWidth, 5);
+    if (!jumpBarShown() && !locatorShown_) g.blitSprite("hud/experience_bar_background", l.xpLeft, l.xpTop, l.xpWidth, 5, interfaceTint());
     if (const int filled = experienceFillWidth(vitals_.progress); filled > 0 && !jumpBarShown() && !locatorShown_) {
         g.pushScissor(l.xpLeft, l.xpTop, l.xpLeft + filled * l.xpWidth / 182, l.xpTop + 5);
-        g.blitSprite("hud/experience_bar_progress", l.xpLeft, l.xpTop, l.xpWidth, 5);
+        g.blitSprite("hud/experience_bar_progress", l.xpLeft, l.xpTop, l.xpWidth, 5, interfaceTint());
         g.popScissor();
     }
     if (vitals_.level > 0) {
@@ -1658,6 +1679,13 @@ void GameSession::drawSurvivalBars(GuiGraphics& g, int guiWidth, int guiHeight) 
         g.text(level, x, y, 0xFF80FF20u, false);
     }
 }
+
+int GameSession::heartRows() const {
+    return (static_cast<int>(std::ceil(vitals_.maxHealth / 2.0f)) + static_cast<int>(std::ceil(absorption_ / 2.0f)) + 9) / 10;
+}
+
+// (the 3DS) Where there is room under the bars at the left and in the middle.
+int GameSession::underBars() const { return survivalBars() ? cornerFoot(heartRows()) : 4; }
 
 int GameSession::mountHearts() const {
     const Mob* m = mount_ != 0 && mobSim_ && !remote_ ? mobSim_->find(mount_) : nullptr;
@@ -1678,7 +1706,7 @@ void GameSession::drawMountBars(GuiGraphics& g, int guiWidth, int guiHeight) {
         const Mob* m = mobSim_->find(mount_);
         const int health = static_cast<int>(std::ceil(m->health));
         const bool corner = secondScreen.there();  // (where the food is there: cornerSurvivalLayout)
-        const int right = corner ? guiWidth - 3 : guiWidth / 2 + 91;
+        const int right = guiWidth / 2 + 91;
         int y = corner ? 8 : guiHeight - 39;
         for (int base = 0; hearts > 0; base += 20, y += corner ? 10 : -10) {
             const int row = std::min(hearts, 10);
@@ -1692,7 +1720,7 @@ void GameSession::drawMountBars(GuiGraphics& g, int guiWidth, int guiHeight) {
         }
     }
     if (jumpBarShown()) {
-        const int x = (guiWidth - 182) / 2, y = secondScreen.there() ? 0 : guiHeight - 24 - 5;
+        const int x = (guiWidth - 182) / 2, y = secondScreen.there() ? 1 : guiHeight - 24 - 5;
         g.blitSprite("hud/jump_bar_background", x, y, 182, 5);
         if (const int filled = static_cast<int>(ridingJump_.scale * 183.0f); filled > 0) {
             g.pushScissor(x, y, x + std::min(filled, 182), y + 5);

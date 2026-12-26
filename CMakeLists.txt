@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(Falcon
-    VERSION 0.21.0
+    VERSION 0.22.0
     DESCRIPTION "Firecrest - a C++ block-world sandbox client"
     LANGUAGES CXX C
 )
@@ -279,6 +279,7 @@ endif()
 add_library(falcon_ui
     src/ui/sprite_manager.cpp
     src/ui/gui_graphics.cpp
+    src/ui/menu_icons.cpp
     src/ui/widgets.cpp
     src/ui/text_edit.cpp
     src/ui/screen.cpp
@@ -509,6 +510,8 @@ add_library(falcon_core
     src/game/recipe_book_component.cpp
     src/game/commands_screen.cpp
     src/game/create_world_screen.cpp
+    src/game/world_setup_screens.cpp
+    src/game/how_to_play_screen.cpp
     src/game/world_customize_screens.cpp
     src/game/join_multiplayer_screen.cpp
     src/game/server_screens.cpp

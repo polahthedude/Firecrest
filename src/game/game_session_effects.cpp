@@ -1,6 +1,7 @@
 // GameSession: the player's status effects (MobEffect and its kinds): what each does each tick or when it comes and goes, the effects a food
 // carries (the item's consumable component), and the icons in the corner of the screen (Gui.renderEffects).
 #include "falcon/platform/second_screen.hpp"
+#include "falcon/ui/widgets.hpp"
 #include "falcon/world/enchantments.hpp"
 #include "falcon/game/game_session.hpp"
 #include "falcon/world/hazards.hpp"
@@ -193,7 +194,7 @@ void GameSession::renderEffects(GuiGraphics& g, int guiWidth) {
         if (!e.showIcon) continue;
         const bool isGood = StatusEffects::beneficial(e.id);
         const int x = guiWidth - 25 * (isGood ? ++good : ++bad);
-        const int y = (isGood ? 1 : 27) + (secondScreen.there() ? 28 : 0);  // (under the food bar and the bubbles there)
+        const int y = (isGood ? 1 : 27) + (secondScreen.there() ? (survivalBars() ? cornerFoot(2) : 4) : 0);  // (under the food bar and the bubbles there)
         g.blitSprite("hud/effect_background", x, y, 24, 24);
         float alpha = 1.0f;
         if (!e.infinite() && e.duration <= 200) {
@@ -204,6 +205,35 @@ void GameSession::renderEffects(GuiGraphics& g, int guiWidth) {
         }
         const std::uint32_t color = (static_cast<std::uint32_t>(alpha * 255.0f) << 24) | 0xFFFFFFu;
         g.blit(g.textures().get("mob_effect/" + e.id + ".png"), x + 3, y + 3, 0.0f, 0.0f, 18, 18, 18, 18, color);
+    }
+}
+
+// EffectsInInventory: a box for each effect beside the inventory, closer together when there are many. The name and the time where there is room
+// for both, else the time, else the picture alone.
+void GameSession::drawInventoryEffects(GuiGraphics& g, int left, int top, int right, int bottom) {
+    const auto& all = effects_.all();
+    const int room = right - left, count = static_cast<int>(all.size());
+    if (count == 0 || room < 26) return;
+    const bool named = room >= 110, timed = named || room >= 54;
+    const int wide = named ? std::min(room, 124) : timed ? 54 : 26;
+    const int pitch = count == 1 ? 28 : std::min(28, (bottom - top - 26) / (count - 1));
+    int y = top;
+    for (const StatusEffect& e : all) {
+        if (consoleStyle) consolePanel(g, left, y, wide, 26);
+        else g.blitSprite("container/inventory/effect_background", left, y, wide, 26);
+        g.blit(g.textures().get("mob_effect/" + e.id + ".png"), left + 4, y + 4, 0.0f, 0.0f, 18, 18, 18, 18);
+        const int seconds = e.duration / 20;
+        const std::string time = e.infinite() ? services_.language.get("effect.duration.infinite") : format("%d:%02d", seconds / 60, seconds % 60);
+        const std::uint32_t ink = consoleStyle ? 0xFF404040u : 0xFFFFFFFFu, faint = consoleStyle ? 0xFF606060u : 0xFF7F7F7Fu;
+        if (named) {
+            std::string name = services_.language.get("effect.minecraft." + e.id);
+            if (e.amplifier >= 1 && e.amplifier <= 9) name += " " + services_.language.get("enchantment.level." + std::to_string(e.amplifier + 1));
+            g.text(name, static_cast<float>(left + 25), static_cast<float>(y + 4), ink, !consoleStyle);
+            g.text(time, static_cast<float>(left + 25), static_cast<float>(y + 14), faint, !consoleStyle);
+        } else if (timed) {
+            g.text(time, static_cast<float>(left + 24), static_cast<float>(y + 9), ink, !consoleStyle);
+        }
+        y += pitch;
     }
 }
 

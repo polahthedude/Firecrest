@@ -117,6 +117,7 @@ std::uint32_t padIgnored = 0;     // buttons held when the mode changed: they co
 double arrowHeld[4] = {};         // how long each arrow key has been held (they repeat after 350 ms, then every 70 ms)
 bool padPlaying = false;
 double cursorX = 200.0, cursorY = 120.0;
+falcon::MenuStick menuStick;
 double lookX = 0.0, lookY = 0.0;  // C-stick turning since takeCursorDelta, in "mouse" pixels
 PadMapper padMapper;
 SneakLatch sneakLatch;
@@ -197,6 +198,7 @@ void Window::pollEvents() {
     if (playing != padPlaying) {
         padPlaying = playing;
         padIgnored = held, touchIgnored = true;
+        menuStick.waitForRest();
         padMapper.reset(), sneakLatch.reset();
     }
     if (padCaptureScheme >= 0) padHeld = held, padIgnored = held;  // (Controller Mapping takes the next button: no menu gets it, now or while it stays down)
@@ -253,12 +255,15 @@ void Window::pollEvents() {
         buttons[0] = on(pad::kClassicA) || quick || touched;
         buttons[1] = on(pad::kClassicY);
         keys[340] = quick || on(pad::kClassicL);  // (shift held while it clicks, a quick move; with Tab, the tab before)
-        keys[256] = on(pad::kClassicB | pad::kClassicPlus);
+        keys[256] = on(pad::kClassicB) || (on(pad::kClassicPlus) && !padTyping);
+        keys[257] = on(pad::kClassicPlus) && padTyping;   // (the keyboard's tick)
+        keys[280] = on(pad::kClassicMinus) && padTyping;  // (its Shift)
         keys[258] = on(pad::kClassicR | pad::kClassicL);  // Tab
-        keys[262] = on(pad::kClassicRight) || (wx > 0.5 && wx >= std::abs(wy));  // (the Circle Pad steps as the D-pad does)
-        keys[263] = on(pad::kClassicLeft) || (wx < -0.5 && -wx >= std::abs(wy));
-        keys[264] = on(pad::kClassicDown) || (wy < -0.5 && -wy > std::abs(wx));
-        keys[265] = on(pad::kClassicUp) || (wy > 0.5 && wy > std::abs(wx));
+        const int push = menuStick.update(wx, wy, true).key;  // (the Circle Pad steps as the D-pad does)
+        keys[262] = on(pad::kClassicRight) || push == 262;
+        keys[263] = on(pad::kClassicLeft) || push == 263;
+        keys[264] = on(pad::kClassicDown) || push == 264;
+        keys[265] = on(pad::kClassicUp) || push == 265;
     }
 
     static const bool tell = std::getenv("FALCON_TEST_CONTROLS") != nullptr;  // (a test aid: what the buttons press, in game.txt)

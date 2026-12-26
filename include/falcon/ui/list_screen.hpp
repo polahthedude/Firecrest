@@ -78,6 +78,14 @@ protected:
     // Where the title, the list and the Done button go (a screen with something beside the list moves the list over).
     [[nodiscard]] virtual ListScreenLayout computeLayout(int titleWidth) const;
     [[nodiscard]] ScrollList& list() { return *list_; }
+    // The console look: the panel the rows stand on, and beside it a slate box for the tooltip of the one pointed at (none where it is 0 wide);
+    // whether the logo is over it; and what stands around the rows (tabs, a button that does not scroll).
+    [[nodiscard]] virtual Rect panelRect() const;
+    [[nodiscard]] virtual Rect tipRect() const { return {}; }
+    [[nodiscard]] virtual bool showsLogo() const { return true; }
+    virtual void addAround() {}
+    virtual void renderTip(GuiGraphics& graphics, const Rect& r, const std::string& tip);
+    void scrollToTop() { scroll_ = 0.0; }  // (before relayout(): another tab's rows)
     // The Done button by default (200 wide, centred); a screen may put its own buttons there.
     virtual void addFooter(const ListScreenLayout& layout);
 
@@ -114,6 +122,10 @@ protected:
     // Where a whole number sits on an IntRange(min, max) slider (0..1).
     [[nodiscard]] static double intToSlider(int min, int max, int value);
 
+    // A captioned text box (the console look): `value` is what is typed, and `changed` hears of it.
+    [[nodiscard]] std::unique_ptr<FieldRow> makeField(std::string caption, std::string& value, std::size_t maxLength = 32, std::function<void()> changed = nullptr,
+                                                      std::string hint = {});  // `hint`: said in it while it is empty
+
     // Label helpers (Options.genericValueLabel and friends).
     [[nodiscard]] std::string percentLabel(const std::string& captionKey, double value) const;      // "Caption: 50%"
     [[nodiscard]] std::string percentOrOffLabel(const std::string& captionKey, double value) const;  // 0 -> "Caption: OFF"
@@ -129,6 +141,8 @@ protected:
 private:
     std::string titleKey_;
     ScrollList* list_ = nullptr;
+    std::string tipFor_;                 // the tooltip tipLines_ are of
+    std::vector<std::string> tipLines_;  // (wrapped once, not each frame)
     double scroll_ = 0.0;  // the console look: kept while the page is built anew (a new screen size)
 };
 

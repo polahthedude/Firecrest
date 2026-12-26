@@ -30,8 +30,8 @@ struct CreditsLine {
 // (B) skips it. `done` is called once, when it has run out or been skipped, and then the screen closes itself.
 class EndScreen : public Screen {
 public:
-    EndScreen(ScreenNavigator& navigator, ScreenServices& services, const ResourceManager& resources, std::function<void()> done)
-        : Screen(navigator), services_(services), resources_(resources), done_(std::move(done)) {}
+    EndScreen(ScreenNavigator& navigator, ScreenServices& services, const ResourceManager& resources, std::function<void()> done, bool creditsAlone = false)
+        : Screen(navigator), services_(services), resources_(resources), done_(std::move(done)), creditsAlone_(creditsAlone) {}
 
     void render(GuiGraphics& graphics, int mouseX, int mouseY, const FrameTime& time) override;
     bool mouseClicked(double x, double y, int button) override;
@@ -49,6 +49,7 @@ private:
     ScreenServices& services_;
     const ResourceManager& resources_;
     std::function<void()> done_;
+    bool creditsAlone_;  // (Help & Options, Credits: without the poem)
     std::vector<CreditsLine> lines_;
     double scroll_ = 0.0;  // GUI pixels scrolled
     double scramble_ = 0.0;

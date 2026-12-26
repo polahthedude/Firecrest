@@ -85,7 +85,7 @@ constexpr PadBinding kActive[] = {
     {pad::kC, 0, Sneak, false},
 };
 
-// (%s, %u, %a, %j, %d, %c, %v, %p and %m: the button for sneaking, using, mining, jumping, dropping, crafting, the camera, the players, the pause)
+// (%s, %u, %a, %j, %d, %c, %i, %v, %p and %m: the button for sneaking, using, mining, jumping, dropping, crafting, the inventory, the camera, the players, the pause)
 constexpr const char* kClassicTips[] = {
     "Push the left stick forward twice to sprint.",
     "Tap %s to sneak, and again to stand up.",
@@ -266,22 +266,26 @@ std::optional<PadButton> PadCapture::update(ControlScheme scheme, std::uint32_t 
     return std::nullopt;
 }
 
-std::vector<std::string> controlTips(ControlScheme scheme) {
-    std::span<const char* const> own = kStandardTips;
-    if (scheme == ControlScheme::Classic) own = handheld ? std::span<const char* const>(kHandheldTips) : kClassicTips;
-    if (scheme == ControlScheme::Active) own = kActiveTips;
+std::string buttonWords(ControlScheme scheme, std::string text) {
     const PadBindingList bindings = padBindings(scheme);
     const auto button = [&](char letter) -> std::string {
         for (const PadBinding& b : bindings) {
             const char is = b.action == Sneak || b.action == SneakToggle ? 's' : b.action == Use ? 'u' : b.action == Attack ? 'a' : b.action == Jump ? 'j' : b.action == Drop ? 'd'
-                          : b.action == Crafting ? 'c' : b.action == Camera ? 'v' : b.action == Players ? 'p' : b.action == Pause ? 'm' : ' ';
+                          : b.action == Crafting ? 'c' : b.action == Camera ? 'v' : b.action == Players ? 'p' : b.action == Pause ? 'm' : b.action == Inventory ? 'i' : ' ';
             if (b.shown && is == letter) return kTipGlyph + padButtonGlyph(scheme, {b.button, b.with});
         }
         return {};
     };
+    for (std::size_t at = text.find('%'); at != std::string::npos && at + 1 < text.size(); at = text.find('%', at + 1)) text.replace(at, 2, button(text[at + 1]));
+    return text;
+}
+
+std::vector<std::string> controlTips(ControlScheme scheme) {
+    std::span<const char* const> own = kStandardTips;
+    if (scheme == ControlScheme::Classic) own = handheld ? std::span<const char* const>(kHandheldTips) : kClassicTips;
+    if (scheme == ControlScheme::Active) own = kActiveTips;
     std::vector<std::string> out(own.begin(), own.end());
-    for (std::string& tip : out)
-        for (std::size_t at = tip.find('%'); at != std::string::npos && at + 1 < tip.size(); at = tip.find('%', at + 1)) tip.replace(at, 2, button(tip[at + 1]));
+    for (std::string& tip : out) tip = buttonWords(scheme, std::move(tip));
     return out;
 }
 
@@ -301,6 +305,23 @@ std::string controlPrompts(std::string_view prompts) {
 
 double pastDeadZone(double way, double deadZone) {
     return std::copysign(std::clamp((std::abs(way) - deadZone) / (1.0 - deadZone), 0.0, 1.0), way);
+}
+
+MenuStick::Out MenuStick::update(double x, double y, bool steps) {
+    constexpr double kPush = 0.5, kRest = 0.35, kTurn = 1.3;  // (let go later than pushed, and the other way only when clearly that way: no doubled steps)
+    const double ax = std::abs(x), ay = std::abs(y);
+    if (std::exchange(steps_, steps) != steps && std::max(ax, ay) > kRest) waitForRest();
+    if (waiting_) {
+        if (std::max(ax, ay) > kRest) return {};
+        waiting_ = false;
+    }
+    if (!steps) return {0, x, y};
+    const bool across = key_ == 262 || key_ == 263;
+    const bool sideways = key_ == 0 ? ax >= ay : across ? ay < ax * kTurn : ax > ay * kTurn;
+    const double push = sideways ? ax : ay;
+    const int way = sideways ? (x > 0.0 ? 262 : 263) : (y > 0.0 ? 265 : 264);
+    key_ = push > kPush || (way == key_ && push > kRest) ? way : 0;
+    return {key_, 0.0, 0.0};
 }
 
 std::uint32_t PadMapper::update(ControlScheme scheme, std::uint32_t held, const ControlSettings& settings) {

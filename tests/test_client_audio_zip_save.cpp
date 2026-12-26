@@ -1,6 +1,9 @@
 // Client tests: audio, zip, save.
 #include "test_support.hpp"
 
+#include "falcon/text/text_layout.hpp"
+#include "falcon/game/how_to_play_screen.hpp"
+#include "falcon/ui/keyboard_screen.hpp"
 #include "falcon/platform/memory.hpp"
 
 void test_audio_mixer() {
@@ -555,7 +558,9 @@ public:
     void addNavTargets(std::vector<falcon::NavTarget>& out) override {
         for (int i = 0; i < 3; ++i) out.push_back({falcon::consoleTabRect({10, 30, 200, 100}, 3, i, 18)});
         out.push_back({{20, 36, 180, 30}});
+        if (slots) out.push_back({{120, 140, 16, 16}});
     }
+    bool slots = false;
 };
 class PointerNavigator : public falcon::ScreenNavigator {
 public:
@@ -578,6 +583,12 @@ void test_console_tabs() {
     nav.px = 110.0;  // on the middle tab: right goes to the last one, not to the row under it; down goes to the row
     CHECK(screen.moveFocus(262, 0) && nav.py < 30.0 && nav.px > last.x);
     CHECK(screen.moveFocus(264, 0) && nav.py > 36.0);
+    // A stick's pointer settles on the small thing it is at, not on a wide one and not from far away.
+    TabsOverRowScreen settles(nav);
+    settles.slots = true;
+    const auto on = settles.settlesOn(131.0, 153.0), beside = settles.settlesOn(119.0, 145.0);
+    CHECK(on && on->first == 128.0 && on->second == 148.0 && beside && beside->first == 128.0);
+    CHECK(!settles.settlesOn(100.0, 148.0) && !settles.settlesOn(60.0, 50.0));
 }
 
 // The HOME Menu: "Wii Menu" asks first (starting on No), saves before it leaves, and stays when the world could not be saved.
@@ -606,12 +617,78 @@ void test_home_menu() {
     CHECK(tried == 2 && left == 1);
 }
 
+// The on-screen keyboard's buttons: 2 or Y is Space, - Shift, the bumpers the caret, + the tick, B back.
+void test_keyboard_buttons() {
+    PointerNavigator nav;
+    std::string text;
+    int caret = 0, done = 0, back = 0;
+    falcon::KeyboardTarget target;
+    target.type = [&](unsigned int c) { text += static_cast<char>(c); };
+    target.key = [&](int key, int) { return caret += key == 262 ? 1 : key == 263 ? -1 : 0, true; };
+    target.text = [&] { return text; };
+    target.done = [&] { ++done; };
+    target.back = [&] { ++back; };
+    falcon::KeyboardScreen keys(nav, target);
+    keys.resize(320, 240);
+    const auto first = [&] {  // the key at the well's top left, which the pointer starts on: 1, or ! with Shift
+        keys.focusFirst();
+        keys.mouseClicked(nav.px, nav.py, 0);
+    };
+    first(), keys.mouseClicked(0.0, 0.0, 1), keys.keyPressed(280, 0), first(), keys.keyPressed(280, 0), first();
+    CHECK(text == "1 !1");
+    keys.keyPressed(258, 0), keys.keyPressed(258, 0), keys.keyPressed(258, 1);
+    CHECK(caret == 1);
+    // The arrows on the keys: a grid that goes round, where a wide key does not lose the column.
+    const auto pressed = [&](std::initializer_list<int> arrows) {
+        for (const int key : arrows) keys.keyPressed(key, 0);
+        text.clear();
+        keys.mouseClicked(nav.px, nav.py, 0);
+        return text;
+    };
+    keys.focusFirst();
+    const double left = nav.px, top = nav.py;
+    CHECK(pressed({262, 262}) == "3");
+    CHECK(pressed({264, 264, 264, 264}) == " " && pressed({265, 265, 265, 265}) == "3");  // (down onto Space, and back)
+    CHECK(pressed({263, 263}) == "1" && nav.px == left && nav.py == top);
+    keys.keyPressed(263, 0);  // the column beside the keys, and round to the one at the other side, and back
+    const double beside = nav.px;
+    keys.keyPressed(263, 0);
+    CHECK(beside < left && nav.px > left + 100.0);
+    CHECK(pressed({262, 262}) == "1");
+    nav.px = 0.0, nav.py = 0.0;  // (pointed at nothing: the nearest key)
+    keys.keyPressed(264, 0);
+    CHECK(nav.px > 0.0 && nav.py > 0.0);
+    keys.keyPressed(257, 0), keys.keyPressed(256, 0);
+    CHECK(done == 1 && back == 1);
+}
+
+// How To Play's texts and the loading tips: every word in its order, no line wider than its room, a new line where one is asked for.
+void test_glyph_text() {
+    falcon::FontData letters;  // (every letter six wide, no pictures)
+    for (char32_t c = U' '; c < 127; ++c) letters.glyphs[c].glyph.advance = 6;
+    const falcon::Font font = falcon::Font::fromData(std::move(letters));
+    const falcon::GlyphText words(font, "one two three four five six\nseven", 60);
+    std::string all;
+    for (const auto& line : words.lines) {
+        CHECK(line.width <= 60 || line.words.size() == 1);
+        for (const std::string& w : line.words) all += w + " ";
+    }
+    CHECK(all == "one two three four five six seven " && words.lines.back().words.size() == 1);
+    // A label too long for its place: cut with dots, and pointed at it waits, slides to its end, waits and comes back.
+    const std::string label = "A label that is too long for it", cut = falcon::ellipsize(font, label, 80);
+    CHECK(font.width(cut) <= 80 && cut.ends_with("...") && label.starts_with(cut.substr(0, cut.size() - 3)) && falcon::ellipsize(font, "short", 80) == "short");
+    CHECK(falcon::textSlide(500.0, 35.0) == 0.0 && std::abs(falcon::textSlide(1300.0, 35.0) - 17.5) < 1e-9 && falcon::textSlide(2000.0, 35.0) == 35.0);
+    CHECK(std::abs(falcon::textSlide(3100.0, 35.0) - 17.5) < 1e-9 && falcon::textSlide(3700.0, 35.0) == 0.0 && falcon::textSlide(5000.0, -3.0) == 0.0);
+}
+
 void test_ui_library_layout() {
     using falcon::Rect;
     namespace layout = falcon::layout;
     test_console_tabs();
     falcon::consoleStyle = true;  // (the d-pad moves the pointer)
     test_home_menu();
+    test_keyboard_buttons();
+    test_glyph_text();
     falcon::consoleStyle = false;
     // Everything is positioned with truncating integer math, like the game's layout code.
     CHECK(layout::centeredX(427, 200) == 113 && layout::centeredY(240, 21) == 109);

@@ -409,8 +409,8 @@ bool RecipeBookComponent::mouseClicked(double x, double y, int button) {
     searchFocused_ = hit({xo_ + 25, yo_ + 13, 81, 14}, x, y);
     if (searchFocused_ && consoleStyle) {  // (no keyboard of its own: the one on the screen)
         navigator_.push(std::make_unique<KeyboardScreen>(navigator_, KeyboardTarget{
-            [this](unsigned int c) { searchFocused_ = true, (void)charTyped(c); }, [this](int k, int m) { return searchFocused_ = true, keyPressed(k, m); }, [this] { return search_; },
-            [this] { searchFocused_ = false; }, nullptr, nullptr, [this] { return services_.language.get("gui.recipebook.search_hint"); }}));
+            .type = [this](unsigned int c) { searchFocused_ = true, (void)charTyped(c); }, .key = [this](int k, int m) { return searchFocused_ = true, keyPressed(k, m); }, .text = [this] { return search_; },
+            .done = [this] { searchFocused_ = false; }, .title = [this] { return services_.language.get("gui.recipebook.search_hint"); }, .field = [this] { return Rect{xo_ + 25, yo_ + 13, 81, 14}; }}));
     }
     if (searchFocused_) return true;
     const std::vector<int> visible = visibleTabs();

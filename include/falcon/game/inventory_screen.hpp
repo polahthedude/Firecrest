@@ -13,13 +13,22 @@ namespace falcon {
 class InventoryScreen final : public ContainerScreen {
 public:
     InventoryScreen(ScreenNavigator& navigator, ScreenServices& services);
+    bool mouseClicked(double x, double y, int button) override;
+    bool keyPressed(int key, int mods) override;
 
 protected:
     [[nodiscard]] std::string titleAbove() const override { return text("container.inventory"); }
+    [[nodiscard]] std::string morePrompts() const override { return filling() ? "|- Category" : ""; }
+    void settle(std::vector<SlotView>& views) const override;
+    bool drawAbove(GuiGraphics& graphics, int width, int top, int bottom) override;
+    void addNavTargets(std::vector<NavTarget>& out) override;
     ContainerMenu& menu() override;
     std::vector<SlotView> slotViews() override;
     void drawBackground(GuiGraphics& graphics, int mouseX, int mouseY) override;
     void drawLabels(GuiGraphics& graphics, int mouseX, int mouseY) override;
+
+private:
+    void openCrafting(int category);  // (on a second screen the two are one: the categories' tabs at the foot, the inventory's last)
 };
 
 // The "E" screen of creative (CreativeModeInventoryScreen): 195 x 136, a tab bar above and below with the icons of the tabs, a grid

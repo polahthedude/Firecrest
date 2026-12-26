@@ -12,7 +12,7 @@ namespace falcon {
 void EditWorldScreen::init() {
     const std::filesystem::path dir = services_.gameDir / "saves" / pathFromUtf8(folder_);
     const int x = width_ / 2 - 100;
-    int y = consoleStyle ? 34 : height_ / 4;
+    int y = height_ / 4;
     addLabel(text("selectWorld.enterName"), x, y, kWhite);
     auto& edit = addEditBox({x, y + 11, 200, 18}, "", 32);
     edit.setText(name_);
@@ -37,19 +37,9 @@ void EditWorldScreen::init() {
         if (actions_.changed) actions_.changed();
     };
     button(text("selectWorld.edit.backup"), [this] { backUp(); });
-    if (actions_.recreate) button(text("selectWorld.recreate"), [this] {
-        const auto go = actions_.recreate;  // (this screen goes first)
-        navigator_.pop();
-        go();
-    });
-    if (actions_.remove) button(text("selectWorld.delete"), [this] {
-        const auto go = actions_.remove;
-        navigator_.pop();
-        go();
-    });
     saveButton_ = &button(text("selectWorld.edit.save"), [this] { save(); });
     saveButton_->active = !javaTrim(name_).empty();
-    if (!consoleStyle) button(text("gui.cancel"), [this] { onClose(); });  // (B cancels)
+    button(text("gui.cancel"), [this] { onClose(); });
     setFocus(&edit);
 }
 
@@ -77,7 +67,7 @@ void EditWorldScreen::render(GuiGraphics& graphics, int mouseX, int mouseY, cons
     ui().drawBackdrop(graphics, width_, height_, time.deltaTicks);
     Screen::render(graphics, mouseX, mouseY, time);
     const std::string title = text("selectWorld.edit.title");
-    graphics.text(title, static_cast<float>(width_ / 2 - graphics.textWidth(title) / 2), consoleStyle ? 14.0f : 20.0f, kWhite);
+    graphics.text(title, static_cast<float>(width_ / 2 - graphics.textWidth(title) / 2), 20.0f, kWhite);
     if (status_.empty()) return;
     std::string shown = status_;
     while (shown.size() > 1 && graphics.textWidth(shown) > width_ - 8) shown.pop_back();

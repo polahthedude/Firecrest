@@ -8,13 +8,12 @@
 
 namespace falcon {
 
-// The game's EditWorldScreen: the world's name, Reset Icon, Make Backup (into <game dir>/backups), Save and Cancel. The console look's
-// list has no Re-Create and Delete buttons of its own, so there they are here too.
+// The game's EditWorldScreen: the world's name, Reset Icon, Make Backup (into <game dir>/backups), Save and Cancel. (The console look's list
+// has Save Options instead.)
 class EditWorldScreen : public Screen {
 public:
     struct Actions {
         std::function<void()> changed;            // the world on disk was altered: read the list again
-        std::function<void()> recreate, remove;  // (the console look's buttons)
     };
     EditWorldScreen(ScreenNavigator& navigator, ScreenServices& services, std::string folder, std::string name, Actions actions)
         : Screen(navigator), services_(services), folder_(std::move(folder)), name_(std::move(name)), actions_(std::move(actions)) {}

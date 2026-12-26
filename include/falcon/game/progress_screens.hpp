@@ -71,6 +71,9 @@ public:
 
 protected:
     void addOptions() override;
+
+private:
+    void addHostOptions(GameSession& session);
 };
 
 // "Edit Game Rules": every game rule of the world, a switch for the ones that are on or off and a slider for the numbers.

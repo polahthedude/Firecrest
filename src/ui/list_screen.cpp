@@ -1,6 +1,9 @@
 #include "falcon/ui/list_screen.hpp"
 
+#include "falcon/platform/second_screen.hpp"
+#include "falcon/text/text_layout.hpp"
 #include "falcon/ui/console_layout.hpp"
+#include "falcon/ui/keyboard_screen.hpp"
 #include "falcon/util/text_util.hpp"
 
 #include <algorithm>
@@ -18,12 +21,11 @@ public:
     HeaderRow(std::string text, int screenWidth, bool first)
         : Entry(secondScreen.roomy() ? 22 : consoleStyle ? (first ? 13 : 19) : first ? 18 : 36), text_(std::move(text)), screenWidth_(screenWidth), paddingTop_(first ? 0 : 18) {}
 
-    void render(GuiGraphics& g, const Rect& r, int, int, const ScrollList::RowState&) override {
+    void render(GuiGraphics& g, const Rect& r, int, int, const ScrollList::RowState& state) override {
         const int widgetWidth = g.textWidth(text_, true) + 8;
         const int widgetX = screenWidth_ / 2 - widgetWidth / 2;
         const int widgetY = r.y + 2 + paddingTop_;
-        if (secondScreen.roomy() && 2 * g.textWidth(text_) <= r.width) return bigText(g, text_, r.x, r.y + 12, 0xFF404040u, false);
-        if (consoleStyle) return g.text(text_, static_cast<float>(r.x), static_cast<float>(r.y + r.height - 11), 0xFF404040u, false);  // (on the light panel)
+        if (consoleStyle) return labelIn(g, text_, r.x, secondScreen.roomy() ? r.y + 12 : r.y + r.height - 7, r.width, 0xFF404040u, state.hovered, false);  // (on the light panel)
         g.text(text_, static_cast<float>(widgetX + 4), static_cast<float>(widgetY + 4), kWhite, true, true, true);
     }
 
@@ -91,11 +93,12 @@ ListScreen::ListScreen(ScreenNavigator& navigator, std::string titleKey)
 
 void ListScreen::init() {
     if (consoleStyle) {  // LCE's option pages: one column on a panel under the logo, no title
-        const Rect p = consolePage(width_, height_);
-        list_ = &addWidget<ScrollList>(0, p.y + 6, width_, p.height - 12, metrics::kRowHeight, p.width - 2 * ScrollList::kConsolePad,
+        const Rect p = panelRect();
+        list_ = &addWidget<ScrollList>(p.x, p.y + 6, p.width, p.height - 12, metrics::kRowHeight, p.width - 2 * ScrollList::kConsolePad,
                                        ScrollList::ScrollbarPlacement::RightOfRow, /*shrinkRowsWhenScrollable=*/false, /*selectable=*/false);
         addOptions();
         list_->setScrollAmount(scroll_);
+        addAround();
         return;
     }
     const std::string title = text(titleKey_);
@@ -120,9 +123,40 @@ void ListScreen::addFooter(const ListScreenLayout& l) {
 
 void ListScreen::render(GuiGraphics& graphics, int mouseX, int mouseY, const FrameTime& time) {
     ui().drawBackdrop(graphics, width_, height_, time.deltaTicks);
-    if (consoleStyle) ui().drawLogo(graphics, width_, height_), scroll_ = list_->scrollAmount();
+    if (consoleStyle) {
+        if (showsLogo()) ui().drawLogo(graphics, width_, height_);
+        scroll_ = list_->scrollAmount();
+        if (const Rect tip = tipRect(); tip.width > 0) {
+            graphics.setTimeMillis(time.millis);
+            for (auto& widget : widgets_) widget->render(graphics, mouseX, mouseY);
+            return renderTip(graphics, tip, graphics.takeTooltip());
+        }
+    }
     Screen::render(graphics, mouseX, mouseY, time);
     if (secondScreen.roomy()) consoleTitle(graphics, text(titleKey_), width_);
+}
+
+Rect ListScreen::panelRect() const { return consolePage(width_, height_); }
+
+void ListScreen::renderTip(GuiGraphics& graphics, const Rect& r, const std::string& tip) {
+    consoleTip(graphics, r.x, r.y, r.width, r.height);
+    if (tip != tipFor_) tipFor_ = tip, tipLines_ = tip.empty() ? std::vector<std::string>() : wrapText(font(), tip, r.width - 10);
+    int y = r.y + 6;
+    for (const std::string& line : tipLines_) {
+        if (y + 9 > r.y + r.height - 3) break;
+        graphics.text(line, static_cast<float>(r.x + 5), static_cast<float>(y), 0xFFFFFFFFu);
+        y += 10;
+    }
+}
+
+std::unique_ptr<FieldRow> ListScreen::makeField(std::string caption, std::string& value, std::size_t maxLength, std::function<void()> changed, std::string hint) {
+    auto row = std::make_unique<FieldRow>(font(), std::move(caption), value, maxLength, std::move(hint));
+    row->box.onChange = [&value, changed = std::move(changed)](const std::string& text) {
+        value = text;
+        if (changed) changed();
+    };
+    row->onPress = [this, box = &row->box] { navigator_.push(std::make_unique<KeyboardScreen>(navigator_, *box)); };
+    return row;
 }
 
 void ListScreen::addBig(std::unique_ptr<Widget> widget) {
@@ -132,7 +166,8 @@ void ListScreen::addBig(std::unique_ptr<Widget> widget) {
         const bool tick = cycle != nullptr && !cycle->tickCaption.empty();
         const bool bar = dynamic_cast<const SliderWidget*>(widget.get()) != nullptr || (cycle != nullptr && cycle->valueCount() > 1);
         const bool roomy = secondScreen.roomy();
-        widget->height = roomy ? 28 : tick ? 15 : bar ? 16 : 18;
+        const int own = widget->rowHeight();
+        widget->height = own > 0 ? own : roomy ? 28 : tick ? 15 : bar ? 16 : 18;
         row.height = widget->height + (tick && !roomy ? 0 : 3);
     }
     row.add(std::move(widget));

@@ -77,6 +77,15 @@ protected:
     void addOptions() override;
 };
 
+// The 3DS's Options: everything there is to set, as a list for the finger.
+class HandheldOptionsScreen : public GameOptionsScreen {
+public:
+    HandheldOptionsScreen(ScreenNavigator& navigator, ScreenServices& services) : GameOptionsScreen(navigator, services, "Options") {}
+
+protected:
+    void addOptions() override;
+};
+
 // The 3DS's Controls page: the sticks and what a button does while it is held (which button does what is ControlSchemeScreen's Mapping page).
 class HandheldControlsScreen : public GameOptionsScreen {
 public:

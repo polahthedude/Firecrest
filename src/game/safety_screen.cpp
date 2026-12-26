@@ -20,14 +20,15 @@ void SafetyScreen::init() {
     if (consoleStyle) {  // LCE's dialog, as ConfirmScreen: a panel, everything in one column
         const int w = std::min(260, width_ - 8), x = (width_ - w) / 2 + 12, inner = w - 24;
         lines_ = wrapText(font(), text("multiplayerWarning.message"), inner);
-        const int h = 94 + 9 * static_cast<int>(lines_.size());
+        const int step = secondScreen.roomy() ? 31 : 20;
+        const int h = 54 + 2 * step + 9 * static_cast<int>(lines_.size());
         panel_ = {x - 12, (height_ - h) / 2, w, h};
         titleY_ = panel_.y + 9;
         messageY_ = titleY_ + 13;
         int y = messageY_ + 9 * static_cast<int>(lines_.size()) + 3;
         addCheckbox(text("multiplayerWarning.check"), x, y, dontShowAgain_, [this](bool checked) { dontShowAgain_ = checked; });
-        addButton(text("gui.proceed"), {x, y += 19, inner, 18}, [this] { proceed(); });
-        addButton(text("gui.back"), {x, y + 20, inner, 18}, [this] { onClose(); });
+        addButton(text("gui.proceed"), {x, y += 19, inner, step - 2}, [this] { proceed(); });
+        addButton(text("gui.back"), {x, y + step, inner, step - 2}, [this] { onClose(); });
         return;
     }
     // One stack, centred on the screen: the title, the message, the check box, and the two buttons.

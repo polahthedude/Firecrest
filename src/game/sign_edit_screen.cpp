@@ -31,9 +31,9 @@ bool SignEditScreen::focusFirst() {
     if (!consoleStyle || keyboardShown_) return Screen::focusFirst();
     keyboardShown_ = true;
     navigator_.push(std::make_unique<KeyboardScreen>(navigator_, KeyboardTarget{
-        [this](unsigned int c) { charTyped(c); }, [this](int k, int m) { return keyPressed(k, m); },
-        [this] { return encodeUtf8(lines_[static_cast<std::size_t>(line_)]); }, [this] { onClose(); }, nullptr, [this] { return caret_; },
-        [this] { return "Edit Sign: Line " + std::to_string(line_ + 1) + " of 4"; }}));
+        .type = [this](unsigned int c) { charTyped(c); }, .key = [this](int k, int m) { return keyPressed(k, m); },
+        .text = [this] { return encodeUtf8(lines_[static_cast<std::size_t>(line_)]); }, .done = [this] { onClose(); }, .caret = [this] { return caret_; },
+        .title = [this] { return "Edit Sign: Line " + std::to_string(line_ + 1) + " of 4"; }}));
     return true;
 }
 

@@ -13,4 +13,7 @@ namespace falcon {
 // `text` unchanged if it fits, otherwise cut so that it plus "..." fits (ComponentRenderUtils.clipText).
 [[nodiscard]] std::string ellipsize(const Font& font, const std::string& text, int maxWidth);
 
+// How far a line that is `excess` too wide has slid to the left, `millis` after it began: it waits, goes to its end, waits, and comes back.
+[[nodiscard]] double textSlide(double millis, double excess);
+
 }  // namespace falcon

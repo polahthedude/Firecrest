@@ -180,6 +180,7 @@ struct GameOptions {
 
     // ---- video: preferences ----
     bool showAutosaveIndicator = true;
+    double interfaceOpacity = 0.8;  // the console look: how much of the hotbar and the experience bar covers the world (LCE's Interface Opacity)
     bool animatedCharacter = true;  // the console look: the player's figure in the corner while they sprint, sneak, swim or fly (Legacy4J's name for it)
     bool vignette = true;
     AttackIndicator attackIndicator = AttackIndicator::Crosshair;

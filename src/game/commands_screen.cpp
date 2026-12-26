@@ -88,14 +88,6 @@ constexpr std::pair<const char*, const char*> kAbout[] = {
     {"worldborder", "Change the world's border."},
 };
 
-// The text cut to a width, with "..." for what is gone.
-std::string fitted(GuiGraphics& g, const std::string& text, int width) {
-    if (g.textWidth(text) <= width) return text;
-    std::string cut = text;
-    while (!cut.empty() && g.textWidth(cut + "...") > width) cut.pop_back();
-    return cut + "...";
-}
-
 }  // namespace
 
 std::unique_ptr<CommandsScreen> CommandsScreen::make(ScreenNavigator& navigator, ScreenServices& services) {
@@ -181,10 +173,10 @@ void CommandsScreen::render(GuiGraphics& g, int mouseX, int mouseY, const FrameT
         const bool on = b.isHovered();
         g.fill(b.x, b.y, b.x + b.width, b.y + b.height, on ? 0xFFDDEEDDu : 0xFF8B8B8Bu);
         g.fill(b.x + 1, b.y + 1, b.x + b.width - 1, b.y + b.height - 1, on ? 0xFF5A7D50u : 0xFF3C3C3Cu);
-        g.text(fitted(g, row.label, b.width - 20), static_cast<float>(b.x + 6), static_cast<float>(b.y + (b.height - 7) / 2), 0xFFFFFFFFu);
+        g.textIn(row.label, static_cast<float>(b.x + 6), static_cast<float>(b.y + (b.height - 7) / 2), b.width - 20, 0xFFFFFFFFu, on);
         g.text(">", static_cast<float>(b.x + b.width - 10), static_cast<float>(b.y + (b.height - 7) / 2), 0xFFF0D060u);
         if (b.isHovered()) {  // what it does, under the list
-            g.text(fitted(g, row.about, panel_.width - 16), static_cast<float>(panel_.x + 8), static_cast<float>(panel_.y + panel_.height - 14), 0xFF404040u, false);
+            g.textIn(row.about, static_cast<float>(panel_.x + 8), static_cast<float>(panel_.y + panel_.height - 14), panel_.width - 16, 0xFF404040u, true, false);
         }
     }
 }

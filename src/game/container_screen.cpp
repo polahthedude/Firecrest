@@ -62,16 +62,27 @@ std::vector<SlotView> ContainerScreen::placedViews() {
 
 void ContainerScreen::renderAbove(GuiGraphics& g, int width, int height, const FrameTime&) {
     if (!filling()) return;
-    if (above_.empty()) {
-        const std::string title = titleAbove();
-        return bigText(g, title, width / 2 - g.textWidth(title), height - 44, kWhite);
-    }
+    g.fillScreen(0x98000000u);
+    const std::string title = titleAbove();
+    bigText(g, title, width / 2 - g.textWidth(title), 40, kWhite);
+    // Under the name: the player, or what is pointed at, large; then its name and lines.
+    const ItemStack* shown = !menu().carried().isEmpty() ? &menu().carried() : hovered_ != nullptr && hovered_->slot->hasItem() ? &hovered_->slot->getItem() : nullptr;
+    const auto picture = [&](int top, int bottom) {
+        if (drawAbove(g, width, top, bottom) || shown == nullptr || bottom - top < 36) return;
+        const int scale = bottom - top >= 68 ? 4 : 2;
+        g.pushPose();
+        g.pose().translate(static_cast<float>(width / 2 - 8 * scale), static_cast<float>((top + bottom) / 2 - 8 * scale)).scale(static_cast<float>(scale));
+        drawItem(g, session().itemIcons(), *shown, 0, 0);
+        g.popPose();
+    };
+    if (above_.empty()) return picture(52, height - 26);
     int wide = 0;
     for (std::size_t i = 0; i < above_.size(); ++i) wide = std::max(wide, g.textWidth(above_[i].text) * (i == 0 ? 2 : 1));
     const bool big = wide <= width - 16;  // (the name at twice its size, unless it is a very long one)
     if (!big) wide = 0;
     for (const TooltipLine& l : above_) wide = std::max(wide, g.textWidth(l.text));
-    const int first = big ? 20 : 12, high = first + 10 * (static_cast<int>(above_.size()) - 1), top = std::max(4, height - 30 - high);
+    const int first = big ? 20 : 12, high = first + 10 * (static_cast<int>(above_.size()) - 1), top = std::max(56, height - 30 - high);
+    picture(52, top - 6);
     consoleTip(g, width / 2 - wide / 2 - 7, top - 5, wide + 14, high + 7);
     for (std::size_t i = 0; i < above_.size(); ++i) {
         const TooltipLine& l = above_[i];
@@ -82,7 +93,7 @@ void ContainerScreen::renderAbove(GuiGraphics& g, int width, int height, const F
 }
 
 void ContainerScreen::addRecipeBook(RecipeBookComponent::Setup setup) {
-    if (secondScreen.there() && consoleStyle) return;  // ponytail: the book is taller than that screen; the crafting screen has its own list
+    if (consoleStyle) return;  // (LCE has none: its crafting screen is the list)
     book_ = std::make_unique<RecipeBookComponent>(services_, navigator_, std::move(setup));
     book_->onToggle = [this] { relayout(); };
 }
@@ -233,7 +244,7 @@ void ContainerScreen::render(GuiGraphics& g, int mouseX, int mouseY, const Frame
     }
 
     above_.clear();
-    if (!filling()) veil(g);
+    if (!consoleStyle) veil(g);  // (LCE: the world as it is behind an item window)
     if (!covered) {
         drawBackground(g, mouseX, mouseY);
         for (auto& widget : widgets_) widget->render(g, mouseX, mouseY);  // (an anvil's name box, over the picture)

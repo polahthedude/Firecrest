@@ -1413,7 +1413,7 @@ bool GameSession::save(bool aside) try {
     if (aside) {
         for (Part& p : parts) p.edits = std::make_shared<WorldEdits>(*p.edits);  // (the player goes on building)
     }
-    lastSaveTicks_ = playerAgeTicks_;
+    lastSaveTicks_ = playerAgeTicks_, saveNoteUntil_ = -1.0;
     auto write = [parts = std::make_shared<const std::vector<Part>>(std::move(parts)), registry = registry_, edited = edits_->size(), chunks = edits_->chunkCount()] {
         bool all = true;
         for (const Part& p : *parts) {
@@ -1443,12 +1443,19 @@ bool GameSession::save(bool aside) try {
         }
     }
     const bool saved = write();
+    const std::int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    if (!noteWorldPlayed(savePath_.parent_path(), {now, info_.gameType, difficulty_, info_.allowCommands, gameRules_})) falcon::log::line("could not note in level.dat how the world was left\n");
     if (!saved) lastSaveTicks_ = playerAgeTicks_ - 5400.0;
     return saved;
 } catch (const std::bad_alloc&) {  // (the Wii: it ended the game. The last save is still whole, as the new one is put in its place when done)
     falcon::log::line("could not save the world: out of memory (tried again in 30 s)\n");
     lastSaveTicks_ = playerAgeTicks_ - 5400.0;
     return false;
+}
+
+double GameSession::saveEvery() {
+    static const double every = [] { const char* e = std::getenv("FALCON_SAVE_EVERY"); return e != nullptr ? std::atof(e) : 6000.0; }();  // (for tests)
+    return every;
 }
 
 // How far the world is drawn now: with the 3D slider up no further than the 3D Distance option, while the chunks beyond stay loaded.
@@ -1975,8 +1982,7 @@ void GameSession::update(double dt, bool active, int framebufferWidth, int frame
     }
     if (active || keepTicking) { const SlowPart slow("tickHud"); tickHud(frameSeconds); }
     if (savingAside_.valid() && savingAside_.wait_for(std::chrono::seconds(0)) == std::future_status::ready && !savingAside_.get()) lastSaveTicks_ = playerAgeTicks_ - 5400.0;  // (tried again in 30 s)
-    static const double kSaveEvery = [] { const char* e = std::getenv("FALCON_SAVE_EVERY"); return e != nullptr ? std::atof(e) : 6000.0; }();  // (ticks; for tests)
-    if (playerAgeTicks_ - lastSaveTicks_ >= kSaveEvery && !savingAside_.valid()) save(true);  // every five minutes of play, as the game does
+    if (playerAgeTicks_ - lastSaveTicks_ >= saveEvery() && !savingAside_.valid()) save(true);  // every five minutes of play, as the game does
     const Aimed aimed(player_, aimLook());  // (the Wii Remote's crosshair: the block it is on is the target)
     { const SlowPart slow("interact"); interact(dt, active); }
 }

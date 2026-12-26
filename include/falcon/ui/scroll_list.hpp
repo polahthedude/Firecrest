@@ -82,9 +82,11 @@ public:
     [[nodiscard]] bool scrollable() const { return maxScroll() > 0; }
     [[nodiscard]] double scrollAmount() const { return scroll_; }
     void setScrollAmount(double amount);
-    // The bar is there: in the console look a list you pick from has one even when it all fits (greyed out, as LCE's).
-    [[nodiscard]] bool showsBar() const { return scrollable() || (consoleStyle && selectable_ && !fixedRows); }
-    bool fixedRows = false;  // the same few rows always: no bar while they fit
+    // The console look has no bar but where `keepsBar` asks for one (greyed out while it all fits, as LCE's): a list shows whole rows only, and
+    // yellow arrows in its lower right corner say where there are more (`arrows`).
+    bool keepsBar = false;
+    [[nodiscard]] bool arrows() const { return consoleStyle && !keepsBar && !wide(); }
+    [[nodiscard]] bool showsBar() const { return !arrows() && (scrollable() || (consoleStyle && selectable_)); }
     [[nodiscard]] int scrollerHeight() const;
     [[nodiscard]] int scrollbarX() const;
     [[nodiscard]] int rowLeft() const { return wide() ? x + 14 : x + width / 2 - baseRowWidth() / 2; }
@@ -106,8 +108,10 @@ public:
     // The console look's second button (2, or a right click) on a row, which is selected first.
     std::function<void(int index)> onOptions;
     // Where the console look draws the list's panel: this much wider than the rows at each side.
-    static constexpr int kConsolePad = 14;
+    static constexpr int kConsolePad = 9, kConsoleBarPad = 14;  // (with a scroll bar in it)
     [[nodiscard]] Rect consoleFrame() const;
+    int consoleHead = 0;  // room kept in the panel over the rows (a tick, a title)
+    bool bare = false;    // a well alone: the panel is its screen's
     int consoleFoot = 0;  // room kept in the panel under the rows (a line about the row pointed at)
 
     bool mouseClicked(double px, double py, int button) override;
@@ -127,6 +131,9 @@ private:
     // A list as wide as the second screen: its rows from edge to edge beside a scroll bar for a finger.
     [[nodiscard]] bool wide() const { return secondScreen.roomy() && width >= 300; }
     [[nodiscard]] int scrollbarY() const;
+    [[nodiscard]] int shownHeight() const;  // the height the rows have: less the arrows' where there are any
+    [[nodiscard]] bool shown(const Rect& row) const;
+    [[nodiscard]] Rect arrow(bool down) const;  // where a finger or a pointer presses it
     [[nodiscard]] bool overScrollbar(double px, double py) const;
     [[nodiscard]] int entryIndexAt(double px, double py) const;
     void clampScroll();
@@ -154,7 +161,7 @@ public:
     void render(GuiGraphics& g, const Rect& r, int, int, const ScrollList::RowState& state) override {
         const Texture2D& icon = g.textures().get(icon_);
         g.blit(icon, r.x + 5, r.y + (r.height - 20) / 2, 0.0f, 0.0f, 20, 20, 16, 16, 16, 16);
-        rowText(g, label_, r.x + 33, r.y + r.height / 2, r.width - 38, state.hovered ? 0xFFFFFF40u : 0xFFFFFFFFu);
+        labelIn(g, label_, r.x + 33, r.y + r.height / 2, r.width - 38, state.hovered ? 0xFFFFFF40u : 0xFFFFFFFFu, state.hovered);
     }
     ScrollList::ClickOutcome mouseClicked(const Rect&, double, double, int) override {
         press_();

@@ -7,6 +7,7 @@ namespace {
 
 int scrollbarWidth() { return consoleStyle ? kConsoleScrollbarWidth : 6; }
 int trackInset() { return consoleStyle ? kConsoleScrollArrow : 0; }  // (the arrows at its ends)
+constexpr int kArrowRow = 9;  // the console look's arrows, under the rows
 constexpr int kMinScrollerHeight = 32;
 constexpr int kContentPadding = 2;
 constexpr int kFarAway = -10000;  // a mouse position that is never over anything
@@ -48,10 +49,35 @@ int ScrollList::contentHeight() const {
     return total + 2 * kContentPadding;
 }
 
-int ScrollList::maxScroll() const { return std::max(0, contentHeight() - height); }
+int ScrollList::maxScroll() const {
+    const int over = contentHeight() - shownHeight();
+    if (!arrows() || over <= 0) return std::max(0, over);
+    int top = 0;  // (whole rows: the first that leaves room for all the rest)
+    for (std::size_t i = 0; i + 1 < entries_.size() && top < over; ++i) top += entries_[i]->height;
+    return top;
+}
+
+int ScrollList::shownHeight() const { return arrows() && contentHeight() > height ? height - kArrowRow : height; }
+
+bool ScrollList::shown(const Rect& row) const {
+    if (arrows()) return row.y >= y && row.y + row.height <= y + shownHeight();
+    return row.y + row.height >= y && row.y <= y + height;
+}
+
+Rect ScrollList::arrow(bool down) const { return {rowLeft() + baseRowWidth() - (down ? 24 : 44), y + height - kArrowRow - 1, 16, kArrowRow + 3}; }
 
 void ScrollList::setScrollAmount(double amount) {
-    scroll_ = std::clamp(amount, 0.0, static_cast<double>(maxScroll()));
+    const double most = static_cast<double>(maxScroll());
+    if (arrows() && amount > 0.0 && amount < most) {  // to a row's top: the next one down, or up
+        int top = 0;
+        for (const auto& e : entries_) {
+            const int next = top + e->height;
+            if (amount > scroll_ ? top >= amount : next > amount) break;
+            top = next;
+        }
+        amount = top;
+    }
+    scroll_ = std::clamp(amount, 0.0, most);
 }
 
 void ScrollList::clampScroll() { setScrollAmount(scroll_); }
@@ -98,7 +124,7 @@ int ScrollList::entryIndexAt(double px, double py) const {
     if (!contains(px, py)) return -1;
     for (std::size_t i = 0; i < entries_.size(); ++i) {
         const Rect r = entryRect(i);
-        if (px >= r.x && px < r.x + r.width && py >= r.y && py < r.y + r.height) {
+        if (px >= r.x && px < r.x + r.width && py >= r.y && py < r.y + r.height && shown(r)) {
             return static_cast<int>(i);
         }
     }
@@ -117,8 +143,9 @@ void ScrollList::renderContents(GuiGraphics& graphics) {
     // The console look: the rows on a light panel, and a list you pick from in a sunken well, each row a stone button.
     if (consoleStyle) {
         const Rect f = consoleFrame();
-        consolePanel(graphics, f.x, f.y, f.width, f.height);
-        if (selectable_) consoleWell(graphics, f.x + 6, y - 1, (wide() || showsBar() ? scrollbarX() - (wide() ? 3 : 1) : f.x + f.width - 6) - f.x - 6, height + 2);  // (the scroll bar stands beside it)
+        if (bare) consoleWell(graphics, x, y - 1, width, height + 2);
+        else consolePanel(graphics, f.x, f.y, f.width, f.height);
+        if (selectable_ && !bare) consoleWell(graphics, f.x + 6, y - 1, (wide() || showsBar() ? scrollbarX() - (wide() ? 3 : 1) : f.x + f.width - 6) - f.x - 6, height + 2);  // (the scroll bar stands beside it)
     } else {
         graphics.fill(x, y, x + width, y + height, kBackground);
     }
@@ -127,13 +154,13 @@ void ScrollList::renderContents(GuiGraphics& graphics) {
     const int bottom = y + height;
     for (std::size_t i = 0; i < entries_.size(); ++i) {
         const Rect r = entryRect(i);
-        if (r.y + r.height < y || r.y > bottom) continue;  // not visible
+        if (!shown(r)) continue;
 
         const bool hovered = mouseInside && !overScrollbarHover_ && mouseX >= r.x &&
                              mouseX < r.x + r.width && mouseY >= r.y && mouseY < r.y + r.height;
         if (consoleStyle && selectable_) {
             graphics.blitSprite("widget/button", r.x, r.y, r.width, r.height);
-            if (hovered || static_cast<int>(i) == selected_) graphics.fill(r.x + 1, r.y + 1, r.x + r.width - 1, r.y + r.height - 1, 0xA68F9CF0u);
+            if (hovered || (static_cast<int>(i) == selected_ && !bare)) graphics.fill(r.x + 1, r.y + 1, r.x + r.width - 1, r.y + r.height - 1, 0xA68F9CF0u);
         } else if (selectable_ && static_cast<int>(i) == selected_) {
             // Selection frame: white when the list has focus, grey otherwise, with a black inside.
             graphics.fill(r.x, r.y, r.x + r.width, r.y + r.height, focused ? 0xFFFFFFFFu : 0xFF808080u);
@@ -153,6 +180,13 @@ void ScrollList::renderContents(GuiGraphics& graphics) {
         graphics.fill(x, bottom + 1, x + width, bottom + 2, kSeparatorLight);
     }
 
+    if (arrows() && scrollable()) {
+        for (const bool down : {false, true}) {
+            if (down ? scroll_ >= maxScroll() : scroll_ <= 0.0) continue;
+            const Rect a = arrow(down);
+            consoleArrow(graphics, a.x + 3, a.y + 4, down ? ArrowWay::Down : ArrowWay::Up);
+        }
+    }
     if (wide() || showsBar()) {
         if (wide()) {
             consoleWideBar(graphics, scrollbarX(), y, kConsoleWideBar, height, scrollbarY(), scrollerHeight());
@@ -173,8 +207,9 @@ void ScrollList::renderContents(GuiGraphics& graphics) {
 // ---- input ------------------------------------------------------------------------------
 
 Rect ScrollList::consoleFrame() const {
-    if (wide()) return {x + 6, y - 6, width - 12, height + 12 + consoleFoot};
-    return {rowLeft() - kConsolePad, y - 6, baseRowWidth() + 2 * kConsolePad, height + 12 + consoleFoot};  // (the scrollbar is in the right pad)
+    if (wide()) return {x + 6, y - 6 - consoleHead, width - 12, height + 12 + consoleHead + consoleFoot};
+    const int pad = keepsBar ? kConsoleBarPad : kConsolePad;  // (the scrollbar is in the right one)
+    return {rowLeft() - pad, y - 6 - consoleHead, baseRowWidth() + 2 * pad, height + 12 + consoleHead + consoleFoot};
 }
 
 bool ScrollList::mouseClicked(double px, double py, int button) {
@@ -197,6 +232,15 @@ bool ScrollList::mouseClicked(double px, double py, int button) {
         lastDragY_ = py;
         clickSound_ = false;
         return true;
+    }
+    if (arrows() && scrollable()) {
+        for (const bool down : {false, true}) {
+            const Rect a = arrow(down);
+            if (px < a.x || px >= a.x + a.width || py < a.y || py >= a.y + a.height) continue;
+            setScrollAmount(scroll_ + (down ? 1.0 : -1.0) * (shownHeight() - itemHeight_));  // (a page less a row)
+            clickSound_ = true;
+            return true;
+        }
     }
     const int index = entryIndexAt(px, py);
     if (index < 0) return false;
@@ -230,7 +274,7 @@ void ScrollList::scrollToEntry(int index) {
     const Rect r = entryRect(static_cast<std::size_t>(index));
     const int above = r.y - y - kContentPadding;            // how far the row sticks out over the top
     if (above < 0) setScrollAmount(scroll_ + above);
-    const int below = (y + height) - r.y - r.height - kContentPadding;  // ... and under the bottom
+    const int below = (y + shownHeight()) - r.y - r.height - (arrows() ? 0 : kContentPadding);  // ... and under the bottom
     if (below < 0) setScrollAmount(scroll_ - below);
 }
 
@@ -245,7 +289,7 @@ void ScrollList::navTargets(std::vector<NavTarget>& out) {
 
 bool ScrollList::keyPressed(int key, int /*mods*/) {
     if (!selectable_ || entries_.empty()) return false;
-    if (consoleStyle && (key == 264 || key == 265)) return false;  // (the console look's d-pad moves the pointer: Screen::moveFocus)
+    if (consoleStyle) return false;  // (its d-pad moves the pointer, and Enter presses what that is on: Screen::moveFocus)
     constexpr int kEnter = 257;
     constexpr int kKeypadEnter = 335;
     constexpr int kSpace = 32;

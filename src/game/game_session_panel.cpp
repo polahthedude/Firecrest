@@ -86,8 +86,14 @@ bool GameSession::renderTouchPanel(GuiGraphics& g, double millis, bool fresh) {
     }
     if (items) {
         const Rect r = slot(inventory_.selected);
-        const int x0 = r.x - 1, y0 = r.y - 1, x1 = r.x + r.width + 1, y1 = r.y + r.height + 1;
-        for (const auto& [a, b, c, d] : {Rect{x0, y0, x1, y0 + 3}, Rect{x0, y1 - 3, x1, y1}, Rect{x0, y0, x0 + 3, y1}, Rect{x1 - 3, y0, x1, y1}}) g.fill(a, b, c, d, 0xFF40E020u);
+        // LCE's selector: a pale raised frame with a black edge, a pixel a ring from the outside in (the left and the top, the right and the foot).
+        static constexpr std::uint32_t kRings[4][2] = {{0xFF000000u, 0xFF000000u}, {0xFFE4F0E1u, 0xFF5F6D5Cu}, {0xFFA1B29Du, 0xFFA1B29Du}, {0xFF5F6D5Cu, 0xFFD5E8D0u}};
+        int x0 = r.x - 2, y0 = r.y - 2, x1 = r.x + r.width + 2, y1 = r.y + r.height + 2;
+        for (const auto& [light, dark] : kRings) {
+            g.fill(x0, y0, x1, y0 + 1, light), g.fill(x0, y0, x0 + 1, y1, light);
+            g.fill(x0, y1 - 1, x1, y1, dark), g.fill(x1 - 1, y0, x1, y1, dark);
+            ++x0, ++y0, --x1, --y1;
+        }
     }
     g.fill(0, 37, 320, 43, kFace);
     g.fill(0, 43, 320, 44, 0xFF000000u);

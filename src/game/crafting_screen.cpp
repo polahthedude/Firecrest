@@ -1,4 +1,5 @@
 #include "falcon/game/crafting_screen.hpp"
+#include "falcon/game/inventory_screen.hpp"
 
 #include "falcon/game/creative_tabs.hpp"
 #include "falcon/game/game_session.hpp"
@@ -207,7 +208,25 @@ void CraftingScreen::build() {
     }
 }
 
+void CraftingScreen::openInventory() {
+    ScreenNavigator& navigator = navigator_;
+    ScreenServices& services = services_;
+    navigator.playButtonClick();
+    onClose();
+    navigator.push(std::make_unique<InventoryScreen>(navigator, services));
+}
+
+void CraftingScreen::drawSecondTabs(GuiGraphics& g, ItemIcons& icons, int current) {
+    for (int c = 0; c <= kCategories; ++c) {
+        const Rect r = secondTab(c);
+        consoleCell(g, r, c == current ? 1 : 0);
+        const char* item = c < kCategories ? kIcons[static_cast<std::size_t>(c)] : "chest";
+        drawMenuPicture(g, icons, c < kCategories ? kPictures[static_cast<std::size_t>(c)] : "", ItemStack(itemRegistry().find(item).value_or(Item::Air), 1), r.x + 2, r.y + 1);
+    }
+}
+
 void CraftingScreen::showCategory(int category) {
+    if (filling() && (category < 0 || category >= kCategories)) return openInventory();
     category_ = (category + kCategories) % kCategories;
     scroll_ = 0, chosen_ = 0;
     focusFirst();
@@ -516,6 +535,7 @@ bool CraftingScreen::mouseClicked(double x, double y, int button) {
             return true;
         }
     }
+    if (filling() && type_ == 0 && secondTab(kCategories).contains(x, y)) return openInventory(), true;
     if (filling() && button == 0 && kSecondBar.contains(x, y)) {
         barHeld_ = true, scrollBarTo(y);
         return true;
@@ -716,10 +736,11 @@ void CraftingScreen::renderSecond(GuiGraphics& g, int mouseX, int mouseY) {
     consoleCell(g, kSecondCraft, ok ? 2 : 0);
     if (!result.isEmpty()) drawItemStack(g, icons, result, kSecondCraft.x + 4, kSecondCraft.y + 1);
     g.text("Craft", static_cast<float>(kSecondCraft.x + kSecondCraft.width / 2 - g.textWidth("Craft") / 2), static_cast<float>(kSecondCraft.y + 5), ok ? 0xFFFFFFFFu : 0xFFC0C0C0u, true);
+    if (type_ == 0) return drawSecondTabs(g, icons, category_);
     for (int c = 0; c < tabCount(); ++c) {
         const Rect r = secondTab(c);
         consoleCell(g, r, c == category_ ? 1 : 0);
-        drawMenuPicture(g, icons, type_ == 0 ? kPictures[static_cast<std::size_t>(c)] : "", itemNamed(type_ == 0 ? kIcons[static_cast<std::size_t>(c)] : modes[static_cast<std::size_t>(c)].icon), r.x + 3, r.y + 1);
+        drawItemStack(g, icons, itemNamed(modes[static_cast<std::size_t>(c)].icon), r.x + 2, r.y + 1);
     }
 }
 
@@ -843,9 +864,7 @@ void CraftingScreen::render(GuiGraphics& g, int mouseX, int mouseY, const FrameT
     if (pointed >= 0) {
         const Group& group = list[static_cast<std::size_t>(pointed)];
         const Option& option = group.variants[static_cast<std::size_t>(group.shown)];
-        std::string name = itemDisplayName(option.result, services_.language);
-        while (!name.empty() && g.textWidth(name) > leftW_ - 8) name.pop_back();
-        g.text(name, static_cast<float>(leftX + leftW_ / 2 - g.textWidth(name) / 2), static_cast<float>(lowY + 4), kDark, false);
+        g.textIn(itemDisplayName(option.result, services_.language), static_cast<float>(leftX + 4), static_cast<float>(lowY + 4), leftW_ - 8, kDark, /*pointed=*/true, false, /*centred=*/true);
         const std::vector<Cell> cells = plan(option);
         const int cellSize = grid_ == 3 ? 18 : 22, gx = leftX + pad_, gy = lowY + 15 + (grid_ == 3 ? 1 : 6);
         bool ok = true;

@@ -5,6 +5,7 @@
 #include "falcon/game/edit_world_screen.hpp"
 #include "falcon/game/join_multiplayer_screen.hpp"
 #include "falcon/game/safety_screen.hpp"
+#include "falcon/game/world_setup_screens.hpp"
 #include "falcon/ui/confirm_screen.hpp"
 #include "falcon/game/menu_background.hpp"
 #include "falcon/util/text_util.hpp"
@@ -99,12 +100,12 @@ public:
                    unknown.width(), unknown.height());
         }
         if (consoleStyle) {  // LCE: the picture and the name alone (the screen says the rest at the panel's foot)
-            return rowText(g, clipText(g, summary_->displayName(), r.width - 38), r.x + 33, r.y + r.height / 2, r.width - 38, state.hovered ? 0xFFFFFF40u : kWhite);
+            return labelIn(g, summary_->displayName(), r.x + 33, r.y + r.height / 2, r.width - 38, state.hovered ? 0xFFFFFF40u : kWhite, state.hovered);
         }
 
         const int textX = r.x + 37;
-        g.text(clipText(g, summary_->displayName(), kTextMaxWidth), static_cast<float>(textX), static_cast<float>(r.y + 3), kWhite);
-        g.text(clipText(g, idLine_, kTextMaxWidth), static_cast<float>(textX), static_cast<float>(r.y + 14), kGrey);
+        g.textIn(summary_->displayName(), static_cast<float>(textX), static_cast<float>(r.y + 3), kTextMaxWidth, kWhite, state.hovered);
+        g.textIn(idLine_, static_cast<float>(textX), static_cast<float>(r.y + 14), kTextMaxWidth, kGrey, state.hovered);
         float x = static_cast<float>(textX);
         for (const InfoSegment& s : clipSegments(g, segments_, kTextMaxWidth)) {
             g.text(s.text, x, static_cast<float>(r.y + 23), s.color != 0 ? s.color : kGrey);
@@ -206,8 +207,16 @@ bool worldMatchesFilter(const LevelSummary& s, const std::string& filter) {
     return toLower(s.displayName()).find(f) != std::string::npos || toLower(s.id).find(f) != std::string::npos;
 }
 
-void openPlayGameTab(ScreenNavigator& navigator, ScreenServices& services, int tab) {
-    navigator.pop();
+void openNewWorld(ScreenNavigator& navigator, ScreenServices& services) {
+    NewWorldSettings fresh;
+    fresh.name = services.language.get("selectWorld.newWorld");
+    navigator.push(std::make_unique<ConsoleCreateWorldScreen>(navigator, services, fresh, [&services](const std::string& folder) {
+        if (services.startWorld) services.startWorld(folder);
+    }));
+}
+
+void openPlayGameTab(ScreenNavigator& navigator, ScreenServices& services, int tab, bool instead) {
+    if (instead) navigator.pop();
     if (tab < 2) {
         navigator.push(std::make_unique<SelectWorldScreen>(navigator, services, tab));
     } else if (services.options.skipMultiplayerWarning) {
@@ -252,9 +261,12 @@ void SelectWorldScreen::pollScan() {
             // No worlds at all: like the game, go straight to Create New World. Cancelling it leaves for the
             // title screen (this screen is replaced, not kept underneath); making a world plays it.
             navigator_.pop();
-            navigator_.push(std::make_unique<CreateWorldScreen>(navigator_, services_, [&services = services_](const std::string& folder) {
+            const auto play = [&services = services_](const std::string& folder) {
                 if (services.startWorld) services.startWorld(folder);
-            }));
+            };
+            if (handheld) openNewWorld(navigator_, services_);
+            else if (consoleStyle) navigator_.push(std::make_unique<SelectWorldScreen>(navigator_, services_, 1));  // (LCE: the Create tab)
+            else navigator_.push(std::make_unique<CreateWorldScreen>(navigator_, services_, play));
             return;
         }
     }
@@ -263,11 +275,18 @@ void SelectWorldScreen::pollScan() {
 }
 
 void SelectWorldScreen::openCreateWorld(std::optional<NewWorldSettings> like) {
-    auto screen = std::make_unique<CreateWorldScreen>(navigator_, services_, [this](const std::string& folder) {
+    const auto created = [this](const std::string& folder) {
         selectAfterScan_ = folder;
         startScan();
         if (services_.startWorld) services_.startWorld(folder);  // (the game plays a world as soon as it is made; a world Falcon made is always one it can open)
-    });
+    };
+    if (consoleStyle) {
+        NewWorldSettings fresh;
+        fresh.name = text("selectWorld.newWorld");
+        navigator_.push(std::make_unique<ConsoleCreateWorldScreen>(navigator_, services_, like ? std::move(*like) : fresh, created));
+        return;
+    }
+    auto screen = std::make_unique<CreateWorldScreen>(navigator_, services_, created);
     if (like) screen->preset(std::move(*like));
     navigator_.push(std::move(screen));
 }
@@ -284,10 +303,6 @@ void SelectWorldScreen::editSelected() {
     if (s == nullptr || !s->canEdit()) return;
     EditWorldScreen::Actions actions;
     actions.changed = [this] { startScan(); };
-    if (consoleStyle) {
-        actions.recreate = [this] { recreateSelected(); };
-        actions.remove = [this] { deleteSelected(); };
-    }
     navigator_.push(std::make_unique<EditWorldScreen>(navigator_, services_, s->id, s->displayName(), std::move(actions)));
 }
 
@@ -389,6 +404,33 @@ void SelectWorldScreen::deleteSelected() {
         }));
 }
 
+// LCE's Save Options.
+void SelectWorldScreen::openSaveOptions() {
+    const LevelSummary* s = selectedSummary();
+    if (s == nullptr) return;
+    std::vector<ConsoleDialog::Item> items = {{text("gui.cancel"), nullptr}};
+    const std::filesystem::path dir = savesDir() / pathFromUtf8(s->id);
+    if (s->canEdit()) items.push_back({"Rename Save", [this, dir, name = s->displayName()] {
+        const auto typed = std::make_shared<std::string>(name);
+        auto ask = std::make_unique<ConsoleDialog>(navigator_, "Rename Save", "Enter the new name for this save.", std::vector<ConsoleDialog::Item>{
+            {text("gui.cancel"), nullptr}, {"OK", [this, dir, typed] {
+                if (!renameWorld(dir, *typed)) falcon::log::line("could not rename world '%s'\n", utf8FromPath(dir.filename()).c_str());
+                startScan();
+            }, true}});
+        ask->setBox(typed);
+        navigator_.push(std::move(ask));
+    }});
+    items.push_back({"Delete", [this] { deleteSelected(); }});
+    if (s->canEdit()) items.push_back({"Copy Save", [this, id = s->id] {
+        navigator_.push(std::make_unique<WaitDialog>(navigator_, "Copy Save", "Copying the save game. Please do not turn off the console.",
+                                                     std::async(std::launch::async, [saves = savesDir(), id] { return copyWorld(saves, id); }), [this](bool good) {
+                                                         startScan();
+                                                         if (!good) navigator_.push(std::make_unique<ConsoleDialog>(navigator_, "Copy Save", "The save game could not be copied. There may not be enough free space.", std::vector<ConsoleDialog::Item>{{"OK", nullptr}}));
+                                                     }));
+    }});
+    navigator_.push(std::make_unique<ConsoleDialog>(navigator_, "Save Options", "What would you like to do with this save game?", std::move(items)));
+}
+
 void SelectWorldScreen::init() {
     if (consoleStyle) {  // LCE's Play Game: the tabs over a panel of rows; A opens a row, 2 offers to delete it
         const Rect r = playGameList(width_, height_);
@@ -396,22 +438,20 @@ void SelectWorldScreen::init() {
         list_ = &addWidget<ScrollList>(r.x, r.y, r.width, r.height - foot, kPlayGameRowHeight, playGameRowWidth(width_), ScrollList::ScrollbarPlacement::RightOfRow,
                                        /*shrinkRowsWhenScrollable=*/false, /*selectable=*/true);
         list_->consoleFoot = foot;
-        addConsoleTabs(list_->consoleFrame(), {"Load", "Create", "Join"}, tab_,
+        if (!handheld) addConsoleTabs(list_->consoleFrame(), {"Load", "Create", "Join"}, tab_,
                        [this](int tab) { openPlayGameTab(navigator_, services_, tab); });
         if (tab_ == 1) {
-            list_->fixedRows = true;
             list_->addEntry<LabelEntry>(kPlayGameRowHeight, text("selectWorld.create"), "block/grass_block_side.png", [this] { openCreateWorld(); });
             return;
         }
-        list_->onActivate = [this](int) { joinSelected(); };
-        list_->onOptions = [this](int) {
-            if (const LevelSummary* s = selectedSummary(); s != nullptr && s->canEdit()) return editSelected();
-            navigator_.push(std::make_unique<ConfirmScreen>(
-                navigator_, "Save Options", "What would you like to do with this save game?", text("selectWorld.delete"),
-                text("gui.cancel"), [this](bool yes) {
-                    if (yes) deleteSelected();
-                }));
+        list_->onActivate = [this](int index) {
+            const auto world = index >= 0 && index < static_cast<int>(shown_.size()) ? shown_[static_cast<std::size_t>(index)] : nullptr;
+            if (world == nullptr || !world->primaryActionActive()) return;
+            services_.worldChanges = {};
+            if (!world->canEdit()) return joinSelected();  // (nothing about it can be read or changed first)
+            navigator_.push(std::make_unique<LoadSaveScreen>(navigator_, services_, world, [this] { joinSelected(); }));
         };
+        list_->onOptions = [this](int) { openSaveOptions(); };
         fillEntries();
         return;
     }
@@ -447,6 +487,7 @@ void SelectWorldScreen::render(GuiGraphics& graphics, int mouseX, int mouseY, co
     pollScan();
     ui().drawBackdrop(graphics, width_, height_, time.deltaTicks);
     Screen::render(graphics, mouseX, mouseY, time);
+    if (handheld) consoleTitle(graphics, "Load Existing World", width_);
     if (!consoleStyle || tab_ != 0 || list_ == nullptr) return;
     // The panel's foot: the world pointed at, its folder, when it was last played and its game mode.
     int at = -1;
@@ -464,7 +505,7 @@ void SelectWorldScreen::render(GuiGraphics& graphics, int mouseX, int mouseY, co
     const Rect f = list_->consoleFrame();
     const int y = f.y + f.height - kConsoleFoot - 5, right = f.x + f.width - 10 - graphics.textWidth(footRight_);
     consoleWell(graphics, f.x + 6, y, f.width - 12, kConsoleFoot);
-    graphics.text(clipText(graphics, footLeft_, right - f.x - 16), static_cast<float>(f.x + 10), static_cast<float>(y + 3), kWhite);
+    graphics.textIn(footLeft_, static_cast<float>(f.x + 10), static_cast<float>(y + 3), right - f.x - 16, kWhite, true);
     graphics.text(footRight_, static_cast<float>(right), static_cast<float>(y + 3), kWhite);
 }
 

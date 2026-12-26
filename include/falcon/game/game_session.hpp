@@ -315,6 +315,8 @@ public:
     [[nodiscard]] ItemIcons& itemIcons() { return itemIcons_; }
     // The player in the inventory screens (the game's extractEntityInInventoryFollowsMouse): the player model in the box (x0, y0)-(x1, y1) of the
     // GUI, turned towards the mouse. `scale` is GUI units per block (30 in the survival inventory, 20 in the creative one).
+    // The effects the player has, in boxes from (left, top) down, no further than `right` and `bottom`.
+    void drawInventoryEffects(GuiGraphics& g, int left, int top, int right, int bottom);
     void drawPlayerPreview(GuiGraphics& g, int x0, int y0, int x1, int y1, float scale, float mouseX, float mouseY);
     bool chatOpen = false;  // the chat's screen is (or its keyboard): the HUD shows the whole log, the console look's nothing else
     // The smithing table's armour stand, wearing (or holding) what is made.
@@ -456,6 +458,7 @@ public:
     bool save(bool aside = false);
     void endOpenBatches() { renderer_.endOpenBatches(); }  // (see WorldRenderer)
     void setSavingEnabled(bool enabled) { savingEnabled_ = enabled; }
+    [[nodiscard]] bool savingEnabled() const { return savingEnabled_; }
     // Where this world's picture goes; empty for a world that is not saved here (a server's, one only visited).
     [[nodiscard]] std::filesystem::path iconPath() const { return savingEnabled_ && !remote_ && info_.madeByFalcon ? savePath_.parent_path() / "icon.png" : std::filesystem::path(); }
     [[nodiscard]] const WorldEdits& edits() const { return *edits_; }
@@ -727,6 +730,8 @@ private:
     float mountJump_ = 0.0f;  // the jump bar released this tick (0 none)
     RidingJump ridingJump_;    // the jump bar while riding a saddled horse (LocalPlayer.jumpRidingScale)
     void drawMountBars(GuiGraphics& graphics, int guiWidth, int guiHeight);  // the mount's hearts and the jump bar (Hud.extractVehicleHealth, JumpableVehicleBarRenderer)
+    [[nodiscard]] int heartRows() const;  // the player's own, ten a row, the golden ones with them
+    [[nodiscard]] int underBars() const;
     [[nodiscard]] int mountHearts() const;  // the hearts of the mount (Hud.getVehicleMaxHearts; 0: none, the food bar shows)
     [[nodiscard]] bool jumpBarShown() const;
     void tickMount(const PlayerInput& input);
@@ -1103,6 +1108,7 @@ private:
     void addExperience(int points);
     void awardFurnaceExperience(BlockStorage& storage);
     void die();
+    [[nodiscard]] std::uint32_t interfaceTint() const;
     void drawHotbar(GuiGraphics& graphics, int guiWidth, int guiHeight);
     // Hud.extractPlayerHealth and the experience bar: the hearts above the left of the hotbar, the food above the right, the experience strip between.
     void drawSurvivalBars(GuiGraphics& graphics, int guiWidth, int guiHeight);
@@ -1314,7 +1320,7 @@ private:
     void tickInhabited();
     [[nodiscard]] NbtTag raidToNbt() const;
     void raidFromNbt(const NbtTag& t);
-    bool drawRaidBar(GuiGraphics& g, int guiWidth);
+    bool drawRaidBar(GuiGraphics& g, int guiWidth, int y);
     // A structure's spawn_overrides by category: ("full" box?, the spawns), read the first time (biomeSpawns).
     std::map<std::string, std::map<std::string, std::pair<bool, std::vector<MobSpawnChoice>>>> structureSpawns_;
     // Trial spawners (game_session_trial.cpp).
@@ -1553,7 +1559,9 @@ private:
     std::shared_ptr<WorldEdits> edits_ = std::make_shared<WorldEdits>();
     std::filesystem::path savePath_;
     bool savingEnabled_ = true;
+    [[nodiscard]] static double saveEvery();  // ticks
     double lastSaveTicks_ = 0.0;
+    double saveNoteUntil_ = 0.0;  // the note about a save, on the HUD's clock; -1: one has just begun
     void drawCornerFigure(GuiGraphics& g);
     void measureNearest(const Camera& cam);
     double nearestAt_ = 0.0;     // (seconds) when that was done last

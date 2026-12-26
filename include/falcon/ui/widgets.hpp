@@ -40,6 +40,9 @@ void consoleThumb(GuiGraphics& g, int x, int y, int size, bool scrolls = true);
 // beyond each end that has more;
 constexpr int kConsoleScrollbarWidth = 9, kConsoleScrollArrow = 7, kConsoleScrollThumb = 11;
 void consoleScrollbar(GuiGraphics& g, int x, int y, int h, double at, bool scrolls = true);
+// one of those arrows alone, 9 wide and 5 high, its corner at (x, y): a list that has more rows that way;
+enum class ArrowWay { Up, Down, Left, Right };
+void consoleArrow(GuiGraphics& g, int x, int y, ArrowWay way);  // (5 wide and 9 high to a side)
 // the pointer in the menus, its middle at (x, y): LCE's white cross with an open centre, at half the GUI's pixel size;
 void consoleCursor(GuiGraphics& g, float x, float y);
 // a sunken grey well, what slots and lists sit in;
@@ -62,12 +65,13 @@ struct PadShape {
     bool operator==(const PadShape&) const = default;
 };
 [[nodiscard]] PadShape padShape(std::string_view name, bool classic, bool compact = false);
+[[nodiscard]] Image menuIcon(std::string_view name);  // world, gear, players, paper or door; empty for another name
 [[nodiscard]] Image padImage(std::string_view name, bool classic, bool compact);  // its picture, a dot for each half unit, without the letter
 // how far in that row starts (and whatever is at its right end stops): nothing where the screen size already keeps it off the edge;
 [[nodiscard]] int consolePromptLeft(const GuiGraphics& g, int width);
 // Words at twice their size, the middle of the line at `middle`; and a row's: at that size on a second screen where `room` is enough;
 void bigText(GuiGraphics& g, const std::string& text, int x, int middle, std::uint32_t argb, bool shadow = true);
-void rowText(GuiGraphics& g, const std::string& text, int x, int middle, int room, std::uint32_t argb);
+void labelIn(GuiGraphics& g, const std::string& text, int x, int middle, int room, std::uint32_t argb, bool pointed, bool shadow = true, bool centred = false);
 // a second screen's menus: the title on a tab over the panel (drawn after it), a scroll bar a finger can hold; and where a unit is two
 // pixels, the ground of an item window and a small tab or button (0 grey, 1 the open one, 2 green);
 constexpr int kConsoleTitle = 30, kConsoleWideBar = 28;
@@ -135,6 +139,8 @@ public:
     virtual void navTargets(std::vector<NavTarget>& out) {
         if (visible && interactive) out.push_back({{x, y, width, height}, this});
     }
+    // How high it is in a list of the console look's rows when that is its own affair (0: as the list has its buttons, bars and ticks).
+    [[nodiscard]] virtual int rowHeight() const { return 0; }
 
 protected:
     virtual void renderContents(GuiGraphics& graphics) = 0;
@@ -312,6 +318,24 @@ private:
     TextSelection selection_;  // the caret and what is selected
     bool dragging_ = false;
     int shift_ = 0;            // how far text longer than the box is moved left, so that the caret shows
+};
+
+// The console look's text box with its caption over it, a row of a list: pressing it opens the on-screen keyboard (ListScreen::makeField).
+class FieldRow : public Widget {
+public:
+    FieldRow(const Font& font, std::string caption, const std::string& text, std::size_t maxLength, std::string hint = {})
+        : Widget(0, 0, 100, 0), box(font, 0, 0, 100, 16, std::move(hint), maxLength), caption_(std::move(caption)) {
+        box.setText(text);
+        height = rowHeight();
+    }
+    [[nodiscard]] int rowHeight() const override;
+    EditBox box;
+
+protected:
+    void renderContents(GuiGraphics& graphics) override;
+
+private:
+    std::string caption_;
 };
 
 // A tick box with its label to the right (Checkbox): a click toggles it. The 17x17 box is drawn from the

@@ -37,7 +37,7 @@ public:
     void render(GuiGraphics& g, const Rect& r, int, int, const ScrollList::RowState& state) override {
         const std::uint32_t color = consoleStyle && state.hovered ? 0xFFFFFF40u : kWhite;
         const float y = static_cast<float>(r.y + (r.height - 8) / 2);
-        g.text(label_, static_cast<float>(r.x + 5), y, color);
+        g.textIn(label_, static_cast<float>(r.x + 5), y, r.width - 10 - (right_.empty() ? 0 : g.textWidth(right_) + 6), color, state.hovered);
         if (!right_.empty()) g.text(right_, static_cast<float>(r.x + r.width - 5 - g.textWidth(right_)), y, color);
     }
 
@@ -57,6 +57,7 @@ void PickListScreen::init() {
     const int perRow = 2, lines = (static_cast<int>(foot.size()) + perRow - 1) / perRow, footer = 9 + lines * 24;
     const int rowWidth = std::min(270, width_ - 40);
     list_ = &addWidget<ScrollList>(0, listTop_, width_, height_ - listTop_ - footer, 18, rowWidth, ScrollList::ScrollbarPlacement::RightOfRow, false, true);
+    list_->keepsBar = true;
     list_->onSelectionChanged = [this](int index) {
         row_ = index;
         for (auto& [button, needs] : buttons_) button->active = !needs || row_ >= 0;

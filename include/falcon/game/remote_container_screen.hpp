@@ -57,6 +57,18 @@ private:
     [[nodiscard]] int tradeRowAt(double x, double y) const;  // the offer in the list under the point (its number), or -1
     // LCE's villager screen (25 Merchant screen): the offers in a row of ten over the price and the inventory, side by side.
     [[nodiscard]] bool lceTrades() const { return consoleStyle && menu_.kind() == RemoteMenuKind::Merchant; }
+    // The same row for what a stonecutter cuts and a loom weaves (LCE's have it too): ten cells of 24 from (13, 20), an arrow at an end with more.
+    [[nodiscard]] bool lceStrip() const { return consoleStyle && (menu_.kind() == RemoteMenuKind::Merchant || (!filling() && (menu_.kind() == RemoteMenuKind::Stonecutter || menu_.kind() == RemoteMenuKind::Loom))); }
+    [[nodiscard]] int stripSize() const { return menu_.kind() == RemoteMenuKind::Merchant ? static_cast<int>(menu_.offers.size()) : listSize(); }
+    [[nodiscard]] Rect stripCell(int shown) const { return {leftPos_ + 13 + shown * 26, topPos_ + 20, 24, 24}; }
+    [[nodiscard]] int stripAt(double x, double y) const;  // the cell's number in the whole list, or -1
+    void drawStripPanel(GuiGraphics& graphics);           // the panel, the two boxes, the slots, the arrow between price and result
+    void drawStripCell(GuiGraphics& graphics, int index, bool chosen, bool red, int mouseX, int mouseY);
+    // A furnace's own part stands a little to the right in the console look, for its labels.
+    [[nodiscard]] int cookX() const {
+        const RemoteMenuKind k = menu_.kind();
+        return consoleStyle && (k == RemoteMenuKind::Furnace || k == RemoteMenuKind::BlastFurnace || k == RemoteMenuKind::Smoker) ? 14 : 0;
+    }
     int chestPitch_ = 0;  // the console look's chest too tall for the screen (a double one): its rows this far apart, with no labels; else 0
     [[nodiscard]] int tradesShown() const { return lceTrades() ? 10 : 7; }
     void selectTrade(int index);
@@ -90,6 +102,7 @@ private:
     };
     [[nodiscard]] std::string_view smithingTemplate() const;  // "netherite_upgrade", "armor_trim", or nothing
     void drawSmithing(GuiGraphics& graphics);
+    void drawEnchantBook(GuiGraphics& graphics);
     std::array<SmithingIcons, 3> smithingIcons_;
     double smithingSince_ = -1.0;
     RemoteMenu& menu_;
@@ -101,6 +114,7 @@ private:
     int selectedTrade_ = -1;
     [[nodiscard]] int cutBarTop() const;
     void drawConsoleCutBar(GuiGraphics& graphics, bool scrolls);
+    void drawCutGround(GuiGraphics& g);
     float cutScroll_ = 0.0f;  // a stonecutter's scroller (0 to 1), the first recipe shown, the scroller held
     int cutStart_ = 0;
     bool cutScrolling_ = false;

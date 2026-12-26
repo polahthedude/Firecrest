@@ -308,6 +308,48 @@ bool renameWorld(const fs::path& worldDir, const std::string& name) {
     return named && replaceLevelDat(worldDir, *root);
 }
 
+bool copyWorld(const fs::path& savesDir, const std::string& folder) {
+    const fs::path from = savesDir / pathFromUtf8(folder);
+    std::string name = folder;
+    if (const auto bytes = readWhole(from / "level.dat")) {
+        const auto root = parseNbt(*bytes);
+        const NbtTag* data = root ? root->get("Data") : nullptr;
+        if (data != nullptr && data->type == NbtTag::Type::Compound && !data->getString("LevelName").empty()) name = data->getString("LevelName");
+    }
+    name += " (Copy)";
+    const fs::path to = savesDir / pathFromUtf8(findAvailableWorldFolder(savesDir, name, name));
+    std::error_code ec;
+    if (!fs::create_directory(to, ec) || ec) return false;
+    if (copyFolder(from, to) && renameWorld(to, name)) return true;
+    fs::remove_all(to, ec);  // (only the folder made just above)
+    return false;
+}
+
+bool noteWorldPlayed(const fs::path& worldDir, const PlayedWorld& played) {
+    const auto bytes = readWhole(worldDir / "level.dat");
+    if (!bytes) return false;
+    auto root = parseNbt(*bytes);
+    if (!root) return false;
+    bool found = false;
+    for (auto& [key, value] : root->fields) {
+        if (key != "Data" || value.type != NbtTag::Type::Compound) continue;
+        for (auto& [name, own] : value.fields) {
+            if (name != "Falcon" || own.type != NbtTag::Type::Compound) continue;
+            if (own.get("made_as") == nullptr) own.put("made_as", NbtTag::ofInteger(NbtTag::Type::Int, value.getInt("GameType", 0)));
+            NbtTag rules = NbtTag::compound();
+            for (const auto& [rule, setting] : played.gameRules) rules.put(rule, NbtTag::ofString(setting));
+            own.put("game_rules", std::move(rules));
+        }
+        value.put("LastPlayed", NbtTag::ofInteger(NbtTag::Type::Long, played.atMillis));
+        value.put("GameType", NbtTag::ofInteger(NbtTag::Type::Int, std::clamp(played.gameType, 0, 3)));
+        value.put("allowCommands", NbtTag::ofBool(played.allowCommands));
+        for (auto& [name, setting] : value.fields)
+            if (name == "difficulty_settings" && setting.type == NbtTag::Type::Compound) setting.put("difficulty", NbtTag::ofString(difficultyName(static_cast<NewWorldDifficulty>(std::clamp(played.difficulty, 0, 3)))));
+        found = true;
+    }
+    return found && replaceLevelDat(worldDir, *root);
+}
+
 bool updateWorldVersion(const fs::path& worldDir) {
     const auto bytes = readWhole(worldDir / "level.dat");
     if (!bytes) return false;
@@ -492,11 +534,13 @@ std::optional<NewWorldSettings> readWorldSettings(const fs::path& worldDir) {
         s.flat = own->getString("flat");
         s.singleBiome = own->getString("biome", "minecraft:plains");
         s.tradeRebalance = own->getBool("trade_rebalance");
+        if (const NbtTag* made = own->get("made_as"); made != nullptr && s.mode != NewWorldMode::Hardcore) s.mode = own->getInt("made_as", 0) == 1 ? NewWorldMode::Creative : NewWorldMode::Survival;
         if (const NbtTag* rules = own->get("game_rules")) {
             for (const auto& [rule, value] : rules->fields) s.gameRules[rule] = value.text;
         }
     }
-    if (const auto save = readWhole(worldDir / "falcon_save.dat")) {  // the rules as they are now, once it has been played
+    // The rules as they are now, once it has been played: level.dat has had them since 0.22.0, the save of an older one is read whole for them.
+    if (const auto save = own != nullptr && own->get("made_as") != nullptr ? std::nullopt : readWhole(worldDir / "falcon_save.dat")) {
         const auto played = parseNbt(*save);
         if (const NbtTag* rules = played ? played->get("gameRules") : nullptr) {
             for (const auto& [rule, value] : rules->fields) s.gameRules[rule] = value.text;

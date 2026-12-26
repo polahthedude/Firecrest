@@ -87,13 +87,13 @@ public:
           name_(ctx_->services.language.get(keyMappings()[index].name)),
           reset_(ctx_->services.language.get("controls.reset"), 0, 0, kResetButtonWidth, kKeyBindsRowHeight) {}
 
-    void render(GuiGraphics& g, const Rect& r, int mouseX, int mouseY, const ScrollList::RowState&) override {
+    void render(GuiGraphics& g, const Rect& r, int mouseX, int mouseY, const ScrollList::RowState& state) override {
         KeyBindings& bindings = ctx_->services.options.keyBindings;
         const Language& lang = ctx_->services.language;
         place(r);
 
         // The name, left of the buttons (it is not clipped to them).
-        g.text(ellipsize(ctx_->services.font, name_, change_.x - r.x - kKeyNameOffset - 8), static_cast<float>(r.x + kKeyNameOffset), static_cast<float>(r.y + 6), consoleStyle ? 0xFF404040u : kWhite, !consoleStyle);  // (dark on the console look's panel)
+        g.textIn(name_, static_cast<float>(r.x + kKeyNameOffset), static_cast<float>(r.y + 6), change_.x - r.x - kKeyNameOffset - 8, consoleStyle ? 0xFF404040u : kWhite, state.hovered, !consoleStyle);  // (dark on the console look's panel)
 
         reset_.active = !bindings.isDefault(index_);
         reset_.render(g, mouseX, mouseY);

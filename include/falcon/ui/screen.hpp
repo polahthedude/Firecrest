@@ -11,6 +11,8 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include <optional>
+#include <utility>
 
 namespace falcon {
 
@@ -35,6 +37,7 @@ public:
     virtual void pop() = 0;                                  // back to the previous screen (asked twice in a frame it is still one)
     virtual void popBeneath() {}                             // after a pop: the next pop() is the screen under it closing too
     virtual void quit() = 0;
+    [[nodiscard]] virtual Screen* beneath(const Screen& /*screen*/) const { return nullptr; }  // the screen `screen` was opened over, if it is one
     virtual void playButtonClick() = 0;                      // the UI click ("ui.button.click")
     virtual void playMenuSound(const char* /*event*/) {}     // the console menus' own (SoundSystem::playMenuSound)
     [[nodiscard]] virtual bool isShiftDown() const = 0;      // shift+click cycles backwards
@@ -43,6 +46,7 @@ public:
     // The console look's d-pad (Screen::moveFocus): where the pointer is, and putting it somewhere, in GUI units.
     virtual void pointerPosition(double& x, double& y) const { x = y = -1.0; }
     virtual void pointAt(double /*x*/, double /*y*/) {}
+    [[nodiscard]] virtual bool pointerStepped() const { return false; }  // it is where pointAt() put it: nobody has pointed since
 };
 
 // Base class of every screen. A subclass implements init(), which is called whenever the screen is
@@ -100,7 +104,12 @@ public:
     // screen was built anew at another size.
     [[nodiscard]] int pointedTarget();
     void pointAtTarget(int index);
-    // Whether the console look's pointer shows even while the d-pad moves it (containers: there it is LCE's cursor); elsewhere the highlight is enough.
+    // Where a pointer a stick left at (x, y) settles: the middle of the slot or small button it is on or just beside, if there is one.
+    [[nodiscard]] std::optional<std::pair<double, double>> settlesOn(double x, double y);
+    // A test aid (FALCON_TEST_NAV): walks this screen with the four arrows from where it opens and says what they cannot reach.
+    [[nodiscard]] std::string navReport();
+    // Whether the console look's pointer shows even while the d-pad moves it (containers: there it is LCE's cursor, and a stick moves it freely);
+    // elsewhere the highlight is enough, and a Classic Controller's stick steps as the d-pad does.
     [[nodiscard]] virtual bool alwaysShowsPointer() const { return false; }
     // With a second screen (platform/second_screen.hpp): whether this one stays on the first, over the world. Every menu goes to the second.
     [[nodiscard]] virtual bool staysOnFirst() const { return false; }
@@ -117,6 +126,10 @@ protected:
     [[nodiscard]] UiContext& ui() const { return navigator_.ui(); }
     [[nodiscard]] std::string text(const std::string& key) const { return ui().text(key); }
     [[nodiscard]] const Font& font() const { return ui().font(); }
+
+    // The console look's dialogs and keyboard stand over the screen they were opened from: that one is drawn, darkened by `shade`, or the
+    // backdrop where there is none (or it is on the other screen, or as large as another scale has it).
+    void renderBeneath(GuiGraphics& graphics, const FrameTime& time, std::uint32_t shade);
 
     // ---- adding widgets ----
     template <class T, class... Args>

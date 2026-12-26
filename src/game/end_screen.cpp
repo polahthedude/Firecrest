@@ -111,8 +111,8 @@ void EndScreen::init() {
     const Font& font = ui().font();
     const auto read = [this](const char* path) { return resources_.readText(ResourceLocation("minecraft", path)).value_or(std::string()); };
     try {  // (all from the player's install)
-        lines_ = endCreditsLines([&font](std::string_view t, bool bold) { return font.width(t, bold); }, read("texts/end.txt"), read("texts/credits.json"),
-                                 read("texts/postcredits.txt"), services_.playerName);
+        lines_ = endCreditsLines([&font](std::string_view t, bool bold) { return font.width(t, bold); }, creditsAlone_ ? std::string() : read("texts/end.txt"), read("texts/credits.json"),
+                                 creditsAlone_ ? std::string() : read("texts/postcredits.txt"), services_.playerName);
     } catch (const std::bad_alloc&) {  // (the Wii's heap full: the logo alone scrolls by)
         lines_.clear();
     }

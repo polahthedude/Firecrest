@@ -54,10 +54,10 @@ protected:
         g.fill(bx + 1, by + 1, bx + 11, by + 11, 0xFF303030u);
         if (inUse) g.fill(bx + 3, by + 3, bx + 9, by + 9, 0xFF80FF20u);
         const std::uint32_t name = isHovered() ? 0xFFFFFF40u : 0xFFFFFFFFu;
-        g.text(message_, static_cast<float>(x + 32), static_cast<float>(y + 6), name);
         const std::string right = inUse ? "In Use" : schemeNeeds(scheme_);
+        g.textIn(message_, static_cast<float>(x + 32), static_cast<float>(y + 6), width - 48 - g.textWidth(right), name, isHovered());
         g.text(right, static_cast<float>(x + width - 10 - g.textWidth(right)), static_cast<float>(y + 6), inUse ? 0xFF80FF20u : 0xFFD0D0D0u);
-        g.text(schemeStatus(scheme_, settings_), static_cast<float>(x + 32), static_cast<float>(y + height - 15), 0xFFD0D0D0u);
+        g.textIn(schemeStatus(scheme_, settings_), static_cast<float>(x + 32), static_cast<float>(y + height - 15), width - 40, 0xFFD0D0D0u, isHovered());
     }
 
 private:
@@ -75,7 +75,7 @@ protected:
     void renderContents(GuiGraphics& g) override {
         drawBackground(g);
         const float ty = static_cast<float>(y + (height - 8) / 2);
-        g.text(message_, static_cast<float>(x + 6), ty, isHovered() ? 0xFFFFFF40u : 0xFFFFFFFFu);
+        g.textIn(message_, static_cast<float>(x + 6), ty, width - 18 - (waiting_ ? g.textWidth("...") : padGlyphWidth(glyph_, classic_)), isHovered() ? 0xFFFFFF40u : 0xFFFFFFFFu, isHovered());
         if (waiting_) g.text("...", static_cast<float>(x + width - 6 - g.textWidth("...")), ty, 0xFFFFFF40u);
         else drawPadGlyph(g, glyph_, x + width - 5 - padGlyphWidth(glyph_, classic_), y + (height - 1) / 2, classic_);
     }
@@ -158,10 +158,11 @@ void ControlSchemeScreen::initSchemes() {
         const auto scheme = static_cast<ControlScheme>(i);
         addWidget<SchemeRow>(scheme, c, Rect{f.x + 8, f.y + 8 + i * 38, f.width - 16, 34}).onPress = [&c, scheme] { c.scheme = scheme; };
     }
-    const int w = (f.width - 20) / 2, y = f.y + f.height - 28;
+    const int w = (f.width - 24) / 3, y = f.y + f.height - 28;
     const auto open = [this](Page page) { navigator_.push(std::make_unique<ControlSchemeScreen>(navigator_, services_, page)); };
-    addButton("Button Layout", {f.x + 8, y, w, 20}, [open] { open(Page::Buttons); });
-    addButton("Settings", {f.x + 12 + w, y, w, 20}, [open] { open(Page::Settings); });
+    addButton("Buttons", {f.x + 8, y, w, 20}, [open] { open(Page::Buttons); });
+    addButton("Mapping", {f.x + 12 + w, y, w, 20}, [open] { open(Page::Mapping); });
+    addButton("Settings", {f.x + 16 + 2 * w, y, w, 20}, [open] { open(Page::Settings); });
 }
 
 // The scheme in use is where the pointer starts.

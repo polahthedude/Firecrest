@@ -197,6 +197,13 @@ public:
     void pop() override { pendingPops_ = std::max(pendingPops_, popsAbove_ + 1); }
     void popBeneath() override { popsAbove_ = pendingPops_; }
     void quit() override { window_.requestClose(); }
+    [[nodiscard]] Screen* beneath(const Screen& screen) const override {
+        if (stack_ != nullptr) {
+            for (std::size_t i = 1; i < stack_->size(); ++i)
+                if ((*stack_)[i].get() == &screen) return (*stack_)[i - 1].get();
+        }
+        return nullptr;
+    }
     void playButtonClick() override {
         if (buttonClick_) buttonClick_();
     }
@@ -218,11 +225,14 @@ public:
     }
     std::function<void(double&, double&)> pointer_;  // (the GUI's mouse, set once it is known)
     std::function<void(double, double)> pointAt_;
+    [[nodiscard]] bool pointerStepped() const override { return stepped_ && stepped_(); }
+    std::function<bool()> stepped_;
 
     // Applies pending changes to `stack` (root screen at index 0). Returns true if the top
     // screen changed and therefore needs its widgets rebuilt.
     bool apply(std::vector<std::unique_ptr<Screen>>& stack) {
         bool changed = false;
+        stack_ = &stack;
         for (; pendingPops_ > 0 && stack.size() > 1; --pendingPops_) {
             stack.pop_back();
             changed = true;
@@ -239,6 +249,7 @@ private:
     Window& window_;
     std::function<void()> buttonClick_;
     UiContext* ui_ = nullptr;
+    const std::vector<std::unique_ptr<Screen>>* stack_ = nullptr;
     std::unique_ptr<Screen> pendingPush_;
     int pendingPops_ = 0, popsAbove_ = 0;
     bool holdShift_ = false;
@@ -420,6 +431,27 @@ int Client::run() {
     // This is the C++ edition: the "STANDARD EDITION" badge under the logo is regenerated from the
     // game's own lettering (the original texture is never modified on disk).
     if (const char* style = std::getenv("FALCON_CONSOLE_UI")) consoleStyle = style[0] == '1';
+    PanoramaRenderer::soft = consoleStyle;
+#ifndef FALCON_CONSOLE
+    // FALCON_SECOND_SCREEN=1: the 3DS's menus on a PC, for a picture of them (--size 800x480): the second screen is drawn off-screen, and
+    // --capture saves it as <file>_below.png. A scripted click is in the window's own pixels, over all of whichever screen the menu is on.
+    if (std::getenv("FALCON_SECOND_SCREEN") != nullptr) {
+        consoleStyle = handheld = true;
+        secondScreen.drawOn = [](bool second) {
+            static RenderTarget below;
+            static gl::GLint first[4] = {};
+            if (second) {
+                gl::GetIntegerv(gl::VIEWPORT, first);
+                below.resize(320, 240);
+                below.bindForDrawing();
+            } else {
+                gl::BindFramebuffer(gl::FRAMEBUFFER, 0);
+                gl::Viewport(first[0], first[1], first[2], first[3]);
+            }
+            gl::Disable(gl::SCISSOR_TEST);
+        };
+    }
+#endif
     auto badgeLoad = loader.submit([&]() -> std::optional<Image> {
         return options_.keepOriginalBadge ? std::nullopt : buildEditionBadge(resources);
     });
@@ -590,7 +622,7 @@ int Client::run() {
     int framebufferNowW = options_.width;  // the window's current size, for the GUI Scale button's range
     int framebufferNowH = options_.height;
     ScreenServices services{language, font, panorama, gameOptions, sounds, music, packs, {}, gameDir, {}, {},
-                            loadLanguageList(resources), nullptr, {}, {}, "Player", {}, {}, {}};
+                            loadLanguageList(resources), nullptr, {}, {}, "Player", {}, {}, {}, {}, {}, {}, &resources};
     if (options_.username && !options_.username->empty()) services.playerName = *options_.username;
     if (options_.uuid) services.playerUuid = *options_.uuid;
     services.accessToken = options_.accessToken;
@@ -711,6 +743,14 @@ int Client::run() {
         steppedX = (x + guiInsetX) * ww / std::max(guiWidth + 2 * guiInsetX, 1), steppedY = (y + guiInsetY) * wh / std::max(guiHeight + 2 * guiInsetY, 1);
         window.setCursorPosition(steppedX, steppedY);
     };
+    navigator.stepped_ = [&] {
+        double cx = 0.0, cy = 0.0;
+        window.cursorPosition(cx, cy);
+        return !fakeMouse && std::abs(cx - steppedX) <= 1.0 && std::abs(cy - steppedY) <= 1.0;
+    };
+    bool stickWasPushed = false;
+    std::optional<std::pair<double, double>> settling;  // where the pointer slides to, in GUI units
+    std::pair<double, double> settledAt;
     bool firstFocused = false;  // (the first screen's first button gets the pointer too)
     bool leftDown = false;  // drives slider dragging
     using Clock = std::chrono::steady_clock;
@@ -942,7 +982,7 @@ int Client::run() {
         serverPacks.update();
 
         // Leaving a world: close every screen above the title, then let the world go (its GL objects with it).
-        if (quitWorldRequested && consoleStyle && session != nullptr && session->ready() && !session->isRemote() && !savingShown) {
+        if (quitWorldRequested && consoleStyle && session != nullptr && session->ready() && !session->isRemote() && !savingShown && (session->savingEnabled() || std::getenv("FALCON_TEST_SAVING") != nullptr)) {
             savingShown = true;
         } else if (static const bool held = std::getenv("FALCON_TEST_SAVING") != nullptr; quitWorldRequested && !(held && savingShown)) {  // (held: that frame stays, for a picture of it)
             quitWorldRequested = savingShown = false;
@@ -1086,7 +1126,9 @@ int Client::run() {
 
         // Screen changes requested by buttons / Escape; a new top screen is laid out first.
         steps.done("frame: before screens");
-        const bool screenChanged = navigator.apply(screens) || appliedEarly;
+        static const Screen* shownBefore = nullptr;
+        const bool screenChanged = navigator.apply(screens) || appliedEarly || screens.back().get() != shownBefore;  // (the world opens some by itself: a chest, a sign)
+        shownBefore = screens.back().get();
         steps.done("frame: screens");
         if (screenChanged) {
             saveOptions();  // leaving a settings screen saves the settings
@@ -1174,6 +1216,32 @@ int Client::run() {
         double mouseX = 0.0;
         double mouseY = 0.0;
         guiMouse(mouseX, mouseY);
+        // A stick moves an item window's pointer freely; let go, it slides onto the slot it is at.
+        stickGlides = consoleStyle && !steering && !handheld && screens.back()->alwaysShowsPointer();
+        if (!stickGlides || stickPushed || screenChanged) {
+            settling.reset();
+        } else if (stickWasPushed) {
+            settling = screens.back()->settlesOn(mouseX, mouseY);
+            settledAt = {mouseX, mouseY};
+        }
+        stickWasPushed = stickGlides && stickPushed;
+        if (settling && std::hypot(mouseX - settledAt.first, mouseY - settledAt.second) > 1.5) settling.reset();  // (something else moved it)
+        if (settling) {
+            const double part = 1.0 - std::exp(-frameMillis / 35.0), left = std::hypot(settling->first - mouseX, settling->second - mouseY);
+            const bool there = left < 0.75;
+            navigator.pointAt(there ? settling->first : mouseX + (settling->first - mouseX) * part, there ? settling->second : mouseY + (settling->second - mouseY) * part);
+            guiMouse(mouseX, mouseY);
+            settledAt = {mouseX, mouseY};
+            if (there) settling.reset();
+        }
+        if (static const bool audit = std::getenv("FALCON_TEST_NAV") != nullptr; audit) {  // (a moment after a screen opened, once)
+            static double openedAt = 0.0;
+            if (screenChanged) openedAt = millis;
+            if (openedAt >= 0.0 && millis - openedAt > 250.0 && !steering) {
+                openedAt = -1.0;
+                falcon::log::line("[nav] %s: %s\n", falcon::log::typeName(typeid(*screens.back())).c_str(), screens.back()->navReport().c_str());
+            }
+        }
         if (leftDown) screens.back()->mouseDragged(mouseX, mouseY);
 
         steps.done("frame: laying out");
@@ -1359,6 +1427,13 @@ int Client::run() {
             session->setGameType(*pendingGameType);
             pendingGameType.reset();
         }
+        if (session != nullptr && session->ready() && !session->isRemote()) {  // (what Load Save changed: once the save's own has been read)
+            const WorldChanges changes = std::exchange(services.worldChanges, {});
+            if (changes.commands) session->setAllowCommands(*changes.commands);
+            if (changes.difficulty) session->setDifficulty(*changes.difficulty);
+            if (changes.gameType) session->setGameType(*changes.gameType);
+            for (const auto& [rule, value] : changes.rules) session->setGameRule(rule, value);
+        }
         if (session != nullptr && session->ready() && pendingTime) {  // --time
             session->setDayTime(*pendingTime, true);
             pendingTime.reset();
@@ -1454,9 +1529,12 @@ int Client::run() {
                 if (session->ready()) session->renderHud(graphics, firstWidth, firstHeight);
             } else {
                 panorama.render(graphics, deltaTicks);
-                drawConsoleLogo(graphics, firstWidth, firstHeight);
+                drawConsoleLogoAbove(graphics, firstWidth, firstHeight);
             }
             screens.back()->renderAbove(graphics, firstWidth, firstHeight, frameTime);
+            graphics.beginWholeScreen();
+            graphics.fill(0, graphics.screenHeight() - kConsolePromptRow - 2, graphics.screenWidth(), graphics.screenHeight(), 0x90000000u);  // (the prompts' strip along the foot)
+            graphics.endWholeScreen();
             drawPrompts(), drawToasts(), drawMessage();
             guiRenderer.end();
             secondScreen.drawOn(true);
@@ -1477,9 +1555,7 @@ int Client::run() {
             for (const int x : {0, guiWidth - 2}) for (const int y : {0, guiHeight - 20}) graphics.fill(x, y, x + 2, y + 20, 0xFFFFFF40u);
         }
         if (consoleStyle && !steering && !handheld) {  // the menus' own pointer (a 3DS has the finger, and what is chosen lights up); not while the d-pad has put it on a button, whose highlight says where it is (the game has its crosshair)
-            double cx = 0.0, cy = 0.0;
-            window.cursorPosition(cx, cy);
-            if (screens.back()->alwaysShowsPointer() || fakeMouse || std::abs(cx - steppedX) > 1.0 || std::abs(cy - steppedY) > 1.0) {
+            if (screens.back()->alwaysShowsPointer() || !navigator.pointerStepped()) {
                 steppedX = steppedY = -1.0e9;  // (it was pointed with: it stays until the next step)
                 consoleCursor(graphics, static_cast<float>(mouseX), static_cast<float>(mouseY));
             }

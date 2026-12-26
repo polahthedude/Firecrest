@@ -4,6 +4,7 @@
 #include "game_session_internal.hpp"
 
 #include "falcon/text/styled_text.hpp"
+#include "falcon/util/console.hpp"
 #include "falcon/util/log.hpp"
 #include "falcon/assets/snbt.hpp"
 #include "falcon/world/recipe_book.hpp"
@@ -632,6 +633,9 @@ void GameSession::wantHeadSkins() {
 
 void GameSession::resourcesReloaded() {
     if (models_.reload(resources_)) renderer_.reloadChunks();
+#ifdef FALCON_CONSOLE
+    body_.reset(), mobs_.reset();  // (not the room for both the old pictures and the new)
+#endif
     itemIcons_.reload();
     hand_.reload();
     std::string error;

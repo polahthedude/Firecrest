@@ -231,6 +231,7 @@ private:
     mutable std::mutex bakeMutex_;
     mutable std::unique_ptr<std::atomic<const StateRender*>[]> slots_;
     mutable std::vector<std::unique_ptr<StateRender>> owned_;
+    std::vector<std::unique_ptr<StateRender>> retired_;  // what was baked before the last change of packs
     mutable std::atomic<std::size_t> baked_{0};
     mutable std::unordered_map<std::string, BlockStateSpec> blockStates_;
     mutable std::unordered_map<std::string, std::shared_ptr<const RawModel>> rawModels_;

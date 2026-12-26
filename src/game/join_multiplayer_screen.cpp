@@ -67,7 +67,7 @@ public:
         const PingSnapshot snap = ctx_->pingFor(server_)->snapshot();
         syncIcon(g, snap);
 
-        g.text(server_->name, static_cast<float>(cx + iconSize + 3), static_cast<float>(cy + 1), consoleStyle && state.hovered ? 0xFFFFFF40u : kWhite);
+        g.textIn(server_->name, static_cast<float>(cx + iconSize + 3), static_cast<float>(cy + 1), contentWidth - iconSize - 80, consoleStyle && state.hovered ? 0xFFFFFF40u : kWhite, state.hovered);  // (the players and the bars are right of it)
         drawMotd(g, snap, cx + iconSize + 3, cy + (consoleStyle ? 10 : 12), contentWidth - iconSize - 2);
         drawIcon(g, cx, cy, iconSize);
 
@@ -444,7 +444,7 @@ void JoinMultiplayerScreen::init() {
         const Rect r = playGameList(width_, height_);
         list_ = &addWidget<ScrollList>(r.x, r.y, r.width, r.height, kPlayGameRowHeight, playGameRowWidth(width_),
                                        ScrollList::ScrollbarPlacement::RightOfRow, /*shrinkRowsWhenScrollable=*/false, /*selectable=*/true);
-        addConsoleTabs(list_->consoleFrame(), {"Load", "Create", "Join"}, 2,
+        if (!handheld) addConsoleTabs(list_->consoleFrame(), {"Load", "Create", "Join"}, 2,
                        [this](int tab) { openPlayGameTab(navigator_, services_, tab); });
         list_->onActivate = [this](int) { joinSelected(); };
         list_->onOptions = [this](int) { openEditServer(); };
@@ -501,6 +501,7 @@ void JoinMultiplayerScreen::render(GuiGraphics& graphics, int mouseX, int mouseY
     }
     ui().drawBackdrop(graphics, width_, height_, time.deltaTicks);
     Screen::render(graphics, mouseX, mouseY, time);
+    if (handheld) consoleTitle(graphics, "Multiplayer", width_);
 }
 
 }  // namespace falcon

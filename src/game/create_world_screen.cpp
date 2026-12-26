@@ -108,7 +108,6 @@ private:
 const char* const kModeIds[] = {"survival", "hardcore", "creative"};
 const char* const kDifficultyIds[] = {"peaceful", "easy", "normal", "hard"};
 const char* const kTypeIds[] = {"normal", "flat", "large_biomes", "amplified", "single_biome_surface"};
-constexpr std::uint32_t kConsoleLabel = 0x404040u;  // dark, on the console look's panel
 
 }  // namespace
 
@@ -172,15 +171,6 @@ CycleButton& CreateWorldScreen::addToggle(const Rect& rect, bool on, std::functi
 
 void CreateWorldScreen::init() {
     layout_ = computeCreateWorldLayout(width_, height_);
-    if (consoleStyle) {  // LCE's: tabs over one panel, Create at its foot (B cancels)
-        const Rect f = consoleFrame();
-        addConsoleTabs(f, {text("createWorld.tab.game.title"), text("createWorld.tab.world.title"), text("createWorld.tab.more.title")}, tab_, [this](int tab) { requestTab(tab, true); });
-        addButton(text("selectWorld.create"), secondScreen.roomy() ? Rect{f.x + 12, f.y + f.height - 34, f.width - 24, 28} : Rect{f.x + 12, f.y + f.height - 30, f.width - 24, 20}, [this] { create(); });
-        contentStart_ = widgets_.size();
-        buildContent();
-        return;
-    }
-
     auto& bar = addWidget<TabBar>(
         std::vector<std::string>{text("createWorld.tab.game.title"), text("createWorld.tab.world.title"),
                                  text("createWorld.tab.more.title")},
@@ -200,62 +190,12 @@ void CreateWorldScreen::buildContent() {
     modeButton_ = difficultyButton_ = cheatsButton_ = typeButton_ = structuresButton_ = bonusChestButton_ = nullptr;
     customizeButton_ = nullptr;
 
-    if (consoleStyle) {
-        buildConsoleTab();
-        return refresh();
-    }
     switch (tab_) {
         case kWorldTab: buildWorldTab(createWorldTabGrid(layout_, 310, 117)); break;
         case kMoreTab: buildMoreTab(createWorldTabGrid(layout_, 210, 76)); break;
         default: buildGameTab(createWorldTabGrid(layout_, 210, 117)); break;
     }
     refresh();
-}
-
-void CreateWorldScreen::buildConsoleTab() {
-    const bool roomy = secondScreen.roomy();
-    const int kBar = roomy ? 28 : 16, kBarStep = roomy ? 31 : 20, kTick = roomy ? 28 : 15;
-    const Rect f = consoleFrame();
-    const int x = f.x + 12, w = f.width - 24;
-    int y = f.y + 9;
-    const auto box = [&](const char* caption, const std::string& value, std::function<void(const std::string&)> onChange) -> EditBox& {
-        addLabel(text(caption), x, y, kConsoleLabel);
-        auto& edit = addEditBox({x, y + 11, w, roomy ? 22 : 18}, "", 32);
-        edit.setText(value);
-        edit.onChange = std::move(onChange);
-        y += roomy ? 36 : 34;
-        return edit;
-    };
-    const auto tick = [&](const char* caption, bool on, std::function<void(bool)> onChange) -> CycleButton& {
-        auto& button = addToggle({x, y, w, kTick}, on, std::move(onChange));
-        button.tickCaption = text(caption);
-        y += kTick + 1;
-        return button;
-    };
-    if (tab_ == kMoreTab) return addMoreButtons({x, y, w, roomy ? 28 : 20}, roomy ? 33 : 24);
-    if (tab_ == kWorldTab) {
-        box("selectWorld.enterSeed", settings_.seedText, [this](const std::string& value) { settings_.seedText = value; });
-        addLabel(text("selectWorld.seedInfo"), x, y - 2, kConsoleLabel);
-        y += 11;
-        typeButton_ = &addCycle({x, y, w - 84, kBar}, 5, static_cast<int>(settings_.type),
-                                [this](int i) { return optionLabel("selectWorld.mapType", text(std::string("generator.minecraft.") + kTypeIds[i])); },
-                                [this](int i) { settings_.type = static_cast<NewWorldType>(i); });
-        customizeButton_ = &addButton(text("selectWorld.customizeType"), {x + w - 80, y - 1, 80, kBar + 2}, [this] { customize(); });
-        y += kBarStep;
-        structuresButton_ = &tick("selectWorld.mapFeatures", settings_.generateStructures, [this](bool on) { settings_.generateStructures = on; });
-        bonusChestButton_ = &tick("selectWorld.bonusItems", settings_.effectiveBonusChest(), [this](bool on) { settings_.bonusChest = on; });
-        return;
-    }
-    nameEdit_ = &box("selectWorld.enterName", settings_.name, [this](const std::string& value) { settings_.name = value; });
-    modeButton_ = &addCycle({x, y, w, kBar}, 3, static_cast<int>(settings_.mode),
-                            [this](int i) { return optionLabel("selectWorld.gameMode", text(std::string("selectWorld.gameMode.") + kModeIds[i])); },
-                            [this](int i) { settings_.mode = static_cast<NewWorldMode>(i); });
-    y += kBarStep;
-    difficultyButton_ = &addCycle({x, y, w, kBar}, 4, static_cast<int>(settings_.effectiveDifficulty()),
-                                  [this](int i) { return optionLabel("options.difficulty", text(std::string("options.difficulty.") + kDifficultyIds[i])); },
-                                  [this](int i) { settings_.difficulty = static_cast<NewWorldDifficulty>(i); });
-    y += kBarStep;
-    cheatsButton_ = &tick("selectWorld.allowCommands", settings_.effectiveAllowCommands(), [this](bool on) { settings_.allowCommands = on; });
 }
 
 void CreateWorldScreen::buildGameTab(const Rect& g) {
@@ -289,7 +229,7 @@ void CreateWorldScreen::buildWorldTab(const Rect& g) {
                             [this](int i) { return optionLabel("selectWorld.mapType", text(std::string("generator.minecraft.") + kTypeIds[i])); },
                             [this](int i) { settings_.type = static_cast<NewWorldType>(i); });
 
-    customizeButton_ = &addButton(text("selectWorld.customizeType"), {g.x + 160, g.y, 150, 20}, [this] { customize(); });  // (Superflat's and Single Biome's editors)
+    customizeButton_ = &addButton(text("selectWorld.customizeType"), {g.x + 160, g.y, 150, 20}, [this] { customizeWorldType(navigator_, services_, settings_); });  // (Superflat's and Single Biome's editors)
 
     addLabel(text("selectWorld.enterSeed"), g.x, g.y + 28);
     auto& seed = addEditBox({g.x, g.y + 41, 308, 20}, text("selectWorld.seedInfo"), 32);
@@ -306,23 +246,20 @@ void CreateWorldScreen::buildWorldTab(const Rect& g) {
 }
 
 void CreateWorldScreen::buildMoreTab(const Rect& g) {
-    addMoreButtons({g.x, g.y, 210, 20}, 28);
-}
-
-void CreateWorldScreen::addMoreButtons(Rect at, int step) {
+    Rect at{g.x, g.y, 210, 20};
     addButton(text("selectWorld.gameRules"), at, [this] { navigator_.push(std::make_unique<GameRulesScreen>(navigator_, services_, &settings_.gameRules)); });
-    at.y += step;
+    at.y += 28;
     addButton(text("selectWorld.experiments"), at, [this] { navigator_.push(std::make_unique<NewWorldPacksScreen>(navigator_, services_, settings_, true)); });
-    at.y += step;
+    at.y += 28;
     addButton(text("selectWorld.dataPacks"), at, [this] { navigator_.push(std::make_unique<NewWorldPacksScreen>(navigator_, services_, settings_, false)); });
 }
 
-void CreateWorldScreen::customize() {
-    if (settings_.type == NewWorldType::Superflat) {
-        const FlatSettings now = settings_.flat.empty() ? FlatSettings{} : FlatSettings::parse(settings_.flat, [](const std::string&) { return true; });
-        navigator_.push(std::make_unique<FlatLayersScreen>(navigator_, services_, now, [this](const FlatSettings& s) { settings_.flat = s.text(); }));
-    } else if (settings_.type == NewWorldType::SingleBiome) {
-        navigator_.push(std::make_unique<SingleBiomeScreen>(navigator_, services_, settings_.singleBiome, [this](const std::string& biome) { settings_.singleBiome = biome; }));
+void customizeWorldType(ScreenNavigator& navigator, ScreenServices& services, NewWorldSettings& settings) {
+    if (settings.type == NewWorldType::Superflat) {
+        const FlatSettings now = settings.flat.empty() ? FlatSettings{} : FlatSettings::parse(settings.flat, [](const std::string&) { return true; });
+        navigator.push(std::make_unique<FlatLayersScreen>(navigator, services, now, [&settings](const FlatSettings& s) { settings.flat = s.text(); }));
+    } else if (settings.type == NewWorldType::SingleBiome) {
+        navigator.push(std::make_unique<SingleBiomeScreen>(navigator, services, settings.singleBiome, [&settings](const std::string& biome) { settings.singleBiome = biome; }));
     }
 }
 
@@ -330,7 +267,7 @@ void CreateWorldScreen::refresh() {
     const bool hardcore = settings_.hardcore();
 
     if (nameEdit_ != nullptr) {
-        if (!consoleStyle) nameEdit_->tooltip = formatLanguageString(text("selectWorld.targetFolder"), {targetFolder()});
+        nameEdit_->tooltip = formatLanguageString(text("selectWorld.targetFolder"), {targetFolder()});
     }
     if (modeButton_ != nullptr) {
         modeButton_->setValues(3, static_cast<int>(settings_.mode));
@@ -371,25 +308,27 @@ void CreateWorldScreen::requestTab(int tab, bool sound) {
     pendingTab_ = tab;
 }
 
-void CreateWorldScreen::create() {
+std::optional<std::string> createWorld(ScreenServices& services, const NewWorldSettings& settings) {
     std::mt19937_64 rng{randomSeed()};
-    const std::int64_t seed = parseWorldSeed(settings_.seedText, rng);
-    const std::string folder = targetFolder();
-    const std::int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                 std::chrono::system_clock::now().time_since_epoch())
-                                 .count();
+    const std::int64_t seed = parseWorldSeed(settings.seedText, rng);
+    const std::filesystem::path saves = services.gameDir / "saves";
+    const std::string folder = findAvailableWorldFolder(saves, settings.name, services.language.get("selectWorld.newWorld"));
+    const std::int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     std::string error;
-    if (!createWorldFolder(savesDir(), folder, settings_, seed, now, error)) {
+    if (!createWorldFolder(saves, folder, settings, seed, now, error)) {
         // The game shows a toast here; this client has none yet, so the screen simply stays open.
         falcon::log::line("could not create the world '%s': %s\n", folder.c_str(), error.c_str());
-        std::fflush(stdout);
-        return;
+        return std::nullopt;
     }
-    falcon::log::line("created world '%s' in %s (seed %lld)\n",
-                folder.c_str(), savesDir().string().c_str(), static_cast<long long>(seed));
-    std::fflush(stdout);
+    falcon::log::line("created world '%s' in %s (seed %lld)\n", folder.c_str(), saves.string().c_str(), static_cast<long long>(seed));
+    return folder;
+}
+
+void CreateWorldScreen::create() {
+    const auto folder = createWorld(services_, settings_);
+    if (!folder) return;
     navigator_.pop();
-    if (onCreated_) onCreated_(folder);
+    if (onCreated_) onCreated_(*folder);
 }
 
 bool CreateWorldScreen::keyPressed(int key, int mods) {
@@ -415,27 +354,12 @@ bool CreateWorldScreen::keyPressed(int key, int mods) {
     return false;
 }
 
-bool CreateWorldScreen::focusFirst() {
-    std::vector<NavTarget> targets;
-    for (std::size_t i = contentStart_; i < widgets_.size(); ++i) widgets_[i]->navTargets(targets);
-    if (targets.empty()) return Screen::focusFirst();
-    navigator_.pointAt(targets[0].rect.x + targets[0].rect.width / 2.0, targets[0].rect.y + targets[0].rect.height / 2.0);
-    return true;
-}
-
 void CreateWorldScreen::render(GuiGraphics& graphics, int mouseX, int mouseY, const FrameTime& time) {
     if (pendingTab_ >= 0) {  // a tab was picked last frame: rebuild the screen on it before drawing
         tab_ = pendingTab_;
         pendingTab_ = -1;
         focusName_ = tab_ == kGameTab;
         relayout();
-    }
-    if (consoleStyle) {
-        ui().drawBackdrop(graphics, width_, height_, time.deltaTicks);
-        const Rect f = consoleFrame();
-        consolePanel(graphics, f.x, f.y, f.width, f.height);
-        Screen::render(graphics, mouseX, mouseY, time);
-        return;
     }
     // The header strip shows the plain panorama; the 25% tint starts under it.
     ui().drawBackdropFrom(graphics, width_, height_, time.deltaTicks, kCreateWorldTabBarHeight);

@@ -111,7 +111,7 @@ u32 lastFrameRetrace = 0;
 //   playing  stick W A S D, C-stick looks, A jump (space), B sneak (shift), Z sprint (ctrl), R attack (left button), L use (right
 //            button), X inventory (E), Y drop (Q), D-pad left/right the hotbar (the wheel), up the camera (F5), down swap hands (F),
 //            Start pause (Escape)
-//   menus    stick moves the pointer, A clicks, Y right-clicks, Z holds shift (shift-click), B and Start back (Escape), X (E),
+//   menus    stick steps between buttons or, in item windows and with the Remote's schemes, moves the pointer; A clicks, Y right-clicks, Z holds shift (shift-click), B and Start back (Escape), X (E),
 //            C-stick up/down the wheel
 // The Wii Remote in port 1 and what is plugged into it play by the control scheme (platform/control_schemes.cpp has the buttons,
 // ports/wii/docs/control-schemes.md the whole map): a Classic Controller, a Nunchuk, or the Balance Board.
@@ -125,7 +125,11 @@ std::array<bool, 8> padButtons{};
 u16 padIgnored = 0;  // buttons held when the mode changed: they count once let go (an A that jumped does not click the menu that opens)
 u32 remoteIgnored = 0;  // (the same for the Wii Remote and Nunchuk)
 u32 remoteHeld = 0;     // last frame's, to tell what was pressed since
-double irLastX = -1.0, irLastY = -1.0;  // where the Remote pointed last frame: it moves the pointer only when it moves (the D-pad's stays)
+// The pointer was put somewhere by the D-pad, a stick or the game, not by pointing: it stays there until the Remote has clearly moved from where it
+// pointed then (-1: it did not point), so a hand that presses A does not take it away.
+bool pointerPlaced = false;
+double irPlacedX = -1.0, irPlacedY = -1.0, irNowX = -1.0, irNowY = -1.0;
+falcon::MenuStick menuStick;
 double arrowHeld[4] = {};  // how long each arrow key has been held (they repeat after 350 ms, then every 70 ms)
 bool padPlaying = false;
 double cursorX = 320.0, cursorY = 240.0;  // the pointer, in TV pixels
@@ -570,6 +574,7 @@ void Window::pollEvents() {
         remoteIgnored = rHeld;
         padMapper.reset(), sneakLatch.reset();
         gyroX = gyroY = 0.0;
+        menuStick.waitForRest();
         if (!playing) cursorX = placedX, cursorY = placedY;  // (the menu's first button: focusFirst put it there while play still moved it)
     }
     if (padCaptureScheme >= 0) {  // (Controller Mapping takes the next button: no menu gets it, now or while it stays down)
@@ -703,25 +708,36 @@ void Window::pollEvents() {
         freeAim = scheme != ControlScheme::Classic;
     } else {
         constexpr double kPointer = 420.0;  // TV pixels a second at the rim
-        const double mx = stickCurve(sx) + nx * std::abs(nx), my = stickCurve(sy) + ny * std::abs(ny);
+        const auto way = [](double curved) { return std::copysign(std::sqrt(std::abs(curved)), curved); };
+        const MenuStick::Out push = menuStick.update(std::clamp(way(stickCurve(sx)) + nx, -1.0, 1.0), std::clamp(way(stickCurve(sy)) + ny, -1.0, 1.0),
+                                                     (scheme == ControlScheme::Classic || classic) && !stickGlides);
+        const double mx = push.x * std::abs(push.x), my = push.y * std::abs(push.y);
+        stickPushed = std::hypot(mx, my) > 0.0;
         cursorX = std::clamp(cursorX + mx * kPointer * dt + turnX * kWidth / 2, 0.0, kWidth - 1.0);
         cursorY = std::clamp(cursorY - my * kPointer * dt + turnY * kHeight / 2, 0.0, kHeight - 1.0);
-        const bool shaken = gettime() < rumbleUntil + millisecs_to_ticks(100);  // (the motor moves the Remote too)
-        if (pointing && std::hypot(irX - irLastX, irY - irLastY) > (shaken ? 16.0 : 4.0)) cursorX = irX, cursorY = irY;  // (a still Remote leaves the D-pad's)
+        if (stickPushed) pointerPlaced = true, irPlacedX = irX, irPlacedY = irY;
+        if (pointing && pointerPlaced) {
+            if (irPlacedX < 0.0) irPlacedX = irX, irPlacedY = irY;
+            pointerPlaced = std::hypot(irX - irPlacedX, irY - irPlacedY) <= 24.0;
+        }
+        if (pointing && !pointerPlaced) cursorX = irX, cursorY = irY;
         const bool quick = rOn(pad::k1) || cOn(pad::kClassicX);
         buttons[0] = on(PAD_BUTTON_A) || rOn(pad::kA) || cOn(pad::kClassicA) || quick;
         buttons[1] = on(PAD_BUTTON_Y) || rOn(pad::k2) || cOn(pad::kClassicY);
         keys[340] = on(PAD_TRIGGER_Z) || quick || cOn(pad::kClassicL);  // (shift held while it clicks, a quick move; with Tab, the tab before)
-        keys[256] = on(PAD_BUTTON_B) || on(PAD_BUTTON_START) || rOn(pad::kB) || rOn(pad::kPlus) || cOn(pad::kClassicB) || cOn(pad::kClassicPlus);
+        const bool start = on(PAD_BUTTON_START) || rOn(pad::kPlus) || cOn(pad::kClassicPlus), minus = rOn(pad::kMinus) || cOn(pad::kClassicMinus);
+        keys[256] = on(PAD_BUTTON_B) || rOn(pad::kB) || cOn(pad::kClassicB) || (start && !padTyping);
+        keys[257] = start && padTyping;  // (the keyboard's tick)
+        keys[280] = minus && padTyping;  // (its Shift)
         keys[69] = on(PAD_BUTTON_X);
-        keys[258] = on(PAD_TRIGGER_R) || rOn(pad::kMinus) || cOn(pad::kClassicR) || cOn(pad::kClassicL);  // Tab: the next tab of a menu (LCE's bumpers)
-        keys[262] = on(PAD_BUTTON_RIGHT) || rOn(pad::kRight) || cOn(pad::kClassicRight);
-        keys[263] = on(PAD_BUTTON_LEFT) || rOn(pad::kLeft) || cOn(pad::kClassicLeft);
-        keys[264] = on(PAD_BUTTON_DOWN) || rOn(pad::kDown) || cOn(pad::kClassicDown);
-        keys[265] = on(PAD_BUTTON_UP) || rOn(pad::kUp) || cOn(pad::kClassicUp);
+        keys[258] = on(PAD_TRIGGER_R) || (rOn(pad::kMinus) && !padTyping) || cOn(pad::kClassicR) || cOn(pad::kClassicL);  // Tab: the next tab of a menu (LCE's bumpers)
+        keys[262] = on(PAD_BUTTON_RIGHT) || rOn(pad::kRight) || cOn(pad::kClassicRight) || push.key == 262;
+        keys[263] = on(PAD_BUTTON_LEFT) || rOn(pad::kLeft) || cOn(pad::kClassicLeft) || push.key == 263;
+        keys[264] = on(PAD_BUTTON_DOWN) || rOn(pad::kDown) || cOn(pad::kClassicDown) || push.key == 264;
+        keys[265] = on(PAD_BUTTON_UP) || rOn(pad::kUp) || cOn(pad::kClassicUp) || push.key == 265;
     }
     keys[268] = rOn(WPAD_BUTTON_HOME) || cOn(pad::kClassicHome);  // HOME: the HOME Menu
-    if (pointing) irLastX = irX, irLastY = irY;
+    irNowX = irX, irNowY = irY;
     simKeys_[340] = keys[340] != padKeys[340] ? keys[340] : simKeys_[340];  // (shift first: the keys pressed with it carry it)
     for (std::size_t k = 0; k < keys.size(); ++k) {
         if (keys[k] == padKeys[k]) continue;
@@ -831,6 +847,7 @@ void Window::cursorPosition(double& x, double& y) const {
 void Window::setCursorPosition(double x, double y) {
     cursorX = placedX = std::clamp(x, 0.0, kWidth - 1.0);
     cursorY = placedY = std::clamp(y, 0.0, kHeight - 1.0);
+    pointerPlaced = true, irPlacedX = irNowX, irPlacedY = irNowY;
 }
 void Window::setCursor(CursorType type) { currentCursor_ = type; }
 void Window::setIcon(const std::vector<Image>&) {}

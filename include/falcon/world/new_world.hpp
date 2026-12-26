@@ -77,6 +77,19 @@ struct NewWorldSettings {
 // it was stays as level.dat_old. False, with the world untouched, if it cannot be read or written.
 [[nodiscard]] bool renameWorld(const std::filesystem::path& worldDir, const std::string& name);
 
+// Another world with everything this one has, named "<name> (Copy)", in a folder of its own. False if it could not be written whole; what was
+// begun is then gone again. May take minutes: not for the thread that draws.
+[[nodiscard]] bool copyWorld(const std::filesystem::path& savesDir, const std::string& folder);
+// The world as it was left: level.dat's last played, game mode, difficulty, cheats and rules, which the worlds' list and Load Save show. (The mode it was
+// made in is kept beside them.)
+struct PlayedWorld {
+    std::int64_t atMillis = 0;
+    int gameType = 0, difficulty = 2;
+    bool allowCommands = false;
+    std::map<std::string, std::string> gameRules;
+};
+bool noteWorldPlayed(const std::filesystem::path& worldDir, const PlayedWorld& played);
+
 // A world of an older version, before its first use in this one: its level.dat and Firecrest's own saves are copied into the world's folder
 // "before <version>" (what an earlier copy holds is left as it is), then level.dat says this version. A world of this version or a newer one
 // is left alone. False if something could not be written; level.dat is then as it was.

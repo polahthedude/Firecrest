@@ -171,7 +171,7 @@ static void test_crafting_on_second_screen() {  // everything a finger can hit i
     using S = CraftingScreen;
     std::vector<Rect> all{S::kSecondBar, S::kSecondFilter, S::kSecondCraft, S::kSecondBack, S::kSecondNext};
     for (int i = 0; i < S::kSecondCols * S::kSecondRows; ++i) all.push_back(S::secondCell(i));
-    for (int i = 0; i < S::kCategories; ++i) all.push_back(S::secondTab(i));
+    for (int i = 0; i <= S::kCategories; ++i) all.push_back(S::secondTab(i));  // (the last: the inventory's)
     for (int i = 0; i < S::kTypes; ++i) all.push_back(S::secondType(i));
     for (std::size_t i = 0; i < all.size(); ++i) {
         const Rect& a = all[i];

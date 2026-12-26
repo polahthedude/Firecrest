@@ -2,6 +2,7 @@
 
 #include "falcon/ui/keyboard_screen.hpp"
 
+#include "falcon/game/crafting_screen.hpp"
 #include "falcon/game/game_session.hpp"
 #include "falcon/game/item_names.hpp"
 #include "falcon/game/item_render.hpp"
@@ -49,7 +50,7 @@ std::vector<SlotView> InventoryScreen::slotViews() {
         const bool worn = m.slot(i).y < 84;  // (the armour and the other hand)
         if (worn && filling()) {  // (in a row beside the player)
             const int at = i == InventoryMenu::kOffhandSlot ? 5 : i - InventoryMenu::kArmorStart;
-            views.push_back({&m.slot(i), 57 + at * kSecondPitch, 35});
+            views.push_back({&m.slot(i), 43 + at * kSecondPitch, 23});
             continue;
         }
         views.push_back({&m.slot(i), m.slot(i).x + (consoleStyle && worn ? kConsoleWornShift : 0), m.slot(i).y});
@@ -57,12 +58,52 @@ std::vector<SlotView> InventoryScreen::slotViews() {
     return views;
 }
 
+// (the rows further up than in a container's window: the tabs are under them, and the player is on the first screen)
+void InventoryScreen::settle(std::vector<SlotView>& views) const {
+    ContainerScreen::settle(views);
+    for (SlotView& v : views)
+        if (v.y >= kSecondRows) v.y -= kSecondRows - 45;
+}
+
+bool InventoryScreen::drawAbove(GuiGraphics& g, int width, int top, int bottom) {
+    const int half = 60;
+    const float scale = static_cast<float>(bottom - top) / 2.1f;
+    if (scale >= 24.0f) session().drawPlayerPreview(g, width / 2 - half, top, width / 2 + half, bottom, scale, static_cast<float>(width / 2 + 24), static_cast<float>(top + 20));
+    session().drawInventoryEffects(g, width - 58, top, width - 2, bottom);
+    return true;
+}
+
+void InventoryScreen::openCrafting(int category) {
+    ScreenNavigator& navigator = navigator_;
+    ScreenServices& services = services_;
+    navigator.playButtonClick();
+    onClose();
+    auto screen = std::make_unique<CraftingScreen>(navigator, services, 2);
+    screen->openAt(category);
+    navigator.push(std::move(screen));
+}
+
+bool InventoryScreen::mouseClicked(double x, double y, int button) {
+    for (int c = 0; filling() && c < CraftingScreen::kCategories; ++c)
+        if (CraftingScreen::secondTab(c).contains(x, y)) return openCrafting(c), true;
+    return ContainerScreen::mouseClicked(x, y, button);
+}
+
+bool InventoryScreen::keyPressed(int key, int mods) {
+    if (filling() && key == GLFW_KEY_TAB) return openCrafting((mods & GLFW_MOD_SHIFT) != 0 ? CraftingScreen::kCategories - 1 : 0), true;
+    return ContainerScreen::keyPressed(key, mods);
+}
+
+void InventoryScreen::addNavTargets(std::vector<NavTarget>& out) {
+    ContainerScreen::addNavTargets(out);
+    for (int c = 0; filling() && c < CraftingScreen::kCategories; ++c) out.push_back({CraftingScreen::secondTab(c)});
+}
+
 void InventoryScreen::drawBackground(GuiGraphics& g, int mouseX, int mouseY) {
     if (filling()) {
         consoleGround(g, width_, height_);
         for (const SlotView& v : views_) consoleSlot(g, leftPos_ + v.x - 1, topPos_ + v.y - 1);
-        g.fill(5, 19, 41, 67, 0xFF000000u);
-        return session().drawPlayerPreview(g, 5, 19, 41, 67, 21.0f, static_cast<float>(mouseX), static_cast<float>(mouseY));
+        return CraftingScreen::drawSecondTabs(g, session().itemIcons(), CraftingScreen::kCategories);
     }
     const int shift = consoleStyle ? kConsoleWornShift : 0;
     if (consoleStyle) {
@@ -77,6 +118,7 @@ void InventoryScreen::drawBackground(GuiGraphics& g, int mouseX, int mouseY) {
 }
 
 void InventoryScreen::drawLabels(GuiGraphics& g, int, int) {
+    if (!filling()) session().drawInventoryEffects(g, leftPos_ + imageWidth_ + 2, topPos_, width_, topPos_ + imageHeight_);
     if (consoleStyle) return;  // (LCE: no crafting grid, so no "Crafting")
     g.text(text("container.crafting"), static_cast<float>(leftPos_ + 97), static_cast<float>(topPos_ + 6), kLabelColor, /*shadow=*/false);
 }
@@ -271,6 +313,7 @@ void CreativeScreen::drawBackground(GuiGraphics& g, int mouseX, int mouseY) {
 }
 
 void CreativeScreen::drawLabels(GuiGraphics& g, int, int) {
+    if (!filling()) session().drawInventoryEffects(g, leftPos_ + imageWidth_ + 2, topPos_, width_, topPos_ + imageHeight_);
     // FALCON_TEST_INVENTORY=2: every visible tab in turn, each scrolled down a row every few frames to its end (a test aid: the icons
     // a player sees flipping through them all).
     static const bool flip = std::getenv("FALCON_TEST_INVENTORY") != nullptr && std::string(std::getenv("FALCON_TEST_INVENTORY")) == "2";
@@ -379,7 +422,11 @@ void CreativeScreen::openSearchKeyboard() {
         .type = [this](unsigned int c) { charTyped(c); },
         .key = [this](int k, int m) { return k == GLFW_KEY_BACKSPACE && keyPressed(k, m); },
         .text = [this] { return logic_->searchText(); },
-        .title = [this] { return tabName(logic_->tab()); }}));
+        .title = [this] { return tabName(logic_->tab()); },
+        .field = [this] {
+            const Rect r = searchBox();
+            return Rect{leftPos_ + r.x, topPos_ + r.y, r.width, r.height};
+        }}));
 }
 
 void CreativeScreen::mouseDragged(double, double y) {
@@ -427,6 +474,7 @@ bool CreativeScreen::keyPressed(int key, int mods) {
             logic_->setSearchText(text);
             return true;
         }
+        if (consoleStyle && key >= GLFW_KEY_RIGHT && key <= GLFW_KEY_UP) return ContainerScreen::keyPressed(key, mods);  // (the d-pad)
         return key != GLFW_KEY_ESCAPE;  // the text box takes the key (the inventory key types its letter instead of closing)
     }
     return ContainerScreen::keyPressed(key, mods);

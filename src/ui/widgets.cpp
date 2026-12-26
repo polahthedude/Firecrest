@@ -17,31 +17,13 @@ constexpr std::uint32_t kInactiveText = 0x00A0A0A0u;  // -6250336 in the game's 
 constexpr int kSliderHandleWidth = 8;
 
 // Button/slider label: centred horizontally between 2px margins, and vertically at
-// (top + bottom - lineHeight) / 2 + 1.
-void drawCentredLabel(GuiGraphics& graphics, const std::string& fullMessage, int x, int y, int width,
-                      int height, bool active, float alpha, std::uint32_t rgb = 0, bool shadow = true) {
-    if (const int wide = 2 * graphics.textWidth(fullMessage); secondScreen.roomy() && height >= 24 && wide <= width - 8) {
-        return bigText(graphics, fullMessage, x + (width - wide) / 2, y + height / 2, argbWithAlpha(rgb != 0 ? rgb : active ? kActiveText : kInactiveText, alpha), shadow);
-    }
-    // A label wider than the button (a long translation) is cut short with "..." so it stays inside.
-    std::string message = fullMessage;
-    const int room = width - 4;
-    if (graphics.textWidth(message) > room) {
-        const int dots = graphics.textWidth("...");
-        while (!message.empty() && graphics.textWidth(message) > room - dots) {
-            std::size_t n = message.size();
-            do {
-                --n;
-            } while (n > 0 && (static_cast<unsigned char>(message[n]) & 0xC0) == 0x80);
-            message.resize(n);
-        }
-        message += "...";
-    }
-    const int textWidth = graphics.textWidth(message);
-    const int centerX = ((x + 2) + (x + width - 2)) / 2;
+// (top + bottom - lineHeight) / 2 + 1; twice the size in a row for a finger. A long one: GuiGraphics::textIn.
+void drawCentredLabel(GuiGraphics& graphics, const std::string& message, int x, int y, int width,
+                      int height, bool active, float alpha, bool pointed, std::uint32_t rgb = 0, bool shadow = true) {
+    const std::uint32_t argb = argbWithAlpha(rgb != 0 ? rgb : active ? kActiveText : kInactiveText, alpha);
+    if (secondScreen.roomy() && height >= 24) return labelIn(graphics, message, x + 4, y + height / 2, width - 8, argb, pointed, shadow, true);
     const int textY = (y + (y + height) - Font::kLineHeight) / 2 + 1;
-    graphics.text(message, static_cast<float>(centerX - textWidth / 2), static_cast<float>(textY),
-                  argbWithAlpha(rgb != 0 ? rgb : active ? kActiveText : kInactiveText, alpha), shadow);
+    graphics.textIn(message, static_cast<float>(x + 3), static_cast<float>(textY), width - 6, argb, pointed, shadow, true);
 }
 
 // ---- the console look (consoleStyle), after Legacy Console Edition's menus ----
@@ -63,12 +45,11 @@ void consoleBar(GuiGraphics& g, int x, int y, int w, int h, bool focus, float al
 void consoleTick(GuiGraphics& g, int x, int y, int height, bool checked, bool focus, const std::string& label, std::uint32_t labelRgb, float alpha, int room) {
     const auto c = [alpha](std::uint32_t rgb) { return argbWithAlpha(rgb, alpha); };
     if (secondScreen.roomy() && height >= 24) {  // (the box at twice its size, and its words where they fit so)
-        const bool big = 34 + 2 * g.textWidth(label) <= room;
         g.pushPose();
         g.pose().translate(static_cast<float>(x), static_cast<float>(y + (height - 26) / 2)).scale(2.0f);
-        consoleTick(g, 0, 0, 13, checked, focus, big ? label : std::string(), labelRgb, alpha, 0);
+        consoleTick(g, 0, 0, 13, checked, focus, std::string(), labelRgb, alpha, 0);
         g.popPose();
-        if (!big) g.text(label, static_cast<float>(x + 32), static_cast<float>(y + (height - 8) / 2), c(focus ? kFocusText : labelRgb), focus);
+        labelIn(g, label, x + 34, y + height / 2, room - 36, c(focus ? kFocusText : labelRgb), focus, focus);
         return;
     }
     y += (height - 13) / 2;
@@ -83,7 +64,7 @@ void consoleTick(GuiGraphics& g, int x, int y, int height, bool checked, bool fo
             for (int i = 0; i < 7; ++i) g.fill(x + 5 + i - grow, y + 7 - i - grow, x + 7 + i + grow, y + 9 - i + grow, col);
         }
     }
-    g.text(label, static_cast<float>(x + 17), static_cast<float>(y + 3), c(focus ? kFocusText : labelRgb), focus);
+    g.textIn(label, static_cast<float>(x + 17), static_cast<float>(y + 3), room > 0 ? room - 17 : 10000, c(focus ? kFocusText : labelRgb), focus, focus);
 }
 
 }  // namespace
@@ -95,9 +76,12 @@ void bigText(GuiGraphics& g, const std::string& text, int x, int middle, std::ui
     g.popPose();
 }
 
-void rowText(GuiGraphics& g, const std::string& text, int x, int middle, int room, std::uint32_t argb) {
-    if (secondScreen.roomy() && 2 * g.textWidth(text) <= room) return bigText(g, text, x, middle, argb);
-    g.text(text, static_cast<float>(x), static_cast<float>(middle - 4), argb);
+void labelIn(GuiGraphics& g, const std::string& text, int x, int middle, int room, std::uint32_t argb, bool pointed, bool shadow, bool centred) {
+    if (!secondScreen.roomy()) return g.textIn(text, static_cast<float>(x), static_cast<float>(middle - 4), room, argb, pointed, shadow, centred);
+    g.pushPose();
+    g.pose().translate(static_cast<float>(x), static_cast<float>(middle - 8)).scale(2.0f);
+    g.textIn(text, 0.0f, 0.5f, room / 2, argb, pointed, shadow, centred);
+    g.popPose();
 }
 
 void consoleTitle(GuiGraphics& g, const std::string& text, int width) {
@@ -217,6 +201,20 @@ void consoleThumb(GuiGraphics& g, int x, int y, int size, bool scrolls) {
     g.popPose();
 }
 
+void consoleArrow(GuiGraphics& g, int x, int y, ArrowWay way) {  // its dark base, then white down both sides
+    const bool forward = way == ArrowWay::Down || way == ArrowWay::Right, across = way == ArrowWay::Left || way == ArrowWay::Right;
+    g.pushPose();
+    g.pose().translate(static_cast<float>(way == ArrowWay::Left ? x + 5 : x), static_cast<float>(way == ArrowWay::Up ? y + 5 : y)).scale(0.5f);
+    const auto row = [&](int i, int from, int to, std::uint32_t c) {
+        const int a = forward ? i : -i - 1, b = forward ? i + 1 : -i;
+        if (across) g.fill(a, from, b, to, c);
+        else g.fill(from, a, to, b, c);
+    };
+    row(0, 0, 18, 0xFF404040u);
+    for (int i = 1; i < 9; ++i) row(i, i, 18 - i, 0xFFFFFFFFu), row(i, i + 1, std::max(i + 1, 17 - i), 0xFFFFD000u);
+    g.popPose();
+}
+
 void consoleScrollbar(GuiGraphics& g, int x, int y, int h, double at, bool scrolls) {
     const int top = y + kConsoleScrollArrow, bottom = y + h - kConsoleScrollArrow;
     const std::uint32_t light = scrolls ? 0xFFFFFFFFu : 0xFFE1E1E1u;
@@ -225,16 +223,8 @@ void consoleScrollbar(GuiGraphics& g, int x, int y, int h, double at, bool scrol
     g.fill(x + 1, top + 1, x + 8, bottom - 1, scrolls ? 0xFFA6A6A6u : 0xFFB5B5B5u);
     consoleThumb(g, x - 1, top + static_cast<int>(at * (bottom - top - kConsoleScrollThumb)), kConsoleScrollThumb, scrolls);
     if (!scrolls) return;
-    const auto arrow = [&](int from, int step) {  // its dark base nearest the groove, white down both sides
-        g.pushPose();
-        g.pose().translate(static_cast<float>(x), static_cast<float>(from)).scale(0.5f);
-        const auto row = [&](int i, int x0, int x1, std::uint32_t c) { g.fill(x0, step > 0 ? i : -i - 1, x1, step > 0 ? i + 1 : -i, c); };
-        row(0, 0, 18, 0xFF404040u);
-        for (int i = 1; i < 9; ++i) row(i, i, 18 - i, 0xFFFFFFFFu), row(i, i + 1, std::max(i + 1, 17 - i), 0xFFFFD000u);
-        g.popPose();
-    };
-    if (at > 0.0) arrow(top - 2, -1);
-    if (at < 1.0) arrow(bottom + 2, 1);
+    if (at > 0.0) consoleArrow(g, x, top - 7, ArrowWay::Up);
+    if (at < 1.0) consoleArrow(g, x, bottom + 2, ArrowWay::Down);
 }
 
 void consoleCursor(GuiGraphics& g, float x, float y) {
@@ -529,8 +519,8 @@ void Button::drawBackground(GuiGraphics& graphics) const {
 }
 
 void Button::drawLabel(GuiGraphics& graphics) const {
-    if (consoleStyle) return drawCentredLabel(graphics, message_, x, y, width, height, active, alpha, isHovered() ? kFocusText : 0);
-    drawCentredLabel(graphics, message_, x, y, width, height, active, alpha);
+    if (consoleStyle) return drawCentredLabel(graphics, message_, x, y, width, height, active, alpha, isHovered(), isHovered() ? kFocusText : 0);
+    drawCentredLabel(graphics, message_, x, y, width, height, active, alpha, isHovered());
 }
 
 void Button::renderContents(GuiGraphics& graphics) {
@@ -543,7 +533,7 @@ void Button::renderContents(GuiGraphics& graphics) {
 void ConsoleTab::renderContents(GuiGraphics& graphics) {
     consoleTab(graphics, {x, y, width, height}, panel_, current_);
     const int top = current_ ? y : y + 3;
-    drawCentredLabel(graphics, message_, x, top + 1, width, y + height - top, true, alpha, isHovered() ? kFocusText : kPanelText, isHovered());
+    drawCentredLabel(graphics, message_, x, top + 1, width, y + height - top, true, alpha, isHovered(), isHovered() ? kFocusText : kPanelText, isHovered());
 }
 
 // ---- LockedButton -----------------------------------------------------------------------
@@ -555,7 +545,7 @@ void LockedButton::renderContents(GuiGraphics& graphics) {
     if (consoleStyle && isHovered()) focusTint(graphics, x, y, width, height, alpha);
     graphics.blitSprite("widget/locked_button_disabled", x, y, kLockCell, height, tint);
     drawCentredLabel(graphics, message_, x + kLockCell, y, width - kLockCell, height,
-                     /*active=*/false, alpha);
+                     /*active=*/false, alpha, isHovered());
 }
 
 // ---- IconButton -------------------------------------------------------------------------
@@ -638,7 +628,7 @@ void CycleButton::renderContents(GuiGraphics& graphics) {
         consoleBar(graphics, x, y, width, height, focus, alpha);
         graphics.blitSprite(focus ? "widget/slider_handle_highlighted" : "widget/slider_handle", x + index_ * (width - kSliderHandleWidth) / (count_ - 1), y,
                             kSliderHandleWidth, height, argbWhite(alpha));
-        return drawCentredLabel(graphics, message_, x, y, width, height, active, alpha, focus ? kFocusText : 0);
+        return drawCentredLabel(graphics, message_, x, y, width, height, active, alpha, focus, focus ? kFocusText : 0);
     }
     Button::renderContents(graphics);
 }
@@ -757,6 +747,14 @@ void EditBox::renderContents(GuiGraphics& graphics) {
     }
 }
 
+int FieldRow::rowHeight() const { return secondScreen.roomy() ? 34 : 26; }
+
+void FieldRow::renderContents(GuiGraphics& graphics) {
+    graphics.text(caption_, static_cast<float>(x), static_cast<float>(y + 1), argbWithAlpha(isHovered() ? kFocusText : kPanelText, alpha), isHovered());
+    box.x = x, box.y = y + 10, box.width = width, box.height = height - 10;
+    box.render(graphics, isHovered() ? x + 1 : -10000, y + 11);
+}
+
 // ---- SliderWidget -----------------------------------------------------------------------
 
 SliderWidget::SliderWidget(int px, int py, int w, int h, double initialValue, LabelFunction label)
@@ -819,7 +817,7 @@ void SliderWidget::renderContents(GuiGraphics& graphics) {
         else graphics.blitSprite("widget/slider", x, y, width, height, tint);  // (LCE's bar is dark stone)
         const int handleX = x + static_cast<int>(value_ * static_cast<double>(width - kSliderHandleWidth));
         graphics.blitSprite(focus ? "widget/slider_handle_highlighted" : "widget/slider_handle", handleX, y, kSliderHandleWidth, height, tint);
-        return drawCentredLabel(graphics, message_, x, y, width, height, active, alpha, focus ? kFocusText : 0);
+        return drawCentredLabel(graphics, message_, x, y, width, height, active, alpha, focus, focus ? kFocusText : 0);
     }
     graphics.blitSprite("widget/slider", x, y, width, height, tint);
 
@@ -828,7 +826,7 @@ void SliderWidget::renderContents(GuiGraphics& graphics) {
     graphics.blitSprite(highlighted ? "widget/slider_handle_highlighted" : "widget/slider_handle",
                         handleX, y, kSliderHandleWidth, height, tint);
 
-    drawCentredLabel(graphics, message_, x, y, width, height, active, alpha);
+    drawCentredLabel(graphics, message_, x, y, width, height, active, alpha, isHovered());
 }
 
 }  // namespace falcon

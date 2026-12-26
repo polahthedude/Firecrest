@@ -93,7 +93,7 @@ void GameSession::drawCornerFigure(GuiGraphics& g) {
     pose.bodyYaw = 165.0f;
     if (!player_.isFallFlying()) pose.headPitch = -2.5f;
     constexpr float kScale = 16.0f;  // (units a block: it is 29 high)
-    const int left = consolePromptLeft(g, g.guiWidth()), top = secondScreen.there() ? 20 : 4;  // (there the hearts are in the corner)
+    const int left = consolePromptLeft(g, g.guiWidth()), top = secondScreen.there() ? underBars() : 4;  // (there the hearts are in the corner)
     drawInScreen(g, left, top, left + 34, top + 40, kScale, lying ? 0.4f : 0.96f, halfTurnZ() * turnX(-0.0873f), [&](const Matrix4f& viewProj, const std::array<double, 3>& cam) {
         BodyHands hands;
         body_->render(viewProj, cam, pose, &hands);
@@ -307,7 +307,7 @@ std::vector<GameSession::LocatorDot> GameSession::locatorDots() {
 // LocatorBar: in the experience bar's place, a dot for each waypoint within 60 degrees of where the player looks, and an arrow when it is above or below the picture.
 void GameSession::drawLocatorBar(GuiGraphics& g, const std::vector<LocatorDot>& dots, int guiWidth, int guiHeight) {
     const Camera cam = camera();
-    const int top = secondScreen.there() ? 0 : guiHeight - 29, middle = static_cast<int>(std::ceil(static_cast<float>(guiWidth - 9) / 2.0f));
+    const int top = secondScreen.there() ? 1 : guiHeight - 29, middle = static_cast<int>(std::ceil(static_cast<float>(guiWidth - 9) / 2.0f));
     g.blitSprite("hud/locator_bar_background", guiWidth / 2 - 91, top, 182, 5);
     constexpr double kRad = 0.017453292519943295;
     const double yaw = cam.look.yaw * kRad, pitch = cam.look.pitch * kRad, half = std::tan(cam.fov * 0.5 * kRad);

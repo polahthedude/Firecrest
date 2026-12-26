@@ -42,6 +42,7 @@ struct PauseLayout {
 class PauseScreen : public Screen {
 public:
     PauseScreen(ScreenNavigator& navigator, ScreenServices& services) : Screen(navigator), services_(services) {}
+    void renderAbove(GuiGraphics& graphics, int width, int height, const FrameTime& time) override;
 
     void render(GuiGraphics& graphics, int mouseX, int mouseY, const FrameTime& time) override;
 
@@ -49,6 +50,7 @@ protected:
     void init() override;
 
 private:
+    void leave();
     ScreenServices& services_;
 };
 

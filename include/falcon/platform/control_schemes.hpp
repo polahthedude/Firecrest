@@ -137,13 +137,36 @@ constexpr int kRemoteSpeakerRate = 6000;  // (libogc's setting of the speaker: 1
 [[nodiscard]] std::vector<std::int16_t> remoteSamples(const PcmSound& sound, float gain, float pitch, std::size_t most);
 // A line of advice for the loading screen. A word that starts with kTipGlyph is a button (padButtonGlyph).
 constexpr char kTipGlyph = '\x01';
+// While the on-screen keyboard is open a controller's + is Enter (257) to the menus and its - Caps Lock (280), instead of Escape and Tab.
+inline bool padTyping = false;
+
 [[nodiscard]] std::vector<std::string> controlTips(ControlScheme scheme);
+// `text` with each %s, %u ... in it as that word (the letters: control_schemes.cpp).
+[[nodiscard]] std::string buttonWords(ControlScheme scheme, std::string text);
 // A screen's prompts ("A Take|2 Take Half", written for the Remote) with the Classic Controller's buttons when that is in use.
 [[nodiscard]] std::string controlPrompts(std::string_view prompts);
 [[nodiscard]] bool promptsAreClassic();  // whether it is
 
 // A stick's way (-1 .. 1, or a little past) without its dead zone: 0 in it, then up to 1 at the rim.
 [[nodiscard]] double pastDeadZone(double way, double deadZone);
+
+// The left stick in the menus. A Classic Controller's (and a 3DS's) steps from one thing to the next as the D-pad does; in an item window it
+// moves the pointer, which settles on the nearest slot once the stick is let go (Screen::settlesOn), and a Nunchuk's moves it everywhere.
+inline bool stickGlides = false;  // the client's: the open menu is an item window
+inline bool stickPushed = false;  // the platform's: the stick is moving the pointer
+class MenuStick {
+public:
+    struct Out {
+        int key = 0;              // the arrow it holds down (262 right, 263 left, 264 down, 265 up), 0 for none
+        double x = 0.0, y = 0.0;  // or its push, for the pointer (y up)
+    };
+    [[nodiscard]] Out update(double x, double y, bool steps);
+    void waitForRest() { waiting_ = true, key_ = 0; }  // (a menu opened while the stick still walked)
+
+private:
+    int key_ = 0;
+    bool steps_ = false, waiting_ = false;
+};
 
 // The held buttons as held actions. A button pressed while another one changes its meaning (`with`) keeps that meaning until it is let go.
 class PadMapper {

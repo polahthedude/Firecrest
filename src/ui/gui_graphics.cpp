@@ -7,6 +7,7 @@
 #include "falcon/ui/widgets.hpp"
 #include "falcon/util/text_util.hpp"
 
+#include <functional>
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -281,6 +282,39 @@ float GuiGraphics::textAdvance(std::string_view text, bool bold) const {
     return static_cast<float>(pixelWidth(font_, text, unit, bold)) / unit;
 }
 
+void GuiGraphics::textIn(const std::string& words, float x, float y, int room, std::uint32_t argb, bool pointed, bool shadow, bool centred) {
+    const int wide = textWidth(words) - 1;  // (the gap after the last letter needs no room)
+    if (wide <= room) return text(words, centred ? x + static_cast<float>((room - wide) / 2) : x, y, argb, shadow);
+    if (!pointed) return text(ellipsize(font_, words, room + 1), x, y, argb, shadow);
+    const std::size_t line = std::hash<std::string>{}(words);
+    Sliding* now = &sliding_[0];
+    for (Sliding& s : sliding_) {
+        if (s.line == line) {
+            now = &s;
+            break;
+        }
+        if (s.seen < now->seen) now = &s;  // (the one longest gone)
+    }
+    if (now->line != line || timeMillis_ - now->seen > 250.0) *now = {line, timeMillis_, timeMillis_};  // (pointed at anew: from the start)
+    now->seen = timeMillis_;
+    float left = 0.0f, top = 0.0f, right = 0.0f, foot = 0.0f;
+    pose().apply(x, y - 2.0f, left, top);
+    pose().apply(x + static_cast<float>(room + 1), y + 11.0f, right, foot);
+    // (the clips are kept in the screen's own units and go through the pose there is when they are set: here, the screen's)
+    const auto onScreen = [&](const auto& change) {
+        const auto scaled = pose();
+        pose() = {};
+        pose().translate(static_cast<float>(insetX_), static_cast<float>(insetY_));
+        change();
+        pose() = scaled;
+    };
+    onScreen([&] {
+        pushScissor(static_cast<int>(std::floor(left)) - insetX_, static_cast<int>(std::floor(top)) - insetY_, static_cast<int>(std::ceil(right)) - insetX_, static_cast<int>(std::ceil(foot)) - insetY_);
+    });
+    text(words, x - static_cast<float>(textSlide(timeMillis_ - now->since, wide - room)), y, argb, shadow);
+    onScreen([&] { popScissor(); });
+}
+
 void GuiGraphics::textSmall(std::string_view words, float x, float y, std::uint32_t argb, bool shadow) {
     if (smallText == 1.0f) return text(words, x, y, argb, shadow);
     pushPose();
@@ -332,6 +366,12 @@ void GuiGraphics::tooltipBox(int x, int y, int width, int height) {
     renderer_.flush();
     blitSprite("tooltip/background", x - 12, y - 12, width + 24, height + 24);
     blitSprite("tooltip/frame", x - 12, y - 12, width + 24, height + 24);
+}
+
+std::string GuiGraphics::takeTooltip() {
+    if (!tooltipPending_ || !itemTooltipLines_.empty()) return {};
+    tooltipPending_ = false;
+    return std::move(tooltipText_);
 }
 
 void GuiGraphics::renderTooltip() {

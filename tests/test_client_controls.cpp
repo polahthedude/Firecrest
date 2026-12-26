@@ -170,17 +170,28 @@ void test_control_schemes() {
     options.controls.scheme = ControlScheme::Active, options.controls.gyro = true, options.controls.lean = 0.25, options.controls.speaker = 0.5, options.controls.rumble = false;
     CHECK(!options.smallText);
     options.smallText = true;
+    CHECK(options.interfaceOpacity == 0.8);
+    options.interfaceOpacity = 0.35;
     OptionsFile file;
     options.save(file);
     GameOptions back;
     back.load(file);
-    CHECK(back.smallText);
+    CHECK(back.smallText && std::abs(back.interfaceOpacity - 0.35) < 1e-6);
     CHECK(back.controls.scheme == ControlScheme::Active && back.controls.gyro && back.controls.lean == 0.25 && back.controls.hop && back.controls.speaker == 0.5 && !back.controls.rumble);
 
     controlSettings.scheme = ControlScheme::Classic, controlStatus.classic = true;
     CHECK(controlPrompts("A Take|B Exit|2 Take Half|1 Quick Move") == "A Take|B Exit|Y Take Half|X Quick Move");
     controlSettings = {}, controlStatus = {};
     CHECK(controlPrompts("A Take|2 Take Half") == "A Take|2 Take Half");
+
+    // The left stick in the menus: one arrow at a time, no second step from a wobble, nothing of a push from before the menu; else the pointer's.
+    MenuStick menuStick;
+    CHECK(menuStick.update(0.0, 0.0, true).key == 0);
+    CHECK(menuStick.update(0.4, 0.0, true).key == 0 && menuStick.update(0.6, 0.1, true).key == 262 && menuStick.update(0.4, 0.1, true).key == 262 && menuStick.update(0.3, 0.0, true).key == 0);
+    CHECK(menuStick.update(0.1, 0.9, true).key == 265 && menuStick.update(0.75, 0.7, true).key == 265 && menuStick.update(0.9, 0.3, true).key == 262 && menuStick.update(0.0, -0.9, true).key == 264);
+    CHECK(menuStick.update(0.0, -0.9, false).y == 0.0 && menuStick.update(0.0, 0.1, false).y == 0.1 && menuStick.update(0.8, 0.0, false).x == 0.8 && menuStick.update(0.8, 0.0, false).key == 0);
+    menuStick.waitForRest();
+    CHECK(menuStick.update(0.8, 0.0, false).x == 0.0 && menuStick.update(0.0, 0.0, false).x == 0.0 && menuStick.update(0.8, 0.0, false).x == 0.8);
 
     // The free crosshair: the look through a point of the picture is drawn at that point by the renderer's own matrices.
     for (const Look cam : {Look{0.0f, 0.0f}, Look{130.0f, 35.0f}, Look{-400.0f, -80.0f}}) {

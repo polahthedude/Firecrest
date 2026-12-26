@@ -1,5 +1,9 @@
 #include "falcon/game/in_game_screen.hpp"
 #include "falcon/game/title_screen.hpp"
+#include "falcon/game/options_screens.hpp"
+#include "falcon/platform/second_screen.hpp"
+#include "falcon/ui/confirm_screen.hpp"
+#include "falcon/util/console.hpp"
 #include "falcon/game/crafting_screen.hpp"
 #include "falcon/game/commands_screen.hpp"
 
@@ -137,8 +141,51 @@ static std::function<void()> showDialog(ScreenNavigator& navigator, ScreenServic
     return [&navigator, &services, dialog] { navigator.push(std::make_unique<DialogScreen>(navigator, services, dialog)); };
 }
 
+void PauseScreen::leave() {
+    if (services_.quitWorld) services_.quitWorld();
+}
+
+// The 3DS's first screen: the world dark behind the pause sign.
+void PauseScreen::renderAbove(GuiGraphics& g, int width, int height, const FrameTime&) {
+    if (!handheld) return;
+    g.fillScreen(0x98000000u);
+    const int x = width / 2, y = height * 40 / 100;
+    for (const int left : {x - 20, x + 6}) {
+        g.fill(left, y - 26, left + 14, y + 26, 0xFF202020u);
+        g.fill(left + 1, y - 25, left + 13, y + 25, 0xFFFFFFFFu);
+    }
+    bigText(g, "Pause Menu", x - g.textWidth("Pause Menu"), y + 46, 0xFFFFFFFFu);
+}
+
 void PauseScreen::init() {
     const auto servers = services_.session != nullptr && services_.session->isRemote() ? services_.session->dialogForMenu("pause_screen_additions") : nullptr;
+    if (handheld && services_.session != nullptr) {  // Minecraft: New Nintendo 3DS Edition's order, with the statistics and the commands
+        std::vector<std::pair<std::string, std::function<void()>>> rows;
+        GameSession& session = *services_.session;
+        const bool own = !session.isRemote();
+        rows.emplace_back("Resume", [this] { onClose(); });
+        if (own) rows.emplace_back("Save Game", [this, &session] {
+            session.save(true);
+            onClose();
+        });
+        rows.emplace_back("Options", openScreen<HandheldOptionsScreen>(navigator_, services_));
+        rows.emplace_back("Achievements", openScreen<AdvancementsScreen>(navigator_, services_));
+        rows.emplace_back(text("gui.stats"), openScreen<StatisticsScreen>(navigator_, services_));
+        if (session.allowCommands()) rows.emplace_back("Commands", [this] { navigator_.push(CommandsScreen::make(navigator_, services_)); });
+        if (servers) rows.emplace_back(dialogName(services_, *servers), showDialog(navigator_, services_, servers));
+        rows.emplace_back(own ? "Save & Quit" : "Disconnect", [this] { leave(); });
+        if (own) rows.emplace_back("Quit", [this, &session] {
+            navigator_.push(std::make_unique<ConfirmScreen>(navigator_, "Quit", "Leave the world without saving? What was done since it was last saved is lost.", "Quit",
+                                                            text("gui.cancel"), [this, &session](bool yes) {
+                                                                if (!yes) return;
+                                                                session.setSavingEnabled(false);
+                                                                leave();
+                                                            }));
+        });
+        for (std::size_t i = 0; i < rows.size(); ++i)
+            addButton(rows[i].first, consoleMenuButton(width_, height_, static_cast<int>(rows.size()), static_cast<int>(i)), rows[i].second);
+        return;
+    }
     if (consoleStyle) {  // LCE's pause menu: a column under the logo
         int i = 0;
         const bool commands = services_.session != nullptr && services_.session->allowCommands();
@@ -150,9 +197,7 @@ void PauseScreen::init() {
         addButton(text("gui.stats"), at(), openScreen<StatisticsScreen>(navigator_, services_));
         if (commands) addButton("Commands", at(), [this] { navigator_.push(CommandsScreen::make(navigator_, services_)); });
         if (servers) addButton(dialogName(services_, *servers), at(), showDialog(navigator_, services_, servers));
-        addButton("Exit Game", at(), [this] {
-            if (services_.quitWorld) services_.quitWorld();
-        });
+        addButton("Exit Game", at(), [this] { leave(); });
         return;
     }
     const PauseLayout l = computePauseLayout(width_, height_);
@@ -162,9 +207,7 @@ void PauseScreen::init() {
     addButton(text("menu.options"), l.options, openScreen<OptionsScreen>(navigator_, services_));
     addButton(text("options.worldOptions.button"), l.worldOptions, openScreen<WorldOptionsScreen>(navigator_, services_));
     if (servers) addButton(dialogName(services_, *servers), {l.back.x, l.quit.y, l.back.width, 20}, showDialog(navigator_, services_, servers));
-    addButton(text("menu.returnToMenu"), {l.quit.x, l.quit.y + (servers ? 24 : 0), l.quit.width, l.quit.height}, [this] {
-        if (services_.quitWorld) services_.quitWorld();
-    });
+    addButton(text("menu.returnToMenu"), {l.quit.x, l.quit.y + (servers ? 24 : 0), l.quit.width, l.quit.height}, [this] { leave(); });
 }
 
 void PauseScreen::render(GuiGraphics& graphics, int mouseX, int mouseY, const FrameTime& time) {

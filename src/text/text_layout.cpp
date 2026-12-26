@@ -2,6 +2,9 @@
 
 #include "falcon/util/text_util.hpp"
 
+#include <algorithm>
+#include <cmath>
+
 namespace falcon {
 
 std::vector<std::string> wrapText(const Font& font, const std::string& text, int maxWidth) {
@@ -54,10 +57,26 @@ std::vector<std::string> wrapText(const Font& font, const std::string& text, int
 
 std::string ellipsize(const Font& font, const std::string& text, int maxWidth) {
     if (font.width(text) <= maxWidth) return text;
+    const int room = maxWidth - font.width("...");
     std::u32string chars;
-    for (const char32_t cp : decodeUtf8(text)) chars.push_back(cp);
-    while (!chars.empty() && font.width(encodeUtf8(chars) + "...") > maxWidth) chars.pop_back();
+    int width = 0;
+    for (const char32_t cp : decodeUtf8(text)) {
+        width += font.glyph(cp).advance;
+        if (width > room) break;
+        chars.push_back(cp);
+    }
+    while (!chars.empty() && chars.back() == U' ') chars.pop_back();
     return encodeUtf8(chars) + "...";
+}
+
+double textSlide(double millis, double excess) {
+    constexpr double kWait = 800.0, kSpeed = 0.035;  // (a millisecond)
+    if (excess <= 0.0) return 0.0;
+    const double way = excess / kSpeed, t = std::fmod(std::max(millis, 0.0), 2.0 * (kWait + way));
+    if (t < kWait) return 0.0;
+    if (t < kWait + way) return (t - kWait) * kSpeed;
+    if (t < 2.0 * kWait + way) return excess;
+    return excess - (t - 2.0 * kWait - way) * kSpeed;
 }
 
 }  // namespace falcon

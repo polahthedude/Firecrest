@@ -451,8 +451,9 @@ void test_survival_hud() {
     CHECK(falcon::computeSurvivalLayout(427, 240, 20.0f).rowHeight == 11);
     CHECK(l.airY == 191 && l.armorY == 191);
     // With the hotbar on a second screen the bars go to the corners of the first, more hearts downwards.
-    const auto corner = falcon::cornerSurvivalLayout(400, 240);
-    CHECK(corner.heartX(0) == 3 && corner.heartY(10) == 18 && corner.foodX(0) == 388 && corner.xpTop == 0 && corner.xpWidth == 400);
+    const auto corner = falcon::cornerSurvivalLayout(400 / falcon::kCornerScale, 222 / falcon::kCornerScale);
+    CHECK(corner.heartX(0) == 9 && corner.heartY(10) == 18 && corner.foodX(0) == 182 && corner.xpLeft == 9 && corner.xpWidth == 182);  // (the bar as wide as its picture: not stretched)
+    CHECK(corner.heartX(9) + 9 < corner.foodX(9) && corner.armorY == 100 && falcon::cornerFoot(2) == 56);
 
     // That screen's panel: what a finger is on, and that nothing on it overlaps or leaves it.
     namespace panel = falcon::touch_panel;
@@ -761,6 +762,21 @@ void test_world_edit() {
     const std::string inZip = world.filename().string() + "/";
     CHECK(zip && zip->readText(inZip + "sub/a.bin") == "abc" && zip->contains(inZip + "level.dat") && !zip->contains(inZip + "session.lock"));
     CHECK(std::filesystem::file_size(world / "sub" / "a.bin", ec) == 3);
+    // Copy Save, and what level.dat says of a world after it was played: the mode it was made in stays known.
+    CHECK(falcon::copyWorld(dir / "saves", "w") && std::distance(std::filesystem::directory_iterator(dir / "saves"), {}) == 3);
+    for (const auto& each : std::filesystem::directory_iterator(dir / "saves")) {
+        const std::string name = each.path().filename().string();
+        if (name == "w" || name == "old") continue;
+        const auto copy = falcon::readLevelSummary(each.path());
+        CHECK(copy && copy->levelName != "Second" && std::filesystem::file_size(each.path() / "sub" / "a.bin", ec) == 3 && std::filesystem::exists(each.path() / "session.lock"));  // (the worlds' list wants one)
+    }
+    falcon::PlayedWorld played;
+    played.atMillis = 5000, played.gameType = 1, played.difficulty = 1, played.allowCommands = true, played.gameRules["keep_inventory"] = "true";
+    CHECK(falcon::noteWorldPlayed(world, played));
+    const auto left = falcon::readLevelSummary(world);
+    CHECK(left && left->lastPlayed == 5000 && left->gameType == 1);
+    const auto after = falcon::readWorldSettings(world);
+    CHECK(after && after->mode == falcon::NewWorldMode::Hardcore && after->name == "Second" && after->gameRules.at("keep_inventory") == "true");
     CHECK(!falcon::backupWorld(dir / "saves" / "none", dir / "backups", "t") && !falcon::renameWorld(dir / "saves" / "none", "x"));
     std::filesystem::remove_all(dir, ec);
 }

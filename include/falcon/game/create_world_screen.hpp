@@ -1,6 +1,5 @@
 #pragma once
 
-#include "falcon/platform/second_screen.hpp"
 #include "falcon/game/screen_services.hpp"
 #include "falcon/ui/rect.hpp"
 #include "falcon/ui/screen.hpp"
@@ -8,6 +7,7 @@
 
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <string>
 
 namespace falcon {
@@ -31,7 +31,12 @@ inline constexpr int kCreateWorldFooterHeight = 33;
 // of the free height above it (GridLayoutTab.doLayout).
 [[nodiscard]] Rect createWorldTabGrid(const CreateWorldLayout& layout, int gridWidth, int gridHeight);
 
-// The Create New World screen: the Game, World and More tabs, a Create New World button that saves
+// Makes the world these settings describe in <game dir>/saves and says its folder; nullopt (and a line in the log) if it could not be written.
+[[nodiscard]] std::optional<std::string> createWorld(ScreenServices& services, const NewWorldSettings& settings);
+// Opens the world type's editor, if it has one (Superflat's layers, Single Biome's list); it writes into `settings`.
+void customizeWorldType(ScreenNavigator& navigator, ScreenServices& services, NewWorldSettings& settings);
+
+// The Create New World screen (the console look has its own: world_setup_screens.hpp): the Game, World and More tabs, a Create New World button that saves
 // the world into <game dir>/saves, and Cancel.
 //
 // What exists: every option of the Game tab and the World tab except the editors behind Customize,
@@ -48,8 +53,6 @@ public:
     void preset(NewWorldSettings settings) { settings_ = std::move(settings); }
     void render(GuiGraphics& graphics, int mouseX, int mouseY, const FrameTime& time) override;
     bool keyPressed(int key, int mods) override;
-    [[nodiscard]] const char* prompts() const override { return "A Select|B Back|- Next Tab"; }
-    bool focusFirst() override;  // (the tab's first row, not the tabs or Create)
 
 protected:
     void init() override;
@@ -64,8 +67,6 @@ private:
     void requestTab(int tab, bool sound);  // applied at the start of the next frame
     void refresh();                        // settings_ -> widgets (labels, locks, tooltips)
     void create();
-    void customize();                      // the world type's editor
-    void addMoreButtons(Rect first, int step);
 
     CycleButton& addCycle(const Rect& rect, int count, int index, std::function<std::string(int)> label,
                           std::function<void(int)> onChange);
@@ -74,12 +75,6 @@ private:
     [[nodiscard]] std::string optionLabel(const std::string& nameKey, const std::string& value) const;
     [[nodiscard]] std::filesystem::path savesDir() const { return services_.gameDir / "saves"; }
     [[nodiscard]] std::string targetFolder() const;
-    void buildConsoleTab();  // LCE's rows: one column, the panel's width
-    [[nodiscard]] Rect consoleFrame() const {  // (as wide as the option pages, the tabs over it)
-        if (secondScreen.roomy()) return {6, 30, width_ - 12, height_ - 36};
-        const int w = std::min(260, width_ - 8), h = std::min(152, height_ - 30);
-        return {(width_ - w) / 2, (height_ - h) / 2 + 9, w, h};
-    }
 
     ScreenServices& services_;
     Created onCreated_;

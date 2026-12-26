@@ -26,9 +26,9 @@ ManageServerScreen::ManageServerScreen(ScreenNavigator& navigator, ScreenService
       ipText_(server_.ip) {}
 
 void ManageServerScreen::init() {
-    // The console look: LCE's dialog, a panel 240 wide with everything in one column, Cancel over OK.
+    // The console look: LCE's dialog, a panel 228 wide with everything in one column, Cancel over OK.
     const bool c = consoleStyle;
-    const int top = height_ / 2 - 90, left = c ? width_ / 2 - 108 : width_ / 2 - 100, bw = c ? 216 : 200;
+    const int top = height_ / 2 - 90, left = c ? width_ / 2 - 102 : width_ / 2 - 100, bw = c ? 204 : 200;
     auto& nameEdit = addEditBox({left, c ? top + 36 : 66, bw, 20}, text("selectServer.defaultName"), 32);
     nameEdit.setText(nameText_);
     nameEdit.onChange = [this](const std::string& value) { nameText_ = value; };
@@ -52,7 +52,7 @@ void ManageServerScreen::init() {
     packs.onChange = [this](int i) { server_.packStatus = static_cast<ServerPackStatus>(i); };
 
     if (c) addButton(text("gui.cancel"), {left, top + 124, bw, 20}, [this] { finish(false); });
-    doneButton_ = &addButton(text("gui.done"), {left, c ? top + 148 : height_ / 4 + 114, bw, 20}, [this] { finish(true); });
+    doneButton_ = &addButton(c ? std::string("OK") : text("gui.done"), {left, c ? top + 148 : height_ / 4 + 114, bw, 20}, [this] { finish(true); });
     doneButton_->active = isValidServerAddress(ipText_);
     if (!c) addButton(text("gui.cancel"), {left, height_ / 4 + 138, 200, 20}, [this] { finish(false); });
 
@@ -60,16 +60,17 @@ void ManageServerScreen::init() {
 }
 
 void ManageServerScreen::render(GuiGraphics& graphics, int mouseX, int mouseY, const FrameTime& time) {
-    ui().drawBackdrop(graphics, width_, height_, time.deltaTicks);
     if (consoleStyle) {
-        const int top = height_ / 2 - 90, left = width_ / 2 - 108;
-        consolePanel(graphics, width_ / 2 - 120, top, 240, 180);
+        renderBeneath(graphics, time, 0xA0101010u);
+        const int top = height_ / 2 - 90, left = width_ / 2 - 102;
+        consolePanel(graphics, width_ / 2 - 114, top, 228, 180);
         graphics.text(text(titleKey_), static_cast<float>(left), static_cast<float>(top + 10), 0xFF404040u, false);
         graphics.text(text("manageServer.enterName"), static_cast<float>(left), static_cast<float>(top + 26), 0xFF404040u, false);
         graphics.text(text("manageServer.enterIp"), static_cast<float>(left), static_cast<float>(top + 62), 0xFF404040u, false);
         Screen::render(graphics, mouseX, mouseY, time);
         return;
     }
+    ui().drawBackdrop(graphics, width_, height_, time.deltaTicks);
     // The title and the captions go under the widgets, which are all added after them.
     const int left = width_ / 2 - 100;
     const std::string title = text(titleKey_);
@@ -96,7 +97,7 @@ DirectJoinScreen::DirectJoinScreen(ScreenNavigator& navigator, ScreenServices& s
 
 void DirectJoinScreen::init() {
     const bool c = consoleStyle;  // (the console look: a panel, as Edit Server Info)
-    const int top = height_ / 2 - 60, left = c ? width_ / 2 - 108 : width_ / 2 - 100, bw = c ? 216 : 200;
+    const int top = height_ / 2 - 60, left = c ? width_ / 2 - 102 : width_ / 2 - 100, bw = c ? 204 : 200;
     auto& ip = addEditBox({left, c ? top + 36 : 116, bw, 20}, "", kAddressMaxLength);
     ip.setText(services_.options.lastServer);
     ipEdit_ = &ip;
@@ -105,9 +106,9 @@ void DirectJoinScreen::init() {
         if (joinButton_ != nullptr) joinButton_->active = isValidServerAddress(value);
     };
 
-    joinButton_ = &addButton(text("selectServer.select"), {left, c ? top + 64 : height_ / 4 + 108, bw, 20}, [this] { join(); });
+    joinButton_ = &addButton(text("selectServer.select"), {left, c ? top + 88 : height_ / 4 + 108, bw, 20}, [this] { join(); });
     joinButton_->active = isValidServerAddress(ip.text());
-    addButton(text("gui.cancel"), {left, c ? top + 88 : height_ / 4 + 132, bw, 20}, [this] { onClose(); });
+    addButton(text("gui.cancel"), {left, c ? top + 64 : height_ / 4 + 132, bw, 20}, [this] { onClose(); });
     setFocus(&ip);
 }
 
@@ -129,15 +130,16 @@ bool DirectJoinScreen::keyPressed(int key, int mods) {
 }
 
 void DirectJoinScreen::render(GuiGraphics& graphics, int mouseX, int mouseY, const FrameTime& time) {
-    ui().drawBackdrop(graphics, width_, height_, time.deltaTicks);
     if (consoleStyle) {
-        const int top = height_ / 2 - 60, left = width_ / 2 - 108;
-        consolePanel(graphics, width_ / 2 - 120, top, 240, 120);
+        renderBeneath(graphics, time, 0xA0101010u);
+        const int top = height_ / 2 - 60, left = width_ / 2 - 102;
+        consolePanel(graphics, width_ / 2 - 114, top, 228, 120);
         graphics.text(text("selectServer.direct"), static_cast<float>(left), static_cast<float>(top + 10), 0xFF404040u, false);
         graphics.text(text("manageServer.enterIp"), static_cast<float>(left), static_cast<float>(top + 26), 0xFF404040u, false);
         Screen::render(graphics, mouseX, mouseY, time);
         return;
     }
+    ui().drawBackdrop(graphics, width_, height_, time.deltaTicks);
     const int left = width_ / 2 - 100;
     const std::string title = text("selectServer.direct");
     graphics.text(title, static_cast<float>(width_ / 2 - graphics.textWidth(title) / 2), 20.0f, kWhite);

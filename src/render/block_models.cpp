@@ -597,8 +597,10 @@ bool BlockModels::reload(const ResourceManager& next) {
     }
     entityTextureSizes_.clear();
     if (!changed) return false;
-    // ponytail: what was baked before stays in owned_ (a chunk may be being built from it), some hundred KB for each change of packs
+    // A chunk may be being built from what was baked before: that goes at the next change of packs, long after.
     for (std::size_t i = 0; i < registry_.stateCount(); ++i) slots_[i].store(nullptr);
+    retired_ = std::move(owned_);
+    owned_.clear();
     blockStates_.clear();
     rawModels_.clear();
     bakedModels_.clear();

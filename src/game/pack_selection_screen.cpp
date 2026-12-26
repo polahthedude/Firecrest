@@ -3,6 +3,8 @@
 #include "falcon/platform/dialog.hpp"
 #include "falcon/text/text_layout.hpp"
 #include "falcon/game/menu_background.hpp"
+#include "falcon/game/title_screen.hpp"
+#include "falcon/ui/console_layout.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -18,6 +20,8 @@ int headerHeight() { return consoleStyle ? 42 : 49; }
 int footerHeight() { return consoleStyle ? 30 : 33; }
 constexpr int kIconSize = 32;
 constexpr int kPackRowHeight = 36;
+int consolePackRow() { return secondScreen.roomy() ? 30 : 22; }
+constexpr int kConsoleWords = 32;  // (at the console panel's foot: what the pack pointed at says of itself)
 constexpr int kHeadingHeight = 13;  // (int)(9 * 1.5)
 constexpr int kButtonWidth = 150;
 constexpr int kButtonHeight = 20;
@@ -43,6 +47,34 @@ public:
 
 private:
     std::string title_;
+};
+
+// The console look's row: the pack's picture and its name. A press moves it to the other list.
+class ConsolePackEntry : public ScrollList::Entry {
+public:
+    ConsolePackEntry(PackSelectionScreen& screen, const PackInfo& pack) : Entry(consolePackRow()), screen_(screen), pack_(pack) {}
+
+    void render(GuiGraphics& graphics, const Rect& r, int, int, const ScrollList::RowState& state) override {
+        const int side = r.height - 6;
+        if (pack_.compatibility != PackCompatibility::Compatible) graphics.fill(r.x + 1, r.y + 1, r.x + r.width - 1, r.y + r.height - 1, 0x80770000u);
+        graphics.blit(screen_.iconTexture(pack_, graphics), r.x + 3, r.y + 3, 0.0f, 0.0f, side, side, side, side);
+        graphics.textIn(pack_.title, static_cast<float>(r.x + side + 7), static_cast<float>(r.y + (r.height - 8) / 2), r.width - side - 11, state.hovered ? 0xFFFFFF40u : 0xFFFFFFFFu, state.hovered);
+        if (state.hovered) screen_.pointed = &pack_;
+    }
+
+    ScrollList::ClickOutcome mouseClicked(const Rect&, double, double, int button) override {
+        if (button != 0) return {};
+        const PackSelectionModel& model = screen_.model();
+        if (screen_.shiftDown()) {
+            if (model.canMoveDown(pack_.id)) screen_.request(PackSelectionScreen::Action::MoveDown, pack_.id);
+        } else if (model.canSelect(pack_.id)) screen_.request(PackSelectionScreen::Action::Select, pack_.id);
+        else if (model.canUnselect(pack_.id)) screen_.request(PackSelectionScreen::Action::Unselect, pack_.id);
+        return {true, true};
+    }
+
+private:
+    PackSelectionScreen& screen_;
+    const PackInfo& pack_;
 };
 
 // One pack: 32px icon, title, two description lines, and the transfer arrows on hover.
@@ -112,8 +144,7 @@ public:
         // Text to the right of the icon; rows are 6px narrower while the list scrolls.
         const int textX = cx + kIconSize + 2;
         const int maxWidth = r.width - 39;
-        graphics.text(ellipsize(font, title, maxWidth), static_cast<float>(textX), static_cast<float>(cy + 1),
-                      0xFFFFFFFFu);
+        graphics.textIn(title, static_cast<float>(textX), static_cast<float>(cy + 1), maxWidth, 0xFFFFFFFFu, state.hovered);
 
         std::vector<std::string> lines = wrapText(font, description, maxWidth);
         if (lines.size() > 2) {  // at most two rows; the second is clipped with "..."
@@ -205,12 +236,13 @@ void PackSelectionScreen::populate() {
     const auto fill = [&](ScrollList& list, const std::vector<std::string>& ids, const char* titleKey,
                           int& focusIndex) {
         list.clearEntries();
-        list.addEntry<HeadingEntry>(lang.get(titleKey));
+        if (!consoleStyle) list.addEntry<HeadingEntry>(lang.get(titleKey));
         for (const std::string& id : ids) {
             const PackInfo* pack = services_.packs.find(id);
             if (pack == nullptr || !matchesFilter(*pack)) continue;
             if (id == focusId_) focusIndex = static_cast<int>(list.entryCount());
-            list.addEntry<PackEntry>(*this, *pack);
+            if (consoleStyle) list.addEntry<ConsolePackEntry>(*this, *pack);
+            else list.addEntry<PackEntry>(*this, *pack);
         }
     };
     fill(*availableList_, model_->available(), "pack.available.title", focusIndexAvailable);
@@ -224,11 +256,44 @@ void PackSelectionScreen::populate() {
         availableList_->setSelectedIndex(focusIndexAvailable);
         setFocus(availableList_);
     }
+    // Chosen with the D-pad or a stick: that goes with the pack, so it can be put in its place or back.
+    ScrollList* const list = focusIndexSelected >= 0 ? selectedList_ : focusIndexAvailable >= 0 ? availableList_ : nullptr;
+    if (consoleStyle && list != nullptr && navigator_.pointerStepped()) {
+        const int index = focusIndexSelected >= 0 ? focusIndexSelected : focusIndexAvailable;
+        list->scrollToEntry(index);
+        const Rect r = list->entryRect(static_cast<std::size_t>(index));
+        navigator_.pointAt(r.x + r.width / 2.0, r.y + r.height / 2.0);
+    }
     focusId_.clear();
     needsPopulate_ = false;
 }
 
+// LCE's: one panel under the logo with the two lists in it, and a line at its foot about the pack pointed at.
+Rect PackSelectionScreen::consoleFrame() const {
+    Rect p = consolePage(width_, height_);
+    const int w = std::min(312, width_ - 8);
+    return secondScreen.roomy() ? Rect{4, p.y, width_ - 8, p.height} : Rect{(width_ - w) / 2, p.y, w, p.height};
+}
+
+void PackSelectionScreen::initConsole() {
+    const Rect f = consoleFrame();
+    const int w = (f.width - 22) / 2, y = f.y + 20, h = f.height - 28 - kConsoleWords;
+    const auto list = [&](int x, bool chosen) {
+        auto& l = addWidget<ScrollList>(x, y, w, h, consolePackRow(), w - 4, ScrollList::ScrollbarPlacement::RightOfRow, false, /*selectable=*/true);
+        l.bare = true;
+        if (chosen) l.onOptions = [this](int index) {  // (in the order they stand: the uppermost wins)
+            const auto& ids = model_->selected();
+            if (index >= 0 && index < static_cast<int>(ids.size()) && model_->canMoveUp(ids[static_cast<std::size_t>(index)])) request(Action::MoveUp, ids[static_cast<std::size_t>(index)]);
+        };
+        return &l;
+    };
+    availableList_ = list(f.x + 8, false);
+    selectedList_ = list(f.x + 14 + w, true);
+    populate();  // (now: the first pack is pointed at when a button opened this)
+}
+
 void PackSelectionScreen::init() {
+    if (consoleStyle) return initConsole();
     // Header: title, drag-and-drop hint, search box - a centred column 4px apart.
     const std::string title = text("resourcePack.title");
     const std::string hint = text("pack.dropInfo");
@@ -286,6 +351,33 @@ void PackSelectionScreen::render(GuiGraphics& graphics, int mouseX, int mouseY, 
     ui().drawBackdrop(graphics, width_, height_, time.deltaTicks);
     applyPending();
     if (needsPopulate_) populate();
+    if (consoleStyle) {
+        drawConsoleLogo(graphics, width_, height_, false);
+        const Rect f = consoleFrame();
+        consolePanel(graphics, f.x, f.y, f.width, f.height);
+        const int w = (f.width - 22) / 2;
+        for (int i = 0; i < 2; ++i) {
+            const std::string title = text(i == 0 ? "pack.available.title" : "pack.selected.title");
+            graphics.text(title, static_cast<float>(f.x + 8 + i * (w + 6) + (w - graphics.textWidth(title)) / 2), static_cast<float>(f.y + 8), 0xFF404040u, false);
+        }
+        pointed = nullptr;
+        Screen::render(graphics, mouseX, mouseY, time);
+        if (secondScreen.roomy()) consoleTitle(graphics, text("resourcePack.title"), width_);
+        prompt_.clear();
+        if (pointed != nullptr) {
+            const std::string& id = pointed->id;
+            if (model_->canSelect(id)) prompt_ += "A Select|";
+            if (model_->canUnselect(id)) prompt_ += "A Remove|";
+            if (model_->canMoveUp(id)) prompt_ += "2 Move Up|";
+            if (model_->canMoveDown(id)) prompt_ += "1 Move Down|";
+        }
+        prompt_ += "B Done";
+        if (pointed == nullptr) return;
+        const std::vector<std::string> lines = wrapText(font(), pointed->description, f.width - 16);
+        for (std::size_t i = 0; i < std::min<std::size_t>(3, lines.size()); ++i)
+            graphics.text(lines[i], static_cast<float>(f.x + 8), static_cast<float>(f.y + f.height - kConsoleWords - 1 + 9 * static_cast<int>(i)), 0xFF404040u, false);
+        return;
+    }
     Screen::render(graphics, mouseX, mouseY, time);
 }
 

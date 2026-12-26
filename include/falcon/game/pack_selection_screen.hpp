@@ -34,10 +34,16 @@ public:
     // The pack's icon as a texture (created on first use); the "unknown pack" icon if it has none.
     [[nodiscard]] const Texture2D& iconTexture(const PackInfo& pack, GuiGraphics& graphics);
 
+    const PackInfo* pointed = nullptr;  // (the console look) the pack the pointer is on, told by its row
+    [[nodiscard]] const char* prompts() const override { return prompt_.c_str(); }
+    [[nodiscard]] bool shiftDown() const { return navigator_.isShiftDown(); }  // (1 or X, which moves a pack down)
+
 protected:
     void init() override;
 
 private:
+    void initConsole();
+    [[nodiscard]] Rect consoleFrame() const;
     void applyPending();
     void populate();
     [[nodiscard]] bool matchesFilter(const PackInfo& pack) const;
@@ -57,6 +63,7 @@ private:
     };
     std::vector<Pending> pending_;
     std::string focusId_;  // the row to select after the lists are rebuilt
+    std::string prompt_ = "B Done";  // what the buttons do to the pack pointed at
 };
 
 }  // namespace falcon

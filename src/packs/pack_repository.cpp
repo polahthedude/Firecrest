@@ -5,6 +5,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <fstream>
 #include <iterator>
 #include <system_error>
@@ -26,7 +27,21 @@ std::optional<std::string> readFileText(const fs::path& file) {
 
 std::optional<Image> readIcon(const std::optional<std::vector<unsigned char>>& bytes) {
     if (!bytes) return std::nullopt;
-    return decodePng(*bytes);
+    auto image = decodePng(*bytes);
+    // All packs' pictures are held at once and none is shown larger than this, so a large one is made smaller here.
+    constexpr int kMost = 128;
+    if (!image || (image->width <= kMost && image->height <= kMost)) return image;
+    const int step = (std::max(image->width, image->height) + kMost - 1) / kMost;
+    Image small{std::max(1, image->width / step), std::max(1, image->height / step), {}};
+    small.rgba.resize(static_cast<std::size_t>(small.width) * static_cast<std::size_t>(small.height) * 4);
+    for (std::size_t i = 0; i < small.rgba.size(); ++i) {
+        const int x = static_cast<int>(i / 4) % small.width * step, y = static_cast<int>(i / 4) / small.width * step;
+        unsigned sum = 0, dots = 0;
+        for (int dy = 0; dy < step && y + dy < image->height; ++dy)
+            for (int dx = 0; dx < step && x + dx < image->width; ++dx, ++dots) sum += image->rgba[static_cast<std::size_t>((y + dy) * image->width + x + dx) * 4 + i % 4];
+        small.rgba[i] = static_cast<unsigned char>(sum / dots);
+    }
+    return small;
 }
 
 std::optional<std::vector<unsigned char>> readFileBytes(const fs::path& file) {

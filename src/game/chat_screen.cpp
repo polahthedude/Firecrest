@@ -92,12 +92,12 @@ bool ChatScreen::focusFirst() {
     if (!consoleStyle || keyboardShown_ || inBed_) return Screen::focusFirst();  // (LCE's sleeper has a button to get up, and no chat)
     keyboardShown_ = true;
     navigator_.push(std::make_unique<KeyboardScreen>(navigator_, KeyboardTarget{
-        [this](unsigned int c) { charTyped(c); },
-        [this](int k, int m) { return k != 257 && keyPressed(k, m); },  // (not Enter: sending would close the keyboard's screen, not the chat)
-        [this] { return encodeUtf8(input_); }, [this] { send(); }, [this] { onClose(); }, [this] { return cursor_; }, [this] { return std::string(!input_.empty() && input_[0] == U'/' ? "Command" : "Chat"); },
-        [this] { return suggestions_.list; }, [this](std::size_t i) { pickSuggestion(i); }, [this] { return commandNote(); },
-        !input_.empty() && input_[0] == U'/' ? "Run" : "Send",
-        [this](GuiGraphics& g, int width, int height) { if (services_.session != nullptr) services_.session->renderHud(g, width, height, /*chatFocused=*/true); }}));
+        .type = [this](unsigned int c) { charTyped(c); },
+        .key = [this](int k, int m) { return k != 257 && keyPressed(k, m); },  // (not Enter: sending would close the keyboard's screen, not the chat)
+        .text = [this] { return encodeUtf8(input_); }, .done = [this] { send(); }, .back = [this] { onClose(); }, .caret = [this] { return cursor_; },
+        .title = [this] { return std::string(!input_.empty() && input_[0] == U'/' ? "Command" : "Chat"); },
+        .words = [this] { return suggestions_.list; }, .pick = [this](std::size_t i) { pickSuggestion(i); }, .note = [this] { return commandNote(); },
+        .behind = [this](GuiGraphics& g, int width, int height) { if (services_.session != nullptr) services_.session->renderHud(g, width, height, /*chatFocused=*/true); }}));
     return true;
 }
 

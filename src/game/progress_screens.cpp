@@ -332,16 +332,9 @@ void StatisticsScreen::render(GuiGraphics& g, int mouseX, int mouseY, const Fram
     for (std::size_t i = 0; i < list.size(); ++i, y += rowH) {
         if (y + rowH < top || y > bottom) continue;
         if (i % 2 == 0) g.fill(listX, y, listX + listW, y + rowH, 0x30FFFFFFu);
-        std::string name = list[i].name;
         const int room = listW - 12 - static_cast<int>(list[i].values.size()) * column;
-        if (g.textWidth(name) > room && !list[i].values.empty()) {  // (cut to the columns)
-            while (!name.empty() && g.textWidth(name + "...") > room) {
-                do name.pop_back();
-                while (!name.empty() && (static_cast<unsigned char>(name.back()) & 0xC0) == 0x80);
-            }
-            name += "...";
-        }
-        g.text(name, static_cast<float>(listX + 6), static_cast<float>(y + 3), kWhite);
+        const bool pointed = mouseX >= listX && mouseX < listX + listW && mouseY >= std::max(y, top) && mouseY < std::min(y + rowH, bottom);
+        g.textIn(list[i].name, static_cast<float>(listX + 6), static_cast<float>(y + 3), room, kWhite, pointed);
         // The values stand from the right edge: the last one flush right, the one before it a column to the left.
         int x = listX + listW - 6;
         for (auto it = list[i].values.rbegin(); it != list[i].values.rend(); ++it) {
@@ -377,9 +370,42 @@ bool StatisticsScreen::mouseScrolled(double, double, double dy) {
 
 // ---- World Options and Game Rules -----------------------------------------------------------------------------------
 
+// LCE's Host Options: the rules a host changes most as ticks, the time, the difficulty and the mode in one list; the rest behind the last button.
+void WorldOptionsScreen::addHostOptions(GameSession& session) {
+    const bool host = session.allowCommands() && !session.isRemote();
+    const auto add = [this, host](std::unique_ptr<Widget> widget) {
+        widget->active = widget->active && host;
+        addBig(std::move(widget));
+    };
+    // (first: the rest can be changed only with it)
+    if (!session.isRemote()) addBig(makeToggle("Host Privileges", session.allowCommands(), kBigWidth, [this, &session](bool on) {
+        session.setAllowCommands(on);
+        relayout();
+    }));
+    static constexpr const char* kFire = "fire_spread_radius_around_player";  // (0 is off)
+    add(makeToggle("Fire Spreads", session.gameRuleValue(kFire) != "0", kBigWidth, [&session](bool on) { session.setGameRule(kFire, on ? GameSession::knownGameRules().at(kFire) : "0"); }));
+    static constexpr std::array<std::pair<const char*, const char*>, 6> kRules = {{{"tnt_explodes", "TNT Explodes"}, {"advance_time", "Daylight Cycle"}, {"advance_weather", "Weather Cycle"},
+                                                                                {"keep_inventory", "Keep Inventory"}, {"spawn_mobs", "Mob Spawning"}, {"mob_griefing", "Mob Griefing"}}};
+    for (const auto& [rule, label] : kRules)
+        add(makeToggle(label, session.gameRuleValue(rule) == "true", kBigWidth, [&session, rule = rule](bool on) { session.setGameRule(rule, on ? "true" : "false"); }));
+    const auto button = [&](const char* label, std::function<void()> press) {
+        auto b = std::make_unique<Button>(label, 0, 0, kBigWidth, 18);
+        b->onPress = std::move(press);
+        add(std::move(b));
+    };
+    button("Set Day", [&session] { session.setDayTime(1000); });
+    button("Set Night", [&session] { session.setDayTime(13000); });
+    addBig(makeChoice("options.difficulty", {"options.difficulty.peaceful", "options.difficulty.easy", "options.difficulty.normal", "options.difficulty.hard"}, session.difficulty(), kBigWidth,
+                      [&session](int i) { session.setDifficulty(i); }));
+    add(makeChoice("selectWorld.gameMode", {"gameMode.survival", "gameMode.creative", "gameMode.adventure", "gameMode.spectator"}, session.gameType(), kBigWidth,
+                   [&session](int i) { session.requestGameType(i); }));
+    add(makeLink("editGamerule.inGame.button", kBigWidth, [this] { return std::make_unique<GameRulesScreen>(navigator_, services_); }));
+}
+
 void WorldOptionsScreen::addOptions() {
     GameSession* session = services_.session;
     if (session == nullptr) return;
+    if (consoleStyle) return addHostOptions(*session);
     addHeader(text("options.worldOptions.general.title"));
 
     static const std::array<const char*, 4> kDifficulty = {"options.difficulty.peaceful", "options.difficulty.easy", "options.difficulty.normal", "options.difficulty.hard"};

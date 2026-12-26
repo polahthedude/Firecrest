@@ -115,17 +115,50 @@ std::optional<Image> PanoramaRenderer::decodeFace(const ResourceManager& resourc
     if (!image) return std::nullopt;
     // The game stores each face vertically flipped; the view matrix compensates.
     image->flipVertical();
+    if (soft) soften(*image);
     return image;
 }
 
+void PanoramaRenderer::soften(Image& face) {
+    constexpr int kSide = 128;
+    if (face.width != face.height || face.width < kSide || face.width % kSide != 0) return;
+    const int step = face.width / kSide;
+    Image small{kSide, kSide, std::vector<unsigned char>(static_cast<std::size_t>(kSide) * kSide * 4)};
+    for (int y = 0; y < kSide; ++y) {
+        for (int x = 0; x < kSide; ++x) {
+            for (int k = 0; k < 4; ++k) {
+                unsigned sum = 0;
+                for (int j = 0; j < step; ++j)
+                    for (int i = 0; i < step; ++i) sum += face.rgba[static_cast<std::size_t>(((y * step + j) * face.width + x * step + i) * 4 + k)];
+                small.rgba[static_cast<std::size_t>((y * kSide + x) * 4 + k)] = static_cast<unsigned char>(sum / static_cast<unsigned>(step * step));
+            }
+        }
+    }
+    // Then 1 4 6 4 1 along and down. ponytail: a face's edge repeats instead of taking the next face's dots; at this softness no seam shows.
+    face = small;
+    for (const int stride : {4, kSide * 4}) {
+        const Image from = face;
+        for (int y = 0; y < kSide; ++y) {
+            for (int x = 0; x < kSide; ++x) {
+                const int at = stride == 4 ? x : y, base = (y * kSide + x) * 4;
+                for (int k = 0; k < 3; ++k) {
+                    int sum = 0;
+                    for (int d = -2; d <= 2; ++d) sum += (d == 0 ? 6 : d == 1 || d == -1 ? 4 : 1) * from.rgba[static_cast<std::size_t>(base + k + (std::clamp(at + d, 0, kSide - 1) - at) * stride)];
+                    face.rgba[static_cast<std::size_t>(base + k)] = static_cast<unsigned char>(sum / 16);
+                }
+            }
+        }
+    }
+}
+
 std::optional<Image> PanoramaRenderer::smallFace(const ResourceManager& resources, const std::filesystem::path& cache, unsigned face) {
-    constexpr int kSide = 256;
+    constexpr int kSide = 128;
     const ResourceLocation loc = faceLocation(face);
     const auto packs = resources.packs();
     if (std::any_of(packs.begin(), packs.end(), [&](const auto& p) { return p->contains(loc); })) return decodeFace(resources, face);
     std::error_code ec;
     const auto source = static_cast<std::uint64_t>(std::filesystem::file_size(resources.resolve(loc), ec));  // (another picture: made again)
-    const std::filesystem::path file = cache / ("panorama_" + std::to_string(face) + ".bin");
+    const std::filesystem::path file = cache / ("panorama_soft_" + std::to_string(face) + ".bin");
     Image small{kSide, kSide, std::vector<unsigned char>(static_cast<std::size_t>(kSide) * kSide * 4)};
     const auto bytes = static_cast<std::streamsize>(small.rgba.size());
     if (std::ifstream in(file, std::ios::binary); !ec && in) {
@@ -133,20 +166,10 @@ std::optional<Image> PanoramaRenderer::smallFace(const ResourceManager& resource
         if (in.read(reinterpret_cast<char*>(&of), sizeof of) && of == source && in.read(reinterpret_cast<char*>(small.rgba.data()), bytes)) return small;
     }
     auto image = decodeFace(resources, face);
-    if (!image || image->width != image->height || image->width % kSide != 0) return image;
-    const int step = image->width / kSide;
-    for (int y = 0; y < kSide; ++y) {
-        for (int x = 0; x < kSide; ++x) {
-            for (int k = 0; k < 4; ++k) {
-                unsigned sum = 0;
-                for (int j = 0; j < step; ++j)
-                    for (int i = 0; i < step; ++i) sum += image->rgba[static_cast<std::size_t>(((y * step + j) * image->width + x * step + i) * 4 + k)];
-                small.rgba[static_cast<std::size_t>((y * kSide + x) * 4 + k)] = static_cast<unsigned char>(sum / static_cast<unsigned>(step * step));
-            }
-        }
-    }
-    image.reset();
+    if (!image || image->width != kSide || image->height != kSide) return image;
+    small = std::move(*image);
     std::filesystem::create_directories(cache, ec);
+    std::filesystem::remove(cache / ("panorama_" + std::to_string(face) + ".bin"), ec);  // (what 0.21 and before made here: 256 KB nothing reads)
     std::filesystem::path fresh = file;
     fresh += ".tmp";
     std::ofstream out(fresh, std::ios::binary);

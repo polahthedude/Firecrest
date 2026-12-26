@@ -246,13 +246,13 @@ void GameSession::raidFromNbt(const NbtTag& t) {
 }
 
 // The raid's bar (Raid.raidEvent): red, "Raid", filled by what is left of the wave's raiders.
-bool GameSession::drawRaidBar(GuiGraphics& g, int guiWidth) {
+bool GameSession::drawRaidBar(GuiGraphics& g, int guiWidth, int y) {
     if (!raid_.active || raid_.wave == 0 || raid_.raiders.empty()) return false;
     float left = 0.0f;
     for (const int id : raid_.raiders) {
         if (const Mob* m = mobSim_->find(id)) left += std::max(0.0f, m->health);
     }
-    const int x = (guiWidth - 182) / 2, y = 12;
+    const int x = (guiWidth - 182) / 2;
     const std::string name = services_.language.get("event.minecraft.raid");
     g.text(name, static_cast<float>((guiWidth - g.textWidth(name)) / 2), static_cast<float>(y - 9), 0xFFFFFFFFu, true);
     g.blitSprite("boss_bar/red_background", x, y, 182, 5);

@@ -1,5 +1,12 @@
 #include "falcon/game/title_screen.hpp"
+#include "falcon/game/create_world_screen.hpp"
+#include "falcon/game/world_setup_screens.hpp"
+#include "falcon/net/multiplayer_client.hpp"
+#include "falcon/net/session_auth.hpp"
+#include "falcon/render/player_body.hpp"
 #include "falcon/game/control_scheme_screen.hpp"
+#include "falcon/game/end_screen.hpp"
+#include "falcon/game/how_to_play_screen.hpp"
 
 #include "falcon/game/join_multiplayer_screen.hpp"
 #include "falcon/game/language_screen.hpp"
@@ -17,6 +24,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <functional>
+#include <map>
 #include <sstream>
 
 namespace falcon {
@@ -40,6 +49,43 @@ void drawLogo(GuiGraphics& graphics, int width, int height, std::uint32_t color,
 
     const Texture2D& edition = graphics.textures().get("gui/title/edition.png");
     graphics.blit(edition, width / 2 - 64, 30 + 44 - 7, 0.0f, 0.0f, 128, 14, 128, 16, color);
+}
+
+// A wide button with a small picture at its left.
+class PictureButton final : public Button {
+public:
+    PictureButton(std::string label, const Rect& r, std::string icon, std::string skin = {})
+        : Button(std::move(label), r.x, r.y, r.width, r.height), icon_(std::move(icon)), skin_(std::move(skin)) {}
+
+protected:
+    void renderContents(GuiGraphics& g) override {
+        drawBackground(g);
+        const int size = height >= 36 ? 32 : 16, left = size + 11;  // (whole pixels: 24 would be uneven)
+        labelIn(g, message_, x + left, y + height / 2, width - left - 6, isHovered() ? 0xFFFFFF40u : 0xFFFFFFFFu, isHovered(), true, true);
+        const int left0 = x + 6, top = y + (height - size) / 2;
+        if (icon_.ends_with(".png")) return g.blit(g.textures().get(icon_), left0, top, 0.0f, 0.0f, size, size, 16, 16, 16, 16);
+        if (icon_ == "face") {  // (the player's own, in a dark frame)
+            const int in = size / 16 + 1, face = size / 8 * 8 - (size > 16 ? 8 : 0), at = (size - face) / 2;
+            g.fill(left0 + at - in + 1, top + at - in + 1, left0 + at + face + in - 1, top + at + face + in - 1, 0xFF1B1D24u);
+            for (const float u : {8.0f, 40.0f}) g.blit(g.textures().get(skin_), left0 + at, top + at, u, 8.0f, face, face, 8, 8, 64, 64);
+            return;
+        }
+        // (kept for good, and never freed: the graphics are gone before the program's statics are)
+        static auto& pictures = *new std::map<std::string, Texture2D, std::less<>>;
+        auto it = pictures.find(icon_);
+        if (it == pictures.end()) it = pictures.emplace(icon_, Texture2D(menuIcon(icon_), FilterMode::Nearest)).first;
+        g.blit(it->second, left0, top, 0.0f, 0.0f, size, size, 16, 16, 16, 16);
+    }
+
+private:
+    std::string icon_;  // a texture (its name ends in .png), a menuIcon, or "face": that of `skin_`
+    std::string skin_;
+};
+
+// The skin a player without another has.
+std::string ownSkinPath(const std::string& playerUuid) {
+    net::Uuid id{};
+    return PlayerBodyRenderer::defaultSkinPath(net::parseUuid(playerUuid, id) ? net::defaultSkinOf(id) : 15);  // (Steve)
 }
 
 // Horizontal position of the `index`-th (1-based) of `count` equally sized buttons with a 4px
@@ -85,6 +131,7 @@ TitleScreen::TitleScreen(ScreenNavigator& navigator, ScreenServices& services,
       panorama_(services.panorama),
       options_(std::move(options)),
       fading_(options_.fadeIn) {
+    waiting_ = handheld && options_.fadeIn;
     panorama_.startSpin();
 }
 
@@ -94,17 +141,27 @@ void TitleScreen::init() {
     footerY_ = l.copyrightY;
     // The version stands left of the other text, or a line above it where the screen is too narrow for both.
     versionY_ = font().width(options_.versionText) + 6 + font().width(footerText_) + 4 <= width_ ? footerY_ : footerY_ - 9;
-    if (consoleStyle) {  // Legacy Console Edition's main menu: five wide buttons under the logo; the icons are in Help & Options
+    if (handheld) {  // Minecraft: New Nintendo 3DS Edition's: START first, then the player beside a column of buttons
+        if (waiting_) return;
+        const ConsoleMenuScreen::Item items[] = {
+            {"Play", openPlayMenu(navigator_, services_), "world"},
+            {"Multiplayer", [this] { openPlayGameTab(navigator_, services_, 2, false); }, "players"},
+            {"Options", openScreen<HandheldOptionsScreen>(navigator_, services_), "gear"},
+            {"Skins", openScreen<SkinCustomizationScreen>(navigator_, services_), "face"},
+            {"Manual", openScreen<HowToPlayScreen>(navigator_, services_), "paper"},
+            {"Exit", [this] { navigator_.quit(); }, "door"},
+        };
+        int y = 4;
+        for (const auto& item : items) {
+            addWidget<PictureButton>(item.label, Rect{122, y, 192, 37}, item.icon, ownSkinPath(services_.playerUuid)).onPress = item.press;
+            y += 39;
+        }
+        return;
+    }
+    if (consoleStyle) {  // Legacy Console Edition's main menu: wide buttons under the logo (servers are Play Game's Join tab)
         int i = 0;
-        const auto at = [&] { return consoleMenuButton(width_, height_, 5, i++); };
+        const auto at = [&] { return consoleMenuButton(width_, height_, 4, i++); };
         addButton("Play Game", at(), openScreen<SelectWorldScreen>(navigator_, services_));
-        addButton(text("menu.multiplayer"), at(), [this] {
-            if (services_.options.skipMultiplayerWarning) {
-                navigator_.push(std::make_unique<JoinMultiplayerScreen>(navigator_, services_));
-            } else {
-                navigator_.push(std::make_unique<SafetyScreen>(navigator_, services_));
-            }
-        });
         addButton("Languages", at(), openScreen<LanguageSelectScreen>(navigator_, services_));
         addButton("Help & Options", at(), openHelpAndOptions(navigator_, services_));
         addButton("Exit Game", at(), [this] { navigator_.quit(); });
@@ -150,7 +207,14 @@ void TitleScreen::render(GuiGraphics& graphics, int mouseX, int mouseY, const Fr
         for (auto& widget : widgets_) widget->alpha = alpha;
     }
 
-    if (secondScreen.holds(width_)) return Screen::render(graphics, mouseX, mouseY, time);  // (the rest is on the first screen)
+    if (secondScreen.holds(width_)) {  // (the rest is on the first screen)
+        if (waiting_) {
+            if (std::fmod(time.millis, 1400.0) < 1000.0) outlinedText(graphics, "Press START Button", static_cast<float>(width_ / 2), static_cast<float>(height_ / 2 - 8), 2.0f);
+        } else if (handheld) {
+            drawFigure(graphics, {13, 24, 96, 192});
+        }
+        return Screen::render(graphics, mouseX, mouseY, time);
+    }
     panorama_.render(graphics, time.deltaTicks);
     Screen::render(graphics, mouseX, mouseY, time);  // widgets
     renderLogo(graphics, alpha);
@@ -165,8 +229,43 @@ void TitleScreen::renderLogo(GuiGraphics& graphics, float alpha) {
     drawLogo(graphics, width_, height_, argbWhite(alpha), options_.easterEggLogo);
 }
 
+// The player from the front, `box` 16 by 32 of their skin's pixels. ponytail: flat, and one of the game's own skins (the one a player without
+// another has): the account's comes with a server's answer.
+void TitleScreen::drawFigure(GuiGraphics& g, const Rect& box) {
+    net::Uuid id{};
+    const int skin = net::parseUuid(services_.playerUuid, id) ? net::defaultSkinOf(id) : 15;  // (Steve)
+    const Texture2D& t = g.textures().get(PlayerBodyRenderer::defaultSkinPath(skin));
+    const int s = box.width / 16, arm = skin < 9 ? 3 : 4;
+    const struct { int x, y, w, h, u, v, overU, overV; } kParts[] = {
+        {4, 0, 8, 8, 8, 8, 40, 8},          {4, 8, 8, 12, 20, 20, 20, 36},   {4 - arm, 8, arm, 12, 44, 20, 44, 36},
+        {12, 8, arm, 12, 36, 52, 52, 52},   {4, 20, 4, 12, 4, 20, 4, 36},    {8, 20, 4, 12, 20, 52, 4, 52},
+    };
+    for (const bool over : {false, true}) {
+        for (const auto& p : kParts)
+            g.blit(t, box.x + p.x * s, box.y + p.y * s, static_cast<float>(over ? p.overU : p.u), static_cast<float>(over ? p.overV : p.v), p.w * s, p.h * s, p.w, p.h, 64, 64);
+    }
+}
+
+bool TitleScreen::keyPressed(int key, int mods) {
+    if (!waiting_) return Screen::keyPressed(key, mods);
+    waiting_ = false;
+    navigator_.playButtonClick();
+    relayout();
+    return true;
+}
+
+bool TitleScreen::mouseClicked(double x, double y, int button) { return waiting_ ? keyPressed(0, 0) : Screen::mouseClicked(x, y, button); }
+
 void ConsoleMenuScreen::init() {
     const int count = static_cast<int>(items_.size());
+    if (!title_.empty() && secondScreen.holds(width_)) {  // (a page: big buttons with a picture on a panel under the title)
+        const int step = std::min(48, (height_ - 48) / std::max(count, 1)), top = 30 + (height_ - 36 - count * step) / 2;
+        for (int i = 0; i < count; ++i) {
+            const Item& item = items_[static_cast<std::size_t>(i)];
+            addWidget<PictureButton>(item.label, Rect{20, top + i * step + 2, width_ - 40, step - 8}, item.icon).onPress = item.press;
+        }
+        return;
+    }
     for (int i = 0; i < count; ++i) {
         const Item& item = items_[static_cast<std::size_t>(i)];
         addButton(item.label, consoleMenuButton(width_, height_, count, i), item.press);
@@ -175,11 +274,26 @@ void ConsoleMenuScreen::init() {
 
 void ConsoleMenuScreen::render(GuiGraphics& graphics, int mouseX, int mouseY, const FrameTime& time) {
     ui().drawBackdrop(graphics, width_, height_, time.deltaTicks);
+    if (!title_.empty() && secondScreen.holds(width_)) {
+        consolePanel(graphics, 6, 30, width_ - 12, height_ - 36);
+        consoleTitle(graphics, title_, width_);
+    }
     Screen::render(graphics, mouseX, mouseY, time);
     drawLogo(graphics, width_, height_, 0xFFFFFFFFu, false);
 }
 
 void drawConsoleLogo(GuiGraphics& graphics, int width, int height, bool badge) { drawLogo(graphics, width, height, 0xFFFFFFFFu, false, badge); }
+
+static int logoDrop(int width, int height) {  // (how far under its place at the top it is then: a little over the middle)
+    const ConsoleLogo l = consoleLogo(width, height);
+    return height * 40 / 100 - (l.y + l.bottom) / 2;
+}
+void drawConsoleLogoAbove(GuiGraphics& g, int width, int height) {
+    g.pushPose();
+    g.pose().translate(0.0f, static_cast<float>(logoDrop(width, height)));
+    drawLogo(g, width, height, 0xFFFFFFFFu, false);
+    g.popPose();
+}
 
 void drawConsoleLoading(GuiGraphics& graphics, int width, int height, const std::string& title, const std::string& step, float progress) {
     const std::vector<std::string> tips = controlTips(controlSettings.scheme);
@@ -193,66 +307,68 @@ void drawConsoleLoading(GuiGraphics& graphics, int width, int height, const std:
 
     const int boxW = width * 62 / 100, boxX = width / 2 - boxW / 2, boxY = height * 70 / 100;
     const std::string tip = tips[static_cast<std::size_t>(graphics.timeMillis() / 6000.0) % tips.size()];
-    // Its words, the buttons among them drawn (a long tip takes more lines).
-    const bool classic = controlSettings.scheme == ControlScheme::Classic;
-    const int space = graphics.textWidth(" ");
-    struct Line {
-        std::vector<std::string> words;
-        int width = 0;
-    };
-    const auto wordWidth = [&](const std::string& word) { return word[0] == kTipGlyph ? padGlyphWidth(std::string_view(word).substr(1), classic) : graphics.textWidth(word); };
-    std::vector<Line> lines(1);
-    std::istringstream words(tip);
-    for (std::string word; words >> word;) {
-        const int w = wordWidth(word);
-        if (!lines.back().words.empty() && lines.back().width + space + w > boxW - 16) lines.emplace_back();
-        lines.back().width += (lines.back().words.empty() ? 0 : space) + w;
-        lines.back().words.push_back(word);
-    }
+    const GlyphText words(graphics.font(), tip, boxW - 16);  // (the buttons among them drawn; a long tip takes more lines)
     constexpr int kLine = 14;  // (a button is 13 high)
-    const int boxH = std::max(32, static_cast<int>(lines.size()) * kLine + 14);
+    const int boxH = std::max(32, static_cast<int>(words.lines.size()) * kLine + 14);
     consoleTip(graphics, boxX, boxY, boxW, boxH);
-    int lineY = boxY + boxH / 2 - static_cast<int>(lines.size()) * kLine / 2 + 3;
-    for (const Line& line : lines) {
-        int x = width / 2 - line.width / 2;
-        for (const std::string& word : line.words) {
-            if (word[0] == kTipGlyph) drawPadGlyph(graphics, std::string_view(word).substr(1), x, lineY + 3, classic);
-            else graphics.text(word, static_cast<float>(x), static_cast<float>(lineY), 0xFFFFFFFFu);
-            x += wordWidth(word) + space;
-        }
-        lineY += kLine;
-    }
+    int lineY = boxY + boxH / 2 - static_cast<int>(words.lines.size()) * kLine / 2 + 3;
+    for (std::size_t i = 0; i < words.lines.size(); ++i, lineY += kLine) words.draw(graphics, i, width / 2 - words.lines[i].width / 2, lineY);
+}
+
+void resetSettings(ScreenNavigator& n, ScreenServices& s) {
+    n.push(std::make_unique<ConfirmScreen>(n, "Reset Settings", "Are you sure you would like to reset your settings to their default values?", "OK",
+                                           s.language.get("gui.cancel"), [&s](bool yes) {
+                                               if (!yes) return;
+                                               // ponytail: the language, the packs and the view distance stay; a default view distance
+                                               // of 12 would not fit in the Wii's memory.
+                                               GameOptions fresh;
+                                               fresh.language = s.options.language;
+                                               fresh.resourcePacks = s.options.resourcePacks;
+                                               fresh.highContrast = s.options.highContrast;
+                                               fresh.tutorialStep = s.options.tutorialStep;
+                                               fresh.lastServer = s.options.lastServer;
+                                               if (!handheld) fresh.renderDistance = s.options.renderDistance;
+                                               s.options = std::move(fresh);
+                                           }));
+}
+
+std::function<void()> openPlayMenu(ScreenNavigator& navigator, ScreenServices& services) {
+    return [&n = navigator, &s = services] {
+        std::vector<ConsoleMenuScreen::Item> items = {
+            {"New World", [&n, &s] { openNewWorld(n, s); }, "block/grass_block_side.png"},
+            {"Load Existing World", [&n, &s] { openPlayGameTab(n, s, 0, false); }, "item/filled_map.png"},
+            {"Join a Server", [&n, &s] { openPlayGameTab(n, s, 2, false); }, "players"},
+        };
+        n.push(std::make_unique<ConsoleMenuScreen>(n, s, std::move(items), "Play"));
+    };
+}
+
+std::function<void()> openSettings(ScreenNavigator& navigator, ScreenServices& services) {
+    return [&navigator, &services] {
+        auto& n = navigator;
+        auto& s = services;
+        std::vector<ConsoleMenuScreen::Item> items = {
+            {"Game Options", openScreen<ConsoleGameOptionsScreen>(n, s)},
+            {"Audio", openScreen<SoundOptionsScreen>(n, s)},
+            {"Graphics", openScreen<ConsoleGraphicsScreen>(n, s)},
+            {"User Interface", openScreen<ConsoleInterfaceScreen>(n, s)},
+            {"Reset to Defaults", [&n, &s] { resetSettings(n, s); }},
+        };
+        n.push(std::make_unique<ConsoleMenuScreen>(n, s, std::move(items)));
+    };
 }
 
 std::function<void()> openHelpAndOptions(ScreenNavigator& navigator, ScreenServices& services) {
     return [&navigator, &services] {
         auto& n = navigator;
         auto& s = services;
-        // All of LCE's Settings in one list, the ones a player looks for first at the top. Each page holds only what this console does something with.
         std::vector<ConsoleMenuScreen::Item> items = {
             {"Change Skin", openScreen<SkinCustomizationScreen>(n, s)},
+            {"How To Play", openScreen<HowToPlayScreen>(n, s)},
             {"Controls", handheld ? openScreen<HandheldControlsScreen>(n, s) : openScreen<ControlSchemeScreen>(n, s)},
-            {handheld ? "Button Mapping" : "Controller Mapping", [&n, &s] { n.push(std::make_unique<ControlSchemeScreen>(n, s, ControlSchemeScreen::Page::Mapping)); }},
-            {"Game Options", openScreen<ConsoleGameOptionsScreen>(n, s)},
-            {"Audio", openScreen<SoundOptionsScreen>(n, s)},
-            {"Graphics", openScreen<ConsoleGraphicsScreen>(n, s)},
-            {"User Interface", openScreen<ConsoleInterfaceScreen>(n, s)},
-            {"Reset to Defaults", [&n, &s] {
-                 n.push(std::make_unique<ConfirmScreen>(
-                     n, "Reset Settings", "Are you sure you would like to reset your settings to their default values?",
-                     "OK", s.language.get("gui.cancel"), [&s](bool yes) {
-                         if (!yes) return;
-                         // ponytail: the language, the packs and the view distance stay; a default view distance
-                         // of 12 would not fit in the Wii's memory.
-                         GameOptions fresh;
-                         fresh.language = s.options.language;
-                         fresh.resourcePacks = s.options.resourcePacks;
-                         fresh.highContrast = s.options.highContrast;
-                         fresh.tutorialStep = s.options.tutorialStep;
-                         fresh.lastServer = s.options.lastServer;
-                         if (!handheld) fresh.renderDistance = s.options.renderDistance;
-                         s.options = std::move(fresh);
-                     }));
+            {"Settings", openSettings(n, s)},
+            {"Credits", [&n, &s] {
+                 if (s.resources != nullptr) n.push(std::make_unique<EndScreen>(n, s, *s.resources, [] {}, true));
              }},
         };
         n.push(std::make_unique<ConsoleMenuScreen>(n, s, std::move(items)));
@@ -260,7 +376,16 @@ std::function<void()> openHelpAndOptions(ScreenNavigator& navigator, ScreenServi
 }
 
 void TitleScreen::renderAbove(GuiGraphics& graphics, int width, int height, const FrameTime& time) {
-    if (options_.splash && !services_.options.hideSplashTexts) renderSplash(graphics, width, height, 1.0f, time.millis);
+    if (!options_.splash || services_.options.hideSplashTexts) return;
+    // The 3DS's: straight, in the middle under the logo.
+    const ConsoleLogo l = consoleLogo(width, height);
+    const int wide = std::max(graphics.textWidth(*options_.splash), 1);
+    const float beat = 1.0f - std::abs(std::sin(static_cast<float>(static_cast<long long>(time.millis) % 1000) / 1000.0f * 6.2831855f)) * 0.05f;
+    const float scale = std::min(2.0f, static_cast<float>(width - 24) / static_cast<float>(wide)) * beat;
+    graphics.pushPose();
+    graphics.pose().translate(static_cast<float>(width) / 2.0f, static_cast<float>(l.bottom + logoDrop(width, height) + 16)).scale(scale);
+    graphics.text(*options_.splash, static_cast<float>(-wide) / 2.0f, -4.0f, 0xFFFFFF00u);
+    graphics.popPose();
 }
 
 void TitleScreen::renderSplash(GuiGraphics& graphics, int width, int height, float alpha, double millis) {
