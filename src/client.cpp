@@ -26,6 +26,7 @@
 #include "falcon/world/server_list.hpp"
 #include "falcon/text/font.hpp"
 #include "falcon/text/language.hpp"
+#include "falcon/text/text_layout.hpp"
 #include "falcon/ui/gui_graphics.hpp"
 #include "falcon/net/server_pinger.hpp"
 #include "falcon/game/game_options.hpp"
@@ -228,6 +229,7 @@ public:
     [[nodiscard]] bool pointerStepped() const override { return stepped_ && stepped_(); }
     std::function<bool()> stepped_;
 
+    [[nodiscard]] bool pending() const { return pendingPops_ > 0 || pendingPush_ != nullptr; }  // (a change was asked for)
     // Applies pending changes to `stack` (root screen at index 0). Returns true if the top
     // screen changed and therefore needs its widgets rebuilt.
     bool apply(std::vector<std::unique_ptr<Screen>>& stack) {
@@ -718,6 +720,7 @@ int Client::run() {
         guiInsetX = secondScreen.menu ? 0 : firstInsetX, guiInsetY = secondScreen.menu ? 0 : firstInsetY;
         front.resize(guiWidth, guiHeight + (secondScreen.menu && consoleStyle && *front.prompts() != '\0' ? kConsolePromptRow : 0));
     };
+    bool soundMissing = false;  // (a 3DS without the sound chip's firmware)
     bool panelFresh = true;  // the second screen held something else than the playing player's panel
     std::optional<std::pair<double, double>> fakeMouse = options_.mouse;  // debug override
     const auto guiMouse = [&](double& x, double& y) {
@@ -887,6 +890,9 @@ int Client::run() {
     SlowSteps steps;  // (the main loop from end to end: what stood still in no marked part)
     while (!window.shouldClose()) {
         steps.done("frame: swap");
+        // A screen that closed itself while it was drawn is gone before the next press: that press opened a screen over it which then called one that was no more.
+        bool appliedEarly = navigator.pending() && navigator.apply(screens);
+        if (appliedEarly) fitScreen();
         controlSettings = gameOptions.controls;
         sneakKeyToggles = gameOptions.toggleCrouch;
         try {
@@ -939,6 +945,18 @@ int Client::run() {
                 falcon::log::line("audio: unavailable (%s); continuing without sound\n", audio.error().c_str());
             }
         }
+#ifdef __3DS__
+        // No sound for want of the chip's firmware, which only the player can put there: the title screen says how, and it plays as soon as it is there.
+        if (soundMissing && audio.available()) audioReported = false;  // (say so in the log)
+        soundMissing = !silent && !audio.available() && !audio.error().empty();
+        if (static double nextLook = 0.0; soundMissing && millis >= nextLook) {
+            nextLook = millis + 2000.0;
+            if (std::FILE* f = std::fopen("sdmc:/3ds/dspfirm.cdc", "rb")) {
+                std::fclose(f);
+                audio.selectDevice("");
+            }
+        }
+#endif
 
         int fbW = 0;
         int fbH = 0;
@@ -1042,11 +1060,10 @@ int Client::run() {
         }
         // Opening a world (Play, or --play): the session starts loading and the in-game screen goes on top.
         // A screen that asked to be closed and to start a world at once (Create New World) has a pop waiting: it is done before the world's screen goes on, or it would take that one off.
-        bool appliedEarly = false;
         if (worldToStart) {
             const std::string folder = *worldToStart;
             worldToStart.reset();
-            appliedEarly = navigator.apply(screens);
+            appliedEarly |= navigator.apply(screens);
             auto levelInfo = readLevelInfo(gameDir / "saves" / pathFromUtf8(folder));
             if (levelInfo && options_.gameType) levelInfo->gameType = *options_.gameType;  // --gamemode
             if (levelInfo && options_.cheats) levelInfo->allowCommands = true;               // --cheats
@@ -1530,6 +1547,12 @@ int Client::run() {
             } else {
                 panorama.render(graphics, deltaTicks);
                 drawConsoleLogoAbove(graphics, firstWidth, firstHeight);
+                if (soundMissing) {
+                    const std::vector<std::string> lines = wrapText(font, "No sound: the 3DS's sound firmware is not on the SD card. Close the game; in the HOME Menu hold L + Down + Select and choose Miscellaneous options > Dump DSP firmware.", firstWidth - 24);
+                    int y = firstHeight - kConsolePromptRow - 6 - 10 * static_cast<int>(lines.size());
+                    graphics.fill(0, y - 4, firstWidth, firstHeight - kConsolePromptRow, 0x90000000u);
+                    for (const std::string& line : lines) graphics.text(line, static_cast<float>((firstWidth - graphics.textWidth(line)) / 2), static_cast<float>(y), 0xFFFFFF55u), y += 10;
+                }
             }
             screens.back()->renderAbove(graphics, firstWidth, firstHeight, frameTime);
             graphics.beginWholeScreen();

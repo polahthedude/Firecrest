@@ -209,6 +209,22 @@ void writeLines(void*) {
     }
 }
 
+// The end of the last run's log, when it did not end by itself: a game that stopped for good says where its threads stood (watch), and can only be
+// turned off. Ahead of this run's own lines in the report.
+void reportBefore() {
+    std::string text;
+    if (std::FILE* f = std::fopen(at("game_before.txt").c_str(), "rb")) {
+        std::fseek(f, 0, SEEK_END);
+        std::fseek(f, std::max(0L, std::ftell(f) - 24 * 1024), SEEK_SET);
+        text.resize(24 * 1024);
+        text.resize(std::fread(text.data(), 1, text.size(), f));
+        std::fclose(f);
+    }
+    if (text.empty() || text.find("\nended with") != std::string::npos) return;
+    const std::lock_guard lock(g_reportMutex);
+    g_report.insert(0, "---- the run before did not end by itself; its last lines:\n" + text + "\n---- this run:\n");
+}
+
 // FALCON_REPORT=1 in args.txt: all the game prints, to the PC that connects to port 17492 (send_3ds.ps1), from the start of the run; what one PC
 // was sent the next does not get. Off without it: the log is nobody else's business.
 void report(void*) {
@@ -299,6 +315,8 @@ int main(int argc, char** argv) {
     std::set_terminate(onTerminate);
     std::signal(SIGABRT, [](int) { died("abort()"); });
     for (const char* folder : {"sdmc:/3ds", kFolder}) mkdir(folder, 0777);
+    std::remove(at("game_before.txt").c_str());
+    std::rename(at("game.txt").c_str(), at("game_before.txt").c_str());  // (the last run's: reportBefore)
     g_out = std::fopen(at("game.txt").c_str(), "w");
     teeStdout();
     struct stat info;
@@ -360,6 +378,7 @@ int main(int argc, char** argv) {
             const std::lock_guard lock(g_reportMutex);
             std::string().swap(g_report);
         }
+        if (g_reporting) reportBefore();
         if (g_reporting) threadCreate(report, nullptr, 16 * 1024, falcon::n3ds::kGamePriority, 0, true);
         svcSetThreadPriority(CUR_THREAD_HANDLE, falcon::n3ds::kMainPriority);
         code = play(args);

@@ -257,7 +257,7 @@ void SelectWorldScreen::pollScan() {
         levels_.clear();
         for (LevelSummary& summary : *result) levels_.push_back(std::make_shared<const LevelSummary>(std::move(summary)));
         loaded_ = true;
-        if (levels_.empty()) {
+        if (levels_.empty() && !(consoleStyle && tab_ == 1)) {  // (the Create tab is where that leads: it stays)
             // No worlds at all: like the game, go straight to Create New World. Cancelling it leaves for the
             // title screen (this screen is replaced, not kept underneath); making a world plays it.
             navigator_.pop();
