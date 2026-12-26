@@ -26,7 +26,7 @@ std::optional<std::array<int, 3>> GameSession::bedHead(int x, int y, int z) cons
     return std::array<int, 3>{x + step[0], y, z + step[1]};
 }
 
-// BedBlock.use and ServerPlayer.startSleepInBed: not in the Overworld the bed blows up (5, with fire); too far (3 blocks across, 2 up or
+// BedBlock.use and ServerPlayer.startSleepInBed: not in the Overworld the bed blows up (5, with fire); with a villager in it that is turned out; too far (3 blocks across, 2 up or
 // down from the head) it says so; else it becomes the respawn point, and then, at night or in a thunderstorm with no monster within 8
 // blocks (5 up and down), the player lies down. True when the click was the bed's.
 bool GameSession::useBed(int x, int y, int z) {
@@ -47,8 +47,17 @@ bool GameSession::useBed(int x, int y, int z) {
         if (physics_) physics_->explode(hx + 0.5, hy + 0.5, hz + 0.5, 5.0f);
         return true;
     }
+    if (const Block b = renderer_.level().block(hx, hy, hz); registry_->get(b, "occupied") == "true") {
+        // AbstractBedBlock.useWithoutItem: a click turns the villager out, no more; with none in it the bed is somebody else's.
+        if (!mobSim_ || !mobSim_->wakeVillagerIn(*head)) {
+            // (its sleeper died in it or is gone, which vanilla frees it for: nobody else sleeps in a world of one's own)
+            setBlock(hx, hy, hz, registry_->with(b, "occupied", "false"));
+            setActionBar(text("block.minecraft.bed.occupied"));
+        }
+        return true;
+    }
     if (!creative() && (std::abs(player_.x - (hx + 0.5)) > 3.5 || std::abs(player_.z - (hz + 0.5)) > 3.5 || std::abs(player_.y - hy) > 2.5)) {
-        addChatMessage(text("block.minecraft.bed.too_far_away"));
+        setActionBar(text("block.minecraft.bed.too_far_away"));
         return true;
     }
     if (!straw) {
@@ -58,14 +67,14 @@ bool GameSession::useBed(int x, int y, int z) {
     }
     const float dark = (timeline_ ? timeline_->darkSteps(static_cast<double>(dayTime_)) : daycycle::sky(static_cast<double>(dayTime_)).darkSteps);
     if (dark < 4.0f && !weather_.thundering) {  // Level.isBrightOutside
-        addChatMessage(text("block.minecraft.bed.no_sleep"));
+        setActionBar(text("block.minecraft.bed.no_sleep"));
         return true;
     }
     if (!creative() && mobSim_) {
         for (const Mob& m : mobSim_->mobs()) {
             if (m.dead() || m.species->kind != MobKind::Hostile) continue;
             if (std::abs(m.x - (hx + 0.5)) <= 8.5 && std::abs(m.y - hy) <= 5.0 && std::abs(m.z - (hz + 0.5)) <= 8.5) {
-                addChatMessage(text("block.minecraft.bed.not_safe"));
+                setActionBar(text("block.minecraft.bed.not_safe"));
                 return true;
             }
         }

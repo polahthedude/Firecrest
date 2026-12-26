@@ -289,6 +289,7 @@ void ConsoleInterfaceScreen::addOptions() {
             [&o](int v) { o.menuBackgroundBlurriness = v; }));
     }
     addHeader("HUD");
+    addBig(optionToggle("Animated Character", &GameOptions::animatedCharacter));
     addBig(makeChoice("options.attackIndicator", {"options.off", "options.attack.crosshair", "options.attack.hotbar"}, static_cast<int>(o.attackIndicator), kBigWidth,
                       [&o](int i) { o.attackIndicator = static_cast<AttackIndicator>(i); }));
     addBig(makeDisplayTime());

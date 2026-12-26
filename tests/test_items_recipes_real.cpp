@@ -307,6 +307,8 @@ void test_item_registry_and_recipes_real(const std::filesystem::path& dataDir) {
     CHECK(get("diamond_pickaxe").toolRules.size() == 2 && get("diamond_pickaxe").toolRules[1].blocks == "#minecraft:mineable/pickaxe" &&
           get("diamond_pickaxe").toolRules[1].hasSpeed && std::abs(get("diamond_pickaxe").toolRules[1].speed - 8.0f) < 1e-5f);
     CHECK(get("diamond_sword").toolDamagePerBlock == 2 && get("diamond_sword").maxDamage == 1561);
+    for (const char* weapon : {"wooden_sword", "copper_sword", "netherite_sword", "mace", "trident"}) CHECK(!get(weapon).breaksInCreative());
+    for (const char* other : {"diamond_axe", "diamond_pickaxe", "iron_spear", "bow", "stick", "shears", "stone"}) CHECK(get(other).breaksInCreative());
     CHECK(get("apple").food && get("apple").food->nutrition == 4 && std::abs(get("apple").food->saturation - 2.4f) < 1e-5f && !get("apple").food->canAlwaysEat);
     CHECK(get("golden_apple").food && get("golden_apple").food->canAlwaysEat && get("stone").food == std::nullopt);
     CHECK(std::abs(get("iron_chestplate").armor - 6.0f) < 1e-5f && get("iron_chestplate").armorSlot == EquipSlot::Chest &&

@@ -9,6 +9,8 @@
 #include "falcon/net/remote_looks.hpp"
 #include "falcon/render/keyframe_animation.hpp"
 #include "falcon/render/mob_pose.hpp"
+#include "falcon/render/stereo.hpp"
+#include "falcon/world/raycast.hpp"
 #include "falcon/text/styled_text.hpp"
 #include "game_session_internal.hpp"
 
@@ -554,6 +556,40 @@ void GameSession::findEndPortals() {
     }
 }
 
+// In 3D (the 3DS): how near the nearest thing in view is, up to a block, for where the two eyes' pictures meet (stereo.hpp).
+// ponytail: 15 rays over the picture and the mobs' boxes; a thin post between two rays, or a boat, is not seen until it is in the way of one.
+void GameSession::measureNearest(const Camera& cam) {
+    const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(), seconds = std::clamp(now - std::exchange(nearestAt_, now), 0.0, 1.0);
+    if (frustumMargin <= 0.0f || !ready_) return;
+    const auto f = cam.look.forward();
+    const double yaw = static_cast<double>(cam.look.yaw) * 0.017453292519943295;
+    const std::array<double, 3> right = {-std::cos(yaw), 0.0, -std::sin(yaw)};
+    const std::array<double, 3> up = {right[1] * f[2] - right[2] * f[1], right[2] * f[0] - right[0] * f[2], right[0] * f[1] - right[1] * f[0]};
+    const double tall = std::tan(static_cast<double>(cam.fov) * 0.5 * 0.017453292519943295), wide = tall * static_cast<double>(lastAspect_);
+    const std::array<double, 3> eye = {cam.x, cam.y, cam.z};
+    double nearest = kNearestMost;
+    for (int row = -1; row <= 1; ++row) {
+        for (int column = -2; column <= 2; ++column) {
+            std::array<double, 3> way{};
+            for (std::size_t a = 0; a < 3; ++a) way[a] = f[a] + right[a] * wide * column * 0.475 + up[a] * tall * row * 0.95;
+            const double length = std::sqrt(way[0] * way[0] + way[1] * way[1] + way[2] * way[2]);
+            for (double& a : way) a /= length;
+            if (const auto hit = raycastBlocks(renderer_.level(), eye, way, nearest * length)) nearest = std::min(nearest, hit->distance / length);
+        }
+    }
+    if (mobSim_) {
+        for (const Mob& m : mobSim_->mobs()) {
+            if (m.id == mount_ || std::abs(m.x - eye[0]) > 4.0 || std::abs(m.z - eye[2]) > 4.0 || std::abs(m.y - eye[1]) > 6.0) continue;
+            const double half = static_cast<double>(m.width) * 0.5;
+            const std::array<double, 3> to = {std::clamp(eye[0], m.x - half, m.x + half) - eye[0], std::clamp(eye[1], m.y, m.y + static_cast<double>(m.height)) - eye[1],
+                                              std::clamp(eye[2], m.z - half, m.z + half) - eye[2]};
+            const double ahead = to[0] * f[0] + to[1] * f[1] + to[2] * f[2], aside = std::abs(to[0] * right[0] + to[2] * right[2]);
+            if (ahead > 0.0 && aside <= ahead * wide) nearest = std::min(nearest, ahead);
+        }
+    }
+    stereo.nearest = nearestLater(stereo.nearest, static_cast<float>(nearest), static_cast<float>(seconds));
+}
+
 void GameSession::renderWorld(int framebufferWidth, int framebufferHeight) {
     const FramePart part(FramePart::kModels);
     SlowSteps steps;
@@ -566,6 +602,7 @@ void GameSession::renderWorld(int framebufferWidth, int framebufferHeight) {
         w.lastDeath = lastDeath_, w.lastDeathDimension = lastDeathDimension_;
     }
     if (framebufferWidth > 0 && framebufferHeight > 0) lastAspect_ = static_cast<float>(framebufferWidth) / static_cast<float>(framebufferHeight);
+    measureNearest(cam);
     // A torch (or any light-giving block) in the hand lights the blocks round the player while it is held.
     // (the main hand or the offhand: either one lights the way)
     const int carried = ready_ && info_.gameType != 3 && services_.options.dynamicLights ? std::max(carriedLightLevel(inventory_.selectedItem()), carriedLightLevel(inventory_.offhand())) : 0;
@@ -880,7 +917,9 @@ void GameSession::renderWorld(int framebufferWidth, int framebufferHeight) {
         wearOwnSkin(worn);
         const Texture2D* const skin = worn.customSkin != nullptr ? worn.customSkin : body_ ? &body_->skinTexture(worn.skin) : nullptr;
         hand_.setSkin(skin, worn.customSkin != nullptr ? worn.customSlim : worn.skin >= 0 && worn.skin < 9);
+        stereo.hand = true;
         hand_.render(renderer_, frame);
+        stereo.hand = false;
         steps.done("models: hand");
     }
     drew("hand");
@@ -1236,6 +1275,8 @@ void GameSession::renderToasts(GuiGraphics& g, int guiWidth, double nowMillis) {
 }
 
 void GameSession::renderHud(GuiGraphics& g, int guiWidth, int guiHeight, bool chatFocused) {
+    chatFocused = chatFocused || chatOpen;
+    const bool onlyChat = consoleStyle && (chatFocused || sleeping());  // (LCE puts the rest of the HUD away while one types, and in bed)
     renderEffects(g, guiWidth);
     chatFont_ = &g.font();  // so a sent message can be word-wrapped
     if (!ready_) return;  // the loading screen (renderLoading) takes the place of the HUD until the world is ready
@@ -1264,7 +1305,7 @@ void GameSession::renderHud(GuiGraphics& g, int guiWidth, int guiHeight, bool ch
     drawTotem(g, screenWidth, screenHeight);
     drawSleepOverlay(g, screenWidth, screenHeight);
     drawSpyglassOverlay(g, screenWidth, screenHeight);
-    if (!hudHidden_ && !usingSpyglass_) {
+    if (!hudHidden_ && !usingSpyglass_ && !onlyChat) {
         // Crosshair: 15x15 in the middle (only in first person), or where the Wii Remote points.
         if (aimsFree()) {
             const int ax = static_cast<int>(std::floor((aimX + 1.0) * 0.5 * screenWidth)), ay = static_cast<int>(std::floor((aimY + 1.0) * 0.5 * screenHeight));
@@ -1277,9 +1318,9 @@ void GameSession::renderHud(GuiGraphics& g, int guiWidth, int guiHeight, bool ch
         drawNameTags(g, screenWidth, screenHeight, camera());
     }
     g.endWholeScreen();
-    if (consoleStyle && services_.options.controlHints && !hudHidden_ && !secondScreen.menu) {  // LCE: what the buttons do, under the hotbar
+    if (consoleStyle && services_.options.controlHints && !hudHidden_ && !secondScreen.menu && !onlyChat) {  // LCE: what the buttons do, under the hotbar
         refreshHints();
-        if (!chatFocused) drawConsolePrompts(g, hints_, guiWidth, guiHeight, controlSettings.scheme == ControlScheme::Classic);
+        drawConsolePrompts(g, hints_, guiWidth, guiHeight, controlSettings.scheme == ControlScheme::Classic);
         guiHeight -= kConsolePromptRow;
     }
     drawBossBar(g, guiWidth, guiHeight);
@@ -1289,7 +1330,8 @@ void GameSession::renderHud(GuiGraphics& g, int guiWidth, int guiHeight, bool ch
     }
 
     // F1 hides the crosshair and the hotbar (the debug screen stays, which is what people take screenshots with).
-    if (!hudHidden_ && !usingSpyglass_) {
+    if (!hudHidden_ && !usingSpyglass_ && !onlyChat) {
+        if (!showDebug_) drawCornerFigure(g);
         if (info_.gameType != 3) drawHotbar(g, guiWidth, guiHeight);  // (a spectator has no hotbar: no inventory)
         // (Hud.nextContextualInfoState: the locator bar takes the experience bar's place while there is something on it, but not just after experience came)
         if (vitals_.progress != progressSeen_) progressSeen_ = vitals_.progress, progressAt_ = playerAgeTicks_;
@@ -1324,6 +1366,7 @@ void GameSession::renderHud(GuiGraphics& g, int guiWidth, int guiHeight, bool ch
     if (!hudHidden_) renderTitles(g, guiWidth, guiHeight);
 
     // The chat: faded on the HUD, full and scrollable when its screen is open (F1 hides it unless it is open).
+    if (consoleStyle) chat_.bottomMargin = onlyChat && !sleeping() ? 4 : secondScreen.there() ? 28 : survivalBars() ? 62 : 48;
     if (!hudHidden_ || chatFocused) chat_.render(g, guiWidth, guiHeight, services_.options, chatFocused);
 }
 

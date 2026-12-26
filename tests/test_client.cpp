@@ -17,6 +17,7 @@ int main() {
     test_entity_model_index();
     test_free_spans();
     test_level_find();
+    test_stereo();
     test_resource_location();
     test_gui_scale();
     test_title_layout();

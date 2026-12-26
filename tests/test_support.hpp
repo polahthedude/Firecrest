@@ -217,6 +217,7 @@ void test_section_edits();
 void test_entity_model_index();
 void test_free_spans();
 void test_level_find();
+void test_stereo();
 void test_water_fog();
 void test_resource_location();
 void test_gui_scale();

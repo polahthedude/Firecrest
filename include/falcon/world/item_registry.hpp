@@ -89,6 +89,9 @@ struct ItemType {
     [[nodiscard]] float attackSpeed() const { return 4.0f + attackSpeedBonus; }
     [[nodiscard]] bool isDamageable() const { return maxDamage > 0; }
     [[nodiscard]] bool isBlockItem() const { return blockIndex >= 0; }
+    // tool.can_destroy_blocks_in_creative: not with a sword, a mace or a trident. ponytail: told by damage_per_block, which is 2 for just those nine in 26.4.1
+    // (the reports of all items, 2026-12-26), so that the item cache the consoles have on their cards stays good; a flag of its own when that changes.
+    [[nodiscard]] bool breaksInCreative() const { return !isTool || toolDamagePerBlock != 2; }
 };
 
 class ItemRegistry {

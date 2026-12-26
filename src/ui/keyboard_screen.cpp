@@ -1,5 +1,6 @@
 #include "falcon/ui/keyboard_screen.hpp"
 
+#include "falcon/platform/second_screen.hpp"
 #include "falcon/util/text_util.hpp"
 
 #include <algorithm>
@@ -62,23 +63,26 @@ bool KeyboardScreen::mouseScrolled(double x, double y, double dy) {
     return true;
 }
 
+bool KeyboardScreen::open() const { return target_.behind && !secondScreen.menu; }
+
 void KeyboardScreen::init() {
-    const int h = 22 + 20 + 5 * kRowStep + 6;
+    head_ = open() ? 7 : 42;
+    const int h = head_ + 5 * kRowStep + 6;
     words_ = target_.words ? target_.words() : std::vector<std::string>();
     note_ = target_.note ? target_.note() : std::string();
     if (firstWord_ >= words_.size()) firstWord_ = 0;
     const bool withWords = !words_.empty() || !note_.empty();
     const int room = target_.words ? kWordsH : 0;
-    keysTop_ = std::max(4, (height_ - h - room) / 2 - (room > 0 ? 0 : 10)) + room;
+    keysTop_ = open() ? height_ - h - 1 : std::max(4, (height_ - h - room) / 2 - (room > 0 ? 0 : 10)) + room;
     panel_ = {width_ / 2 - kPanelW / 2, keysTop_ - (withWords ? kWordsH : 0), kPanelW, h + (withWords ? kWordsH : 0)};
-    const int left = panel_.x + 8, top = keysTop_ + 42;
+    const int left = panel_.x + 8, top = keysTop_ + head_;
     wordButtons_.clear();
     constexpr std::size_t kPlaces = kWordColumns * kWordRows;
     const bool more = words_.size() > kPlaces;
     const std::size_t shown = std::min(words_.size() - firstWord_, more ? kPlaces - 1 : kPlaces);
     const auto place = [&](std::size_t i) {
         const int w = (kPanelW - 16) / kWordColumns, at = static_cast<int>(i);
-        return Rect{left + at % kWordColumns * w, keysTop_ + 38 - kWordsH + at / kWordColumns * kWordH, w - 1, kWordH - 1};
+        return Rect{left + at % kWordColumns * w, keysTop_ + head_ - 4 - kWordsH + at / kWordColumns * kWordH, w - 1, kWordH - 1};
     };
     for (std::size_t i = 0; i < shown; ++i) {
         const std::size_t index = firstWord_ + i;
@@ -131,14 +135,16 @@ bool KeyboardScreen::keyPressed(int key, int mods) {
 }
 
 void KeyboardScreen::render(GuiGraphics& graphics, int mouseX, int mouseY, const FrameTime& time) {
-    ui().drawBackdrop(graphics, width_, height_, time.deltaTicks);
+    constexpr int kBar = 18;
+    const int barTop = panel_.y - kBar - 3;
+    if (open()) target_.behind(graphics, width_, barTop);
+    else ui().drawBackdrop(graphics, width_, height_, time.deltaTicks);
     consolePanel(graphics, panel_.x, panel_.y, panel_.width, panel_.height);
     const std::string title = target_.title ? target_.title() : "Keyboard";
-    graphics.text(title, static_cast<float>(panel_.x + panel_.width / 2 - graphics.textWidth(title) / 2), static_cast<float>(panel_.y + 7), 0xFF404040u, false);
-    // The text, black on a grey-edged bar, the caret where it is.
-    const int bx = panel_.x + 8, by = panel_.y + 20, bw = panel_.width - 16;
-    graphics.fill(bx - 1, by - 1, bx + bw + 1, by + 15, 0xFFA0A0A0u);
-    graphics.fill(bx, by, bx + bw, by + 14, 0xFF000000u);
+    if (!open()) graphics.text(title, static_cast<float>(panel_.x + panel_.width / 2 - graphics.textWidth(title) / 2), static_cast<float>(panel_.y + 7), 0xFF404040u, false);
+    // The text on its bar, the caret where it is.
+    const int edge = consolePromptLeft(graphics, width_), bx = open() ? edge + 2 : panel_.x + 8, by = open() ? barTop + 2 : panel_.y + 20, bw = open() ? width_ - 2 * edge - 4 : panel_.width - 16;
+    consoleField(graphics, bx - 1, by - 1, bw + 2, kBar - 2, true);
     const std::vector<char32_t> chars = decodeUtf8(target_.text());
     const std::u32string text(chars.begin(), chars.end());
     const std::size_t caret = std::min(text.size(), target_.caret ? target_.caret() : text.size());
@@ -148,7 +154,10 @@ void KeyboardScreen::render(GuiGraphics& graphics, int mouseX, int mouseY, const
     graphics.text(before, static_cast<float>(bx + 3), static_cast<float>(by + 3), 0xFFFFFFFFu);
     const int caretX = bx + 3 + graphics.textWidth(before);
     graphics.text(after, static_cast<float>(caretX + 1), static_cast<float>(by + 3), 0xFFFFFFFFu);
-    if (static_cast<long long>(time.millis / 500.0) % 2 == 0) graphics.fill(caretX, by + 2, caretX + 1, by + 12, 0xFFFFFFFFu);
+    if (static_cast<long long>(time.millis / 500.0) % 2 == 0) {
+        if (after.empty()) graphics.text("_", static_cast<float>(caretX + 1), static_cast<float>(by + 3), 0xFFFFFFFFu);
+        else graphics.fill(caretX, by + 2, caretX + 1, by + 12, 0xFFFFFFFFu);
+    }
     Screen::render(graphics, mouseX, mouseY, time);
     // The words, over their buttons: dark bars (green when chosen); the line under them has the whole of a word that was cut.
     std::string note = note_;
@@ -165,7 +174,7 @@ void KeyboardScreen::render(GuiGraphics& graphics, int mouseX, int mouseY, const
             if (on && word == who) note = meaning;
         }
     }
-    if (!note.empty()) graphics.text(fitted(graphics, note, bw), static_cast<float>(bx), static_cast<float>(keysTop_ + 38 - kWordsH + kWordRows * kWordH + 2), 0xFF404040u, false);
+    if (!note.empty()) graphics.text(fitted(graphics, note, bw), static_cast<float>(bx), static_cast<float>(keysTop_ + head_ - 4 - kWordsH + kWordRows * kWordH + 2), 0xFF404040u, false);
 }
 
 }  // namespace falcon

@@ -3,6 +3,7 @@
 #include "falcon/ui/touch_panel.hpp"
 #include "falcon/game/end_screen.hpp"
 #include "falcon/render/entity_model.hpp"
+#include "falcon/render/stereo.hpp"
 #include "falcon/util/free_spans.hpp"
 
 void test_client_identity() {
@@ -1124,4 +1125,25 @@ void test_level_find() {
         std::sort(found.begin(), found.end());
         CHECK(plain == found && plain.empty() == (wanted == 601));
     }
+}
+
+// The 3DS's 3D: whatever is nearest is about on the screen, the horizon 8 pixels behind it, and nothing far out of it.
+void test_stereo() {
+    using namespace falcon;
+    const auto pixels = [](const Stereo& s, float w) {
+        const auto line = stereoLine(s);
+        return 8.0f * (line[0] * w + line[1]) / w;
+    };
+    for (float nearest = kNearestLeast; nearest <= kNearestMost; nearest += 0.05f) {
+        const Stereo s{nearest, false};
+        CHECK(std::abs(pixels(s, nearest)) < 0.45f);
+        CHECK(std::abs(pixels(s, 16.0f) - 8.0f) < 1.0f / 3.0f && std::abs(pixels(s, 96.0f) - 8.0f) < 0.45f);
+        CHECK(pixels(s, 4.0f) > 5.5f && pixels(s, 4.0f) < pixels(s, 8.0f));
+    }
+    const Stereo hand{1.0f, true};
+    CHECK(pixels(hand, 0.35f) > -2.0f && pixels(hand, 1.2f) < 2.0f);
+    float now = kNearestMost;
+    for (int i = 0; i < 15; ++i) now = nearestLater(now, 0.0f, 1.0f / 60.0f);
+    CHECK(now < 0.3f && now >= kNearestLeast);  // (a quarter of a second to a wall)
+    CHECK(nearestLater(now, 1.0f, 1.0f / 60.0f) < 0.4f && nearestLater(now, 9.0f, 100.0f) <= kNearestMost);
 }

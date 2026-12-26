@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <vector>
 
@@ -23,6 +24,10 @@ struct Image {
 
 // Decodes PNG data (palette / grey / RGB / RGBA are all expanded to RGBA).
 [[nodiscard]] std::optional<Image> decodePng(const std::vector<unsigned char>& bytes);
+
+// A world's 64x64 picture (icon.png) from the middle square of a drawn frame. `read` gives (x, y, width, height) of it as RGBA with the lowest row first, as
+// OpenGL does: as many rows at a time as a quarter of a megabyte holds.
+[[nodiscard]] std::vector<unsigned char> worldIcon(int width, int height, const std::function<void(int, int, int, int, unsigned char*)>& read);
 
 bool writePng(const std::filesystem::path& file, int width, int height, const unsigned char* rgba);
 

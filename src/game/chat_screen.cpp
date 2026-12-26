@@ -26,7 +26,12 @@ ChatScreen::ChatScreen(ScreenNavigator& navigator, ScreenServices& services, std
     for (const char32_t cp : decodeUtf8(initial)) input_.push_back(cp);
     cursor_ = highlight_ = input_.size();
     draft_ = initial;
+    if (services_.session != nullptr) services_.session->chatOpen = !(inBed_ && consoleStyle);
     refreshCommand();
+}
+
+ChatScreen::~ChatScreen() {
+    if (services_.session != nullptr) services_.session->chatOpen = false;
 }
 
 void ChatScreen::init() {
@@ -84,14 +89,15 @@ void ChatScreen::follow(const std::string& click) {
 }
 
 bool ChatScreen::focusFirst() {
-    if (!consoleStyle || keyboardShown_) return Screen::focusFirst();
+    if (!consoleStyle || keyboardShown_ || inBed_) return Screen::focusFirst();  // (LCE's sleeper has a button to get up, and no chat)
     keyboardShown_ = true;
     navigator_.push(std::make_unique<KeyboardScreen>(navigator_, KeyboardTarget{
         [this](unsigned int c) { charTyped(c); },
         [this](int k, int m) { return k != 257 && keyPressed(k, m); },  // (not Enter: sending would close the keyboard's screen, not the chat)
         [this] { return encodeUtf8(input_); }, [this] { send(); }, [this] { onClose(); }, [this] { return cursor_; }, [this] { return std::string(!input_.empty() && input_[0] == U'/' ? "Command" : "Chat"); },
         [this] { return suggestions_.list; }, [this](std::size_t i) { pickSuggestion(i); }, [this] { return commandNote(); },
-        !input_.empty() && input_[0] == U'/' ? "Run" : "Send"}));
+        !input_.empty() && input_[0] == U'/' ? "Run" : "Send",
+        [this](GuiGraphics& g, int width, int height) { if (services_.session != nullptr) services_.session->renderHud(g, width, height, /*chatFocused=*/true); }}));
     return true;
 }
 
@@ -225,6 +231,7 @@ std::string ChatScreen::commandNote() const {
 
 bool ChatScreen::keyPressed(int key, int mods) {
     if (services_.session == nullptr) return true;
+    if (consoleStyle && inBed_) return Screen::keyPressed(key, mods);
     {  // the keys that edit the line (Ctrl+A / C / X / V, Backspace, Delete, the arrows, Home, End) are the game's EditBox
         TextSelection selection{cursor_, highlight_};
         bool textChanged = false;
@@ -332,8 +339,9 @@ void ChatScreen::render(GuiGraphics& g, int mouseX, int mouseY, const FrameTime&
         }
         relayout();
     }
-    if (services_.session != nullptr) services_.session->renderHud(g, width_, height_, /*chatFocused=*/true);
+    if (services_.session != nullptr) services_.session->renderHud(g, width_, height_, /*chatFocused=*/!(consoleStyle && inBed_));
     if (inBed_) Screen::render(g, mouseX, mouseY, time);
+    if (consoleStyle && inBed_) return;
 
     // The input box across the bottom, with the typed text and a blinking caret.
     const int boxTop = height_ - 14;

@@ -110,6 +110,18 @@ void testVillagerLife() {
         in.dayTime = 23999;
         for (int t = 0; t < 20; ++t) mobs.tick(in);
         LCHECK(mobs.find(id)->sleeping);
+        in.dayTime = 13000;  // a player's click on its bed turns it out; it lies down again five seconds later, but not while the player sleeps there
+        LCHECK(!mobs.wakeVillagerIn({5, 0, 0}) && mobs.find(id)->sleeping);
+        LCHECK(mobs.wakeVillagerIn({6, 0, 0}) && !mobs.find(id)->sleeping && occupied == 0);
+        LCHECK(!mobs.wakeVillagerIn({6, 0, 0}));
+        for (int t = 0; t < 95; ++t) mobs.tick(in);
+        LCHECK(!mobs.find(id)->sleeping);
+        in.playerSleeping = true, in.bedHead = {6, 0, 0};
+        for (int t = 0; t < 40; ++t) mobs.tick(in);
+        LCHECK(!mobs.find(id)->sleeping);
+        in.playerSleeping = false;
+        for (int t = 0; t < 40 && !mobs.find(id)->sleeping; ++t) mobs.tick(in);
+        LCHECK(mobs.find(id)->sleeping && occupied == 1);
         in.dayTime = 1000;
         mobs.tick(in);
         LCHECK(!mobs.find(id)->sleeping && occupied == 0);

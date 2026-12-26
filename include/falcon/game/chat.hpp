@@ -25,6 +25,7 @@ public:
     [[nodiscard]] static int heightUnfocused(const GameOptions& o) { return static_cast<int>(o.chatHeightUnfocused * 160.0 + 20.0); }
 
     static constexpr int kBottomMargin = 40;  // the chat's lowest line sits this far above the bottom
+    int bottomMargin = kBottomMargin;         // (the console look's, over the hotbar and the bars: GameSession::renderHud)
     static constexpr int kIndent = 4;
     static constexpr std::size_t kMaxLines = 100;
     static constexpr std::size_t kMaxSentHistory = 100;
@@ -72,7 +73,9 @@ private:
         int addedClock = 0;
     };
     void wrap(const Message& message, const Font& font);
-    [[nodiscard]] static int wrapWidth(const GameOptions& options);
+    [[nodiscard]] int wrapWidth(const GameOptions& options) const;
+    [[nodiscard]] int indent() const { return acrossScreen_ > 0 ? left_ : kIndent; }
+    int acrossScreen_ = 0, left_ = kIndent;  // the console look: its lines are bands from edge to edge of the screen, their words begin where the prompts do
     std::deque<Message> messages_;       // as they came: the lines are made again when the chat's width changes
     int wrappedAt_ = 0;                  // the width the lines are for
     std::deque<StyledText> queue_;       // the ones that wait (Chat Delay)

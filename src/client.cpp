@@ -76,6 +76,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <random>
 #include <sstream>
@@ -608,6 +609,8 @@ int Client::run() {
     std::optional<std::string> serverToJoin = options_.connect;
     std::optional<std::map<std::string, net::Bytes>> cookies;  // what the last server asked to be kept for the one it sends the player to
     bool quitWorldRequested = false;
+    bool savingShown = false;              // the console look: the frame that says the world is being saved is up, the next one leaves it
+    std::optional<double> iconDue;         // when the world's picture is taken (icon.png), for one that has none
     const int reopenSeconds = std::getenv("FALCON_TEST_REOPEN") ? std::atoi(std::getenv("FALCON_TEST_REOPEN")) : 0;
     std::optional<std::chrono::steady_clock::time_point> readySince;
     std::vector<std::string> pendingEdits = options_.edits;
@@ -939,8 +942,11 @@ int Client::run() {
         serverPacks.update();
 
         // Leaving a world: close every screen above the title, then let the world go (its GL objects with it).
-        if (quitWorldRequested) {
-            quitWorldRequested = false;
+        if (quitWorldRequested && consoleStyle && session != nullptr && session->ready() && !session->isRemote() && !savingShown) {
+            savingShown = true;
+        } else if (static const bool held = std::getenv("FALCON_TEST_SAVING") != nullptr; quitWorldRequested && !(held && savingShown)) {  // (held: that frame stays, for a picture of it)
+            quitWorldRequested = savingShown = false;
+            iconDue.reset();
             leftWorld = !cookies;  // (sent on to another server, a --capture run goes on)
             (void)navigator.apply(screens);  // (a question whose answer was to leave closes now, not the screen that comes next)
             while (screens.size() > 1) screens.pop_back();
@@ -1050,7 +1056,7 @@ int Client::run() {
                     session = std::make_unique<GameSession>(services, resources, window, *levelInfo, preparing.get());
                     falcon::log::line("the world's session made in %.0f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - made).count());  // (a frame that long)
                     services.session = session.get();
-                    session->setSavingEnabled(!options_.capturePath && !options_.benchmark);  // (a test run leaves the world as it found it)
+                    session->setSavingEnabled((!options_.capturePath && !options_.benchmark) || std::getenv("FALCON_SAVE") != nullptr);  // (a test run leaves the world as it found it)
                     music.setSituation(levelInfo->gameType == 1 ? MusicManager::Situation::Creative : MusicManager::Situation::Survival);
                     if (options_.camera) {
                         const auto& c = *options_.camera;
@@ -1382,6 +1388,24 @@ int Client::run() {
             static unsigned skipped = 0;
             if (skipped++ % 60 == 0) falcon::log::line("out of memory while drawing the world: frame skipped (%u so far)\n", skipped);
         }
+        // GameRenderer.takeAutoScreenshot: a world that has no picture gets one, of the view alone, once some of it is there to see; or as it is left.
+        if (session != nullptr && session->ready()) {
+            if (!iconDue) iconDue = millis + 20000.0;
+            if (millis >= *iconDue || savingShown) {
+                iconDue = std::numeric_limits<double>::infinity();
+                const std::filesystem::path file = session->iconPath();
+                std::error_code ignored;
+                if (!file.empty() && !std::filesystem::exists(file, ignored)) try {
+                    const auto began = std::chrono::steady_clock::now();
+                    gl::PixelStorei(gl::PACK_ALIGNMENT, 1);
+                    const auto icon = worldIcon(fbW, fbH, [](int x, int y, int w, int h, unsigned char* out) { gl::ReadPixels(x, y, w, h, gl::RGBA, gl::UNSIGNED_BYTE, out); });
+                    const bool saved = writePng(file, 64, 64, icon.data());
+                    falcon::log::line("the world's picture %s (%d ms)\n", saved ? "taken" : "could not be written", static_cast<int>(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count()));
+                } catch (const std::bad_alloc&) {
+                    falcon::log::line("no memory for the world's picture\n");  // (tried again the next time the world is opened)
+                }
+            }
+        }
         std::optional<FramePart> guiPart(std::in_place, FramePart::kGui);
         guiRenderer.begin(fbW, fbH, guiScale);
         graphics.wantsSmallText = gameOptions.smallText;
@@ -1418,6 +1442,12 @@ int Client::run() {
             panorama.render(graphics, turn);
             graphics.fillScreen(0x80000000u);
         };
+        if (savingShown) {
+            graphics.fillScreen(0x80000000u);
+            drawConsoleLoading(graphics, firstWidth, firstHeight, "Preparing to Save Level", "", 0.0f);
+            guiRenderer.end();
+            panelFresh = true;
+        } else {
         const bool below = secondScreen.menu;
         if (below) {  // the first screen is done with before the menu is drawn on the second
             if (session != nullptr) {
@@ -1473,6 +1503,7 @@ int Client::run() {
                 secondScreen.drawOn(false);
                 panelFresh = true;
             }
+        }
         }
         } catch (const std::bad_alloc&) {
             if (secondScreen.there()) secondScreen.drawOn(false), panelFresh = true;

@@ -24,6 +24,7 @@
 // into what the GPU is reading is kept, on another thread than the drawing one, and done as the next frame opens.
 #include "c3d_gl.hpp"
 #include "falcon/gfx/gl.hpp"
+#include "falcon/render/stereo.hpp"
 #include "falcon/util/frame_parts.hpp"
 
 #include "basic_shbin.h"
@@ -85,6 +86,7 @@ struct Frame {
     std::size_t shared = 0;              // not 0: that many of the top's first entries are drawn once for both eyes (shareWithBothEyes)
     std::vector<std::pair<std::size_t, const char*>> marks;  // of the top's list: where each part named by gpuPart ends (one frame in 32)
     float eye = 0.0f;                    // how far each eye's picture is moved (0: one picture for both)
+    int depth = 0;                       // how far the 3D slider is up, 0 to kEyesApart
 };
 constexpr u32 kFrames = 3;  // one being made, and up to two sent: a frame with a game tick in it takes twice as long to make as the next, which then need not wait
 Frame ring[kFrames];
@@ -180,18 +182,28 @@ void runLists(int eye, std::initializer_list<std::span<const gxCmdEntry_s>> part
     waitForLists();
 }
 // The picture just made to a screen's memory that is not shown: once the last one put there has taken its place (at a retrace).
-void toScreen(Screen screen, gfx3dSide_t side, void* from = nullptr) {
+// `along`: moved by so many (up to 7) of the turned screen's columns, for the 3D slider (sliderDepth); the ends show what was there unmoved.
+void toScreen(Screen screen, gfx3dSide_t side, void* from = nullptr, int along = 0) {
     const gfxScreen_t out = screen == Screen::Top ? GFX_TOP : GFX_BOTTOM;
     while (gspIsPresentPending(out)) out == GFX_TOP ? gspWaitForVBlank0() : gspWaitForVBlank1();
     const C3D_FrameBuf& f = targets[static_cast<int>(screen)]->frameBuf;
-    const u32 size = GX_BUFFER_DIM(static_cast<u32>(f.width), static_cast<u32>(f.height));
     constexpr u32 kToScreen = GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) | GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) |
                               GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8) | GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO);
-    const gxCmdEntry_s copy = {{0x01000103, reinterpret_cast<u32>(from != nullptr ? from : f.colorBuf), reinterpret_cast<u32>(gfxGetFramebuffer(out, side, nullptr, nullptr)), size, size, kToScreen, 0, 0}};
+    const u32 picture = reinterpret_cast<u32>(from != nullptr ? from : f.colorBuf), shown = reinterpret_cast<u32>(gfxGetFramebuffer(out, side, nullptr, nullptr));
+    const auto copy = [&](int first, int to, int columns) {  // (from every 8th column, 8 at a time, and no fewer than 64: the console's own rules)
+        const u32 part = GX_BUFFER_DIM(static_cast<u32>(f.width), static_cast<u32>(columns));
+        const gxCmdEntry_s e = {{0x01000103, picture + static_cast<u32>(first * f.width * 4), shown + static_cast<u32>(to * f.width * 3), part, part, kToScreen, 0, 0}};
+        gxCmdQueueAdd(&gxQueue, &e);
+    };
     gxCmdQueueStop(&gxQueue);
     gxCmdQueueClear(&gxQueue);
     LightEvent_Clear(&listsDone);
-    gxCmdQueueAdd(&gxQueue, &copy);
+    if (along == 0) {
+        copy(0, 0, f.height);
+    } else {
+        copy(0, 0, 64), copy(f.height - 64, f.height - 64, 64);
+        copy(along > 0 ? 0 : 8, along > 0 ? along : 8 + along, f.height - 8);
+    }
     gxCmdQueueRun(&gxQueue);
     waitForLists();
 }
@@ -286,15 +298,16 @@ void presenter(void*) {
             } else {
                 inParts(both ? 0 : 2, 0);
             }
-            toScreen(Screen::Top, GFX_LEFT);
+            const int together = both ? kEyesApart - f.depth : 0;  // (columns the two pictures are moved towards each other)
+            toScreen(Screen::Top, GFX_LEFT, nullptr, together / 2);
             lastWasRight = both && f.shared != 0;
             if (lastWasRight) {
                 turnToRightEye(all.subspan(f.shared), again);
                 eyeParts[3] += drawn(1, {again});
-                toScreen(Screen::Top, GFX_RIGHT, reinterpret_cast<void*>(rightAt(0)));
+                toScreen(Screen::Top, GFX_RIGHT, reinterpret_cast<void*>(rightAt(0)), together / 2 - together);
             } else if (both) {
                 drawn(1, {all.subspan(f.copies)});
-                toScreen(Screen::Top, GFX_RIGHT);
+                toScreen(Screen::Top, GFX_RIGHT, nullptr, together / 2 - together);
             }
             gfxScreenSwapBuffers(GFX_TOP, both);
         }
@@ -389,6 +402,18 @@ void roomForADraw() {
 }
 
 void putWaiting();
+// How far the 3D slider is up, 0 to kEyesApart. The far world both eyes share is always kEyesApart columns apart (copiesOfFar), so the slider cannot
+// bring the eyes together: instead all that is nearer is drawn less far from it (setDeep), and at the end the two pictures are moved towards each other
+// (toScreen), which leaves what is flat on the screen where it was and everything else at that part of its depth.
+int sliderDepth() {
+    static const char* forced = std::getenv("FALCON_3D");  // (a test aid: 0 to 1 as the slider; less than 0 is the left eye in both, all the way up)
+    const float up = (forced != nullptr ? std::abs(std::strtof(forced, nullptr)) : osGet3DSliderState()) * static_cast<float>(kEyesApart);
+    static int now = 0;
+    if (up <= 0.0f) now = 0;
+    else if (now == 0 || std::abs(up - static_cast<float>(now)) > 0.7f) now = std::clamp(static_cast<int>(std::lround(up)), 1, kEyesApart);  // (0.7: resting between two steps it stays on one)
+    return now;
+}
+float eyeShift();
 void openFrame() {
     if (frameOpen) return;
     takeOut();
@@ -397,6 +422,8 @@ void openFrame() {
     Frame& f = frame();
     f.lists[0].clear(), f.lists[1].clear(), f.read.clear(), f.marks.clear();
     f.copies = f.shared = 0;
+    f.depth = sliderDepth();
+    f.eye = eyeRegister >= 0 ? eyeShift() : 0.0f;
     commandsFull = false;
     GPUCMD_SetBuffer(f.commands, (fewCommands() > 0 ? 64 * 1024 : kCommandBytes) / 4, 0);
     scratchBlock = scratchAt = 0;
@@ -405,13 +432,11 @@ void openFrame() {
     startList();
     putWaiting();
 }
-// How far the 3D slider asks each eye's picture to be moved, for what is far off, in halves of the screen's width.
+// How far each eye's picture is moved, for what is far off, in halves of the screen's width: as the shared picture has it, or not at all.
 float eyeShift() {
-    // (the slider only turns it on: the eyes are always as far apart as the shared picture has them)
-    static const char* forced = std::getenv("FALCON_3D");  // (a test aid: more than 0 is on; less than 0 is the left eye in both)
-    const float slider = forced != nullptr ? std::strtof(forced, nullptr) : osGet3DSliderState();
+    static const char* const forced = std::getenv("FALCON_3D");
     constexpr float kApart = static_cast<float>(kEyesApart) / static_cast<float>(kWidth);
-    return slider > 0.0f ? kApart : slider < 0.0f ? -kApart : 0.0f;
+    return frame().depth == 0 ? 0.0f : forced != nullptr && forced[0] == '-' ? -kApart : kApart;
 }
 void copyAtlas(std::vector<gxCmdEntry_s>& list);
 void closeFrame() {
@@ -431,7 +456,6 @@ void closeFrame() {
     if (waited >= 1.0f) unheld = 0;
     else if (++unheld % 4 == 0) svcSleepThread(1'000'000);
     waited = 0.0f;
-    frame().eye = eyeRegister >= 0 ? eyeShift() : 0.0f;
     GSPGPU_FlushDataCache(reinterpret_cast<void*>(__ctru_linear_heap), __ctru_linear_heap_size);
     sentFrame = frameNumber;
     LightEvent_Signal(&frameSent);
@@ -1202,13 +1226,20 @@ struct Clip {
     }
     void load(int uniform) const { std::copy_n(rows, 4, C3D_FVUnifWritePtr(GPU_VERTEX_SHADER, uniform, 4)); }
 };
-// What the 3D slider does to a draw (the shaders' `deep`): each corner is moved by eye * (x * w + y), w its distance. A thing a block away is on the
-// screen, what is nearer comes out of it. Flat things lie on it; the sky and the title's panorama are as far as can be.
-constexpr float kFlat[2] = {0.0f, 0.0f}, kFarOff[2] = {1.0f, 0.0f};
-// (what is 1 block off is on the screen, nearly; 1.05 and not 1, so that where the far world begins that is drawn as if endlessly far, once for both
-// eyes, the two are less than a third of a pixel apart)
-constexpr float kInWorld[2] = {1.05f, -1.0f};
-void setDeep(int uniform, const float* deep) { C3D_FVUnifSet(GPU_VERTEX_SHADER, uniform, deep[0], deep[1], 0.0f, 0.0f); }
+// What 3D does to a draw (the shaders' `deep`): each corner is moved by eye * (x * w + y), w its distance. Flat things lie on the screen, the sky and
+// the title's panorama are as far behind it as can be, and the world is between the two (stereo.hpp).
+using Deep = std::array<float, 2>;
+constexpr Deep kFlat{0.0f, 0.0f}, kFarOff{1.0f, 0.0f};
+Deep inWorld() { return falcon::stereoLine(falcon::stereo); }
+// With the slider part of the way up, that part of it, measured from what is far off (sliderDepth).
+Deep deepNow(const Deep& deep) {
+    const float part = static_cast<float>(frame().depth) / static_cast<float>(kEyesApart);
+    return {1.0f - part + part * deep[0], part * deep[1]};
+}
+void setDeep(int uniform, const Deep& deep) {
+    const Deep d = deepNow(deep);
+    C3D_FVUnifSet(GPU_VERTEX_SHADER, uniform, d[0], d[1], 0.0f, 0.0f);
+}
 bool isPerspective(const float* m) { return m[3] != 0.0f || m[7] != 0.0f || m[11] != 0.0f; }
 
 // A camera's depth is kept as the distance along its view (the PICA's w-buffer), in this many blocks: as fine far off as near, and what the GPU's
@@ -1400,7 +1431,7 @@ void count(int vertices) {
     roomForADraw();
 }
 
-void setBasic(const Clip& clip, const float* offset, const float uvScale[2], C3D_FVec colourScale, C3D_FVec shadeScale, C3D_FVec colourAdd, const float* deep = kFlat) {
+void setBasic(const Clip& clip, const float* offset, const float uvScale[2], C3D_FVec colourScale, C3D_FVec shadeScale, C3D_FVec colourAdd, const Deep& deep = kFlat) {
     C3D_BindProgram(&basicProgram);
     setDeep(basicDeep, deep);
     clip.load(basicClip);
@@ -1479,7 +1510,7 @@ void drawGui(int first, int n) {
     float scale[2];
     pictureTimesColour(usePicture(bound.flat[0], scale));
     useTexture(1, nullptr);
-    setBasic(Clip((*current)[kProjection]), nullptr, scale, all(colour.type == FLOAT ? 1.0f : 1.0f / 255.0f), kNone, kNone, isPerspective((*current)[kProjection]) ? kInWorld : kFlat);
+    setBasic(Clip((*current)[kProjection]), nullptr, scale, all(colour.type == FLOAT ? 1.0f : 1.0f / 255.0f), kNone, kNone, isPerspective((*current)[kProjection]) ? inWorld() : kFlat);
     alphaAbove((*current)[kCutoff][0]);
     noFog();
     C3D_DrawArrays(GPU_TRIANGLES, 0, n);
@@ -1499,7 +1530,7 @@ void drawPortal(int first, int n) {
     useTexture(0, &t), useTexture(1, nullptr);
     C3D_BindProgram(&cubeProgram);
     Clip(p[kProj]).load(cubeClip);
-    setDeep(cubeDeep, kInWorld);
+    setDeep(cubeDeep, inWorld());
     const float* const m = p[kPicture];
     for (int r = 0; r < 3; ++r) {
         const float by = r < 2 ? scale[r] : 1.0f;
@@ -1540,7 +1571,7 @@ void drawEntity(int first, int n) {
     }
     C3D_FVec colour = FVec4_New(tint[0] * light[0] * (1.0f - hurt), tint[1] * light[1] * (1.0f - hurt), tint[2] * light[2] * (1.0f - hurt), 0.0f);
     const C3D_FVec alpha = FVec4_New(0, 0, 0, 1);
-    setBasic(Clip(p[kProj]), p[kOffset], scale, kNone, shadeIsAlpha ? alpha : colour, shadeIsAlpha ? colour : alpha, isPerspective(p[kProj]) ? kInWorld : kFlat);
+    setBasic(Clip(p[kProj]), p[kOffset], scale, kNone, shadeIsAlpha ? alpha : colour, shadeIsAlpha ? colour : alpha, isPerspective(p[kProj]) ? inWorld() : kFlat);
     alphaAbove(shadeIsAlpha ? 0.0f : 0.1f);  // (a fade goes all the way to clear: the shader's cut is on the picture alone)
     const float* fog = p[kFog];
     const auto drawn = textures.find(bound.flat[0]);
@@ -1575,7 +1606,7 @@ void drawLines(GLenum mode, int first, int n) {
     noFog();
     if (mode == TRIANGLES) {
         if (useAttributes({0, 2}, static_cast<std::size_t>(first)) == nullptr) return;
-        setBasic(Clip(m), nullptr, one, all(1.0f), kNone, kNone, isPerspective(m) ? kInWorld : kFlat);
+        setBasic(Clip(m), nullptr, one, all(1.0f), kNone, kNone, isPerspective(m) ? inWorld() : kFlat);
         C3D_DrawArrays(GPU_TRIANGLES, 0, n);
         count(n);
         return;
@@ -1605,7 +1636,7 @@ void drawLines(GLenum mode, int first, int n) {
         }
     }
     C3D_CullFace(GPU_CULL_NONE);
-    setBasic(Clip(m), nullptr, one, all(1.0f / 255.0f), kNone, kNone, isPerspective(m) ? kInWorld : kFlat);
+    setBasic(Clip(m), nullptr, one, all(1.0f / 255.0f), kNone, kNone, isPerspective(m) ? inWorld() : kFlat);
     drawCorners(corners, n / 2);
 }
 
@@ -1615,7 +1646,7 @@ void drawCracks(int first, int n) {
     float scale[2];
     pictureTimesColour(usePicture(bound.flat[0], scale));
     useTexture(1, nullptr);
-    setBasic(Clip((*current)[kViewProj]), nullptr, scale, kNone, kNone, all(1.0f), kInWorld);
+    setBasic(Clip((*current)[kViewProj]), nullptr, scale, kNone, kNone, all(1.0f), inWorld());
     alphaAbove(0.01f);
     noFog();
     C3D_DrawArrays(GPU_TRIANGLES, 0, n);
@@ -1912,9 +1943,8 @@ void setSection(const Clip& clip, const std::array<float, 3>& at, bool deep, con
         rows[i].w += (rows[i].x * at[0] + rows[i].y * at[1] + rows[i].z * at[2]) * kSmall;
     }
     const C3D_FVec& w = rows[3];
-    const float* const move = farWorld ? kFarOff : kInWorld;
-    if (deep) C3D_FVUnifSet(GPU_VERTEX_SHADER, worldDeep, move[0] * w.x, move[0] * w.y, move[0] * w.z, move[0] * w.w + move[1]);
-    else C3D_FVUnifSet(GPU_VERTEX_SHADER, worldDeep, 0.0f, 0.0f, 0.0f, 0.0f);
+    const Deep move = deepNow(!deep ? kFlat : farWorld ? kFarOff : inWorld());
+    C3D_FVUnifSet(GPU_VERTEX_SHADER, worldDeep, move[0] * w.x, move[0] * w.y, move[0] * w.z, move[0] * w.w + move[1]);
     C3D_FVUnifSet(GPU_VERTEX_SHADER, worldPlace, at[0] * kSmall, at[1] * kSmall, at[2] * kSmall, 0.0f);
     // The fog as a plane: the distance grows nearly evenly over 16 blocks, once they are some way off.
     constexpr float kRound = 15.0f;  // (from its middle to its corners, 13.9, and what sticks out)
@@ -2161,6 +2191,18 @@ void APIENTRY readPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum
     waitForGpu();
     openFrame();
     figures = soFar;
+    // FALCON_SHOWN=left or right: that eye's picture as the screen gets it, moved as the 3D slider says (a test aid; it is the frame before this one).
+    if (static const char* const shown = std::getenv("FALCON_SHOWN"); shown != nullptr && drawnOn == Screen::Top) {
+        const u8* const screen = gfxGetFramebuffer(GFX_TOP, shown[0] == 'r' ? GFX_RIGHT : GFX_LEFT, nullptr, nullptr);
+        GSPGPU_InvalidateDataCache(screen, 400 * 240 * 3);
+        auto* p = static_cast<u8*>(out);
+        for (int row = y; row < y + height; ++row)
+            for (int column = x; column < x + width; ++column, p += 4) {
+                const u8* const c = screen + (column * 240 + row) * 3;
+                p[0] = c[2], p[1] = c[1], p[2] = c[0], p[3] = 255;
+            }
+        return;
+    }
     const C3D_FrameBuf& f = targets[static_cast<int>(drawnOn)]->frameBuf;
     void* const picture = drawnOn == Screen::Top && lastWasRight ? reinterpret_cast<void*>(rightAt(0)) : f.colorBuf;  // (3D: the eye drawn last)
     GSPGPU_InvalidateDataCache(picture, static_cast<u32>(f.width) * f.height * 4);
@@ -2225,7 +2267,7 @@ void startVideo(int& width, int& height) {
         for (const int k : {0, 1, 2, 0, 2, 3}) quadIndices[i++] = static_cast<u16>(q * 4 + k);
 }
 
-bool depthWanted() { return eyeRegister >= 0 && eyeShift() != 0.0f; }
+bool depthWanted() { return eyeRegister >= 0 && frame().depth != 0; }
 void shareWithBothEyes(bool begins) {
     const Locked l;
     stateChanged = true;

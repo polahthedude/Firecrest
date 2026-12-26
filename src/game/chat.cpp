@@ -2,6 +2,7 @@
 
 #include "falcon/text/font.hpp"
 #include "falcon/ui/gui_graphics.hpp"
+#include "falcon/ui/widgets.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -23,9 +24,10 @@ double scaleOf(const GameOptions& options) { return options.chatScale * static_c
 
 }  // namespace
 
-int ChatComponent::wrapWidth(const GameOptions& options) {
+int ChatComponent::wrapWidth(const GameOptions& options) const {
+    const double room = acrossScreen_ > 0 ? (acrossScreen_ - 2 * left_) * options.chatWidth : width(options);
     // (small text is a little wider than its scale says: its gaps are whole pixels)
-    return static_cast<int>(width(options) / std::max(0.05, scaleOf(options) * (smallText != 1.0f ? 1.15 : 1.0)));
+    return static_cast<int>(room / std::max(0.05, scaleOf(options) * (smallText != 1.0f ? 1.15 : 1.0)));
 }
 
 void ChatComponent::wrap(const Message& message, const Font& font) {
@@ -69,13 +71,13 @@ void ChatComponent::tick(const Font& font, const GameOptions& options) {
 std::string ChatComponent::clickAt(double x, double y, const Font& font, int guiHeight, const GameOptions& options) const {
     const double scale = scaleOf(options);
     if (scale <= 0.0 || options.chatVisibility == ChatVisibility::Hidden) return {};
-    const int bottom = static_cast<int>(std::floor((guiHeight - kBottomMargin) / scale));  // ponytail: the console look's small text has no pointer clicks worth the odd pixel
+    const int bottom = static_cast<int>(std::floor((guiHeight - bottomMargin) / scale));  // ponytail: the console look's small text has no pointer clicks worth the odd pixel
     x /= scale, y /= scale;
-    if (!queue_.empty() && y >= bottom && y < bottom + 9 && x >= 0 && x < width(options) / scale) return "queue";
+    if (!queue_.empty() && y >= bottom && y < bottom + 9 && x >= 0 && x < (acrossScreen_ > 0 ? acrossScreen_ : width(options)) / scale) return "queue";
     if (y >= bottom) return {};
     const int row = static_cast<int>((bottom - y) / lineHeight(options));
     if (row >= linesPerPage(options, true) || row + scrollPos_ >= static_cast<int>(lines_.size())) return {};
-    double at = kIndent;
+    double at = acrossScreen_ > 0 ? left_ / scale : kIndent;
     for (const TextSpan& span : lines_[lines_.size() - 1 - static_cast<std::size_t>(row + scrollPos_)].text) {
         const double end = at + font.width(span.text, span.bold);
         if (x >= at && x < end) return span.click;
@@ -98,7 +100,8 @@ void ChatComponent::remember(const std::string& sent) {
 }
 
 void ChatComponent::render(GuiGraphics& g, int guiWidth, int guiHeight, const GameOptions& options, bool focused) {
-    (void)guiWidth;
+    acrossScreen_ = consoleStyle ? guiWidth : 0;
+    left_ = std::max(kIndent, consolePromptLeft(g, guiWidth));
     if (const int now = wrapWidth(options); now != wrappedAt_) {  // (ChatComponent.rescaleChat)
         wrappedAt_ = now;
         lines_.clear();
@@ -115,8 +118,11 @@ void ChatComponent::render(GuiGraphics& g, int guiWidth, int guiHeight, const Ga
     const int shown = std::min(page, static_cast<int>(lines_.size()) - scrollPos_);
     const double textOpacity = options.chatOpacity * 0.9 + 0.1;
     const double bgOpacity = options.textBackgroundOpacity;
-    int anchorBottom = static_cast<int>(std::floor((guiHeight - kBottomMargin) / scale));
+    int anchorBottom = static_cast<int>(std::floor((guiHeight - bottomMargin) / scale));
     if (small) anchorBottom -= anchorBottom % 2;
+    const int from = acrossScreen_ > 0 ? -static_cast<int>(std::ceil(g.insetX() / scale)) : 0;
+    const int to = acrossScreen_ > 0 ? static_cast<int>(std::ceil((guiWidth + g.insetX()) / scale)) : w + 2 * kIndent;
+    const float textX = static_cast<float>(acrossScreen_ > 0 ? std::round(left_ / scale) : kIndent);
     g.pushPose();
     g.pose().scale(static_cast<float>(scale));
 
@@ -127,9 +133,9 @@ void ChatComponent::render(GuiGraphics& g, int guiWidth, int guiHeight, const Ga
         if (fade <= 0.01) continue;
         const int bottom = anchorBottom - high * i;
         const auto alpha = [](double a) { return static_cast<std::uint32_t>(std::clamp(a, 0.0, 1.0) * 255.0) << 24; };
-        g.fill(0, bottom - high, w + 2 * kIndent, bottom, alpha(fade * bgOpacity));
+        g.fill(from, bottom - high, to, bottom, alpha(fade * bgOpacity));
         // The line's colour runs, left to right, each with the message's current fade.
-        float x = static_cast<float>(kIndent);
+        float x = textX;
         for (const TextSpan& span : line.text) {
             const std::uint32_t rgb = span.hasColor ? span.rgb : 0xFFFFFFu;
             g.text(span.text, x, static_cast<float>(bottom - textUp), alpha(fade * textOpacity) | rgb, true, span.underlined, span.bold);
@@ -139,8 +145,8 @@ void ChatComponent::render(GuiGraphics& g, int guiWidth, int guiHeight, const Ga
 
     if (!queue_.empty() && queueText) {  // how many wait, under the last line
         const auto part = [](double a) { return static_cast<std::uint32_t>(std::clamp(a, 0.0, 1.0) * 255.0) << 24; };
-        g.fill(0, anchorBottom, w + 2 * kIndent, anchorBottom + 9, part(bgOpacity));
-        g.text(queueText(queue_.size()), static_cast<float>(kIndent), static_cast<float>(anchorBottom + 1), part(textOpacity * 0.5) | 0xFFFFFFu);
+        g.fill(from, anchorBottom, to, anchorBottom + 9, part(bgOpacity));
+        g.text(queueText(queue_.size()), textX, static_cast<float>(anchorBottom + 1), part(textOpacity * 0.5) | 0xFFFFFFu);
     }
 
     // The scrollbar, when the chat is open and there is more above the page.
@@ -152,7 +158,8 @@ void ChatComponent::render(GuiGraphics& g, int guiWidth, int guiHeight, const Ga
         const int range = pagePx - barHeight;
         const int maxScroll = std::max(1, static_cast<int>(lines_.size()) - page);
         const int barTop = top + range - range * scrollPos_ / maxScroll;
-        g.fill(w + kIndent, barTop, w + kIndent + 2, barTop + barHeight, 0x80CCCCCCu);
+        const int barX = acrossScreen_ > 0 ? static_cast<int>((guiWidth - left_ / 2) / scale) : w + kIndent;
+        g.fill(barX, barTop, barX + 2, barTop + barHeight, 0x80CCCCCCu);
     }
     g.popPose();
 }

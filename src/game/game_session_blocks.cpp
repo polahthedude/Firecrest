@@ -1204,7 +1204,9 @@ void GameSession::interactPass(double dt, bool active) {
         const bool kept = isMasterBlock(renderer_.level().block(target_->x, target_->y, target_->z)) && !remote_ && !canUseMasterBlocks();  // (GameMasterBlock: only a game master breaks one)
         if (target_->y > kMinY && !kept) {  // the floor of the world stays
             if (remote_) remote_->sendDig(net::kStartDestroy, target_->x, target_->y, target_->z, target_->face);
-            breakBlockAt(target_->x, target_->y, target_->z, false);
+            const ItemStack& held = inventory_.selectedItem();
+            if (held.isEmpty() || held.type().breaksInCreative()) breakBlockAt(target_->x, target_->y, target_->z, false);
+            else swingArm();  // (ItemStack.canDestroyBlock; a server is told all the same)
             target_ = raycastBlocks(renderer_.level(), eye, look, equipment().apply(Attribute::BlockReach, kReach));
         }
     }

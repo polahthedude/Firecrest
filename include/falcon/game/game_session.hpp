@@ -316,6 +316,7 @@ public:
     // The player in the inventory screens (the game's extractEntityInInventoryFollowsMouse): the player model in the box (x0, y0)-(x1, y1) of the
     // GUI, turned towards the mouse. `scale` is GUI units per block (30 in the survival inventory, 20 in the creative one).
     void drawPlayerPreview(GuiGraphics& g, int x0, int y0, int x1, int y1, float scale, float mouseX, float mouseY);
+    bool chatOpen = false;  // the chat's screen is (or its keyboard): the HUD shows the whole log, the console look's nothing else
     // The smithing table's armour stand, wearing (or holding) what is made.
     void drawSmithingStand(GuiGraphics& g, int x0, int y0, int x1, int y1, const ItemStack& result);
     [[nodiscard]] double ageTicks() const { return playerAgeTicks_ + partialTick_; }
@@ -455,6 +456,8 @@ public:
     bool save(bool aside = false);
     void endOpenBatches() { renderer_.endOpenBatches(); }  // (see WorldRenderer)
     void setSavingEnabled(bool enabled) { savingEnabled_ = enabled; }
+    // Where this world's picture goes; empty for a world that is not saved here (a server's, one only visited).
+    [[nodiscard]] std::filesystem::path iconPath() const { return savingEnabled_ && !remote_ && info_.madeByFalcon ? savePath_.parent_path() / "icon.png" : std::filesystem::path(); }
     [[nodiscard]] const WorldEdits& edits() const { return *edits_; }
 
     // ---- F5: the camera ----
@@ -1552,6 +1555,10 @@ private:
     std::filesystem::path savePath_;
     bool savingEnabled_ = true;
     double lastSaveTicks_ = 0.0;
+    void drawCornerFigure(GuiGraphics& g);
+    void measureNearest(const Camera& cam);
+    double nearestAt_ = 0.0;     // (seconds) when that was done last
+    double figureUntil_ = 0.0;  // (nowMillis) the figure in the corner is there until then
 #ifdef __3DS__
     PriorityPool saver_{1};  // (its own from the start: with no thread to be had the save stopped the game for seconds)
 #endif

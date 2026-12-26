@@ -21,6 +21,7 @@ struct KeyboardTarget {
     std::function<void(std::size_t)> pick;        // one of those words was chosen
     std::function<std::string()> note;            // a line under the words: what the command still wants, or its mistake
     std::string doneLabel = "Done";
+    std::function<void(GuiGraphics&, int, int)> behind;  // the chat: this (width, height) in the place of the dimmed world, over a bar across the screen and the keys at its foot
 };
 
 // The console look's on-screen keyboard (LCE's): opened by A on a text box (or by a sign or the chat), it types into its target.
@@ -49,6 +50,8 @@ private:
     bool shift_ = false;
     bool symbols_ = false;
     Rect panel_;
+    [[nodiscard]] bool open() const;  // laid out for `behind`
+    int head_ = 42;    // from there to the keys
     int keysTop_ = 0;  // where the text bar and the keys start: they stay there while the words come and go
     std::vector<std::string> words_;
     std::string note_;

@@ -108,9 +108,10 @@ const char* useHint(const HintState& s) {
 std::string controlHints(ControlScheme scheme, const HintState& s) {
     const bool usual = s.riding.empty() && !s.flying && !s.inWater;  // (what jump and sneak do then is the last thing to say)
     const char* const jump = jumpHint(s);
+    const bool creative = s.canMine && !s.crafting, onlyFights = creative && (s.item.ends_with("_sword") || s.item == "mace" || s.item == "trident");  // (ItemType::breaksInCreative)
     const bool glide = usual && s.canGlide && !s.gliding;
     const std::array<std::pair<PadAction, const char*>, 9> wanted = {{
-        {PadAction::Attack, !s.canMine ? nullptr : !s.mob.empty() ? "Hit" : s.block.empty() ? nullptr : "Mine"},
+        {PadAction::Attack, !s.canMine ? nullptr : !s.mob.empty() ? "Hit" : s.block.empty() || onlyFights ? nullptr : "Mine"},
         {PadAction::Use, s.canMine ? useHint(s) : nullptr},
         {PadAction::Jump, glide || !usual ? jump : nullptr},
         {PadAction::Sneak, usual ? nullptr : sneakHint(s)},

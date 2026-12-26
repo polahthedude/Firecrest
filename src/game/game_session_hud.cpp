@@ -79,6 +79,28 @@ void GameSession::drawPlayerPreview(GuiGraphics& g, int x0, int y0, int x1, int 
     });
 }
 
+// LCE's little figure in the top left corner: there while the player sprints, sneaks, swims, crawls, glides or flies, and for half a second after.
+// It moves as they do, turned a little to its left; its head turns with theirs.
+void GameSession::drawCornerFigure(GuiGraphics& g) {
+    if (!consoleStyle || !services_.options.animatedCharacter || !body_ || info_.gameType == 3 || sleeping()) return;
+    const double now = nowMillis();
+    const bool lying = player_.isFallFlying() || player_.isVisuallySwimming();
+    if (player_.sprinting || player_.sneaking || player_.flying || lying) figureUntil_ = now + 450.0;
+    if (now >= figureUntil_) return;
+    BodyPose pose = selfPose();
+    pose.position = {0.0, 0.0, 0.0};
+    pose.scale = 1.0f;
+    pose.bodyYaw = 165.0f;
+    if (!player_.isFallFlying()) pose.headPitch = -2.5f;
+    constexpr float kScale = 16.0f;  // (units a block: it is 29 high)
+    const int left = consolePromptLeft(g, g.guiWidth()), top = secondScreen.there() ? 20 : 4;  // (there the hearts are in the corner)
+    drawInScreen(g, left, top, left + 34, top + 40, kScale, lying ? 0.4f : 0.96f, halfTurnZ() * turnX(-0.0873f), [&](const Matrix4f& viewProj, const std::array<double, 3>& cam) {
+        BodyHands hands;
+        body_->render(viewProj, cam, pose, &hands);
+        drawSelfItems(viewProj, hands, 15, 15);
+    });
+}
+
 // SmithingScreen: the stand turned by 210 degrees, seen from 25 degrees above; what is not armour is in its left hand.
 void GameSession::drawSmithingStand(GuiGraphics& g, int x0, int y0, int x1, int y1, const ItemStack& result) {
     if (!mobs_) return;

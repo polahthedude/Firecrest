@@ -184,16 +184,12 @@ void drawConsoleLogo(GuiGraphics& graphics, int width, int height, bool badge) {
 void drawConsoleLoading(GuiGraphics& graphics, int width, int height, const std::string& title, const std::string& step, float progress) {
     const std::vector<std::string> tips = controlTips(controlSettings.scheme);
     drawLogo(graphics, width, height, 0xFFFFFFFFu, false);
-    graphics.pushPose();
-    graphics.pose().translate(static_cast<float>(width) / 2.0f, static_cast<float>(height * 42 / 100)).scale(2.0f);
-    graphics.text(title, static_cast<float>(-graphics.textWidth(title) / 2), -4.0f, 0xFFFFFFFFu);
-    graphics.popPose();
+    outlinedText(graphics, title, static_cast<float>(width / 2), static_cast<float>(height * 42 / 100 - 8), 2.0f * graphics.textWidth(title) <= width ? 2.0f : 1.0f);
 
     const int barW = width / 2, barX = width / 2 - barW / 2, barY = height * 54 / 100;
     graphics.text(step, static_cast<float>(barX), static_cast<float>(barY - 11), 0xFFFFFFFFu);
-    graphics.fill(barX - 1, barY - 1, barX + barW + 1, barY + 6, 0xFF555555u);
-    graphics.fill(barX, barY, barX + barW, barY + 5, 0xFF1C1C1Cu);
-    graphics.fill(barX, barY, barX + static_cast<int>(std::clamp(progress, 0.0f, 1.0f) * static_cast<float>(barW)), barY + 5, 0xFF00E000u);
+    graphics.fill(barX, barY, barX + barW, barY + 6, 0xFF8B8B8Bu);
+    graphics.fill(barX, barY, barX + static_cast<int>(std::clamp(progress, 0.0f, 1.0f) * static_cast<float>(barW)), barY + 6, 0xFF00E000u);
 
     const int boxW = width * 62 / 100, boxX = width / 2 - boxW / 2, boxY = height * 70 / 100;
     const std::string tip = tips[static_cast<std::size_t>(graphics.timeMillis() / 6000.0) % tips.size()];
@@ -215,8 +211,7 @@ void drawConsoleLoading(GuiGraphics& graphics, int width, int height, const std:
     }
     constexpr int kLine = 14;  // (a button is 13 high)
     const int boxH = std::max(32, static_cast<int>(lines.size()) * kLine + 14);
-    graphics.fill(boxX, boxY, boxX + boxW, boxY + boxH, 0xFFFFFFFFu);
-    graphics.fill(boxX + 1, boxY + 1, boxX + boxW - 1, boxY + boxH - 1, 0xC0303C46u);
+    consoleTip(graphics, boxX, boxY, boxW, boxH);
     int lineY = boxY + boxH / 2 - static_cast<int>(lines.size()) * kLine / 2 + 3;
     for (const Line& line : lines) {
         int x = width / 2 - line.width / 2;

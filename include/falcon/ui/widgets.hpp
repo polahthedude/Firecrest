@@ -76,6 +76,9 @@ void consoleCell(GuiGraphics& g, const Rect& r, int kind);
 void consoleWideBar(GuiGraphics& g, int x, int y, int w, int h, int thumbY, int thumbHeight);
 // a tooltip's or a tip's slate box.
 void consoleTip(GuiGraphics& g, int x, int y, int w, int h);
+// The bar one types into: a grey field with a dark edge, and a yellow outline round that while it is `chosen`. And a white line of text with a black edge all round, centred on `x`.
+void consoleField(GuiGraphics& g, int x, int y, int w, int h, bool chosen);
+void outlinedText(GuiGraphics& g, const std::string& text, float x, float y, float scale);
 
 // Somewhere the arrow keys can move the pointer to (Screen::moveFocus): a widget, a list row, a slot. A target inside a list
 // says which row it is in, so the list can scroll it into view first.

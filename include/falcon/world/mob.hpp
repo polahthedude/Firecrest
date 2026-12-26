@@ -193,6 +193,7 @@ struct Mob {
     long long lastGossip = -1200;
     std::optional<std::array<int, 3>> home, meetingPoint;
     bool sleeping = false;
+    long long wokenAt = -1000;  // (LAST_WOKEN: it does not lie down again within 100 ticks)
     std::array<int, 4> food{};
     int foodLevel = 0, mate = 0, loveTimer = 0;
     std::array<int, 6> farmItems{};  // and the wheat seeds, beetroot seeds, wheat, bone meal, torchflower seeds and pitcher pods it carries
@@ -731,7 +732,7 @@ struct MobTick {
     bool thundering = false;       // (a worried panda cowers)
     std::optional<std::array<double, 3>> worldSpawn;  // (nothing comes by itself within 24 of it)
     bool playerSleeping = false;   // (a cat comes to the bed)
-    std::array<int, 3> bedFoot{};  // (the foot of that bed)
+    std::array<int, 3> bedFoot{}, bedHead{};  // (the two halves of that bed)
     long long gameTime = 0;
     bool playerHero = false;       // has the hero of the village effect (villagers give presents)
     // A tamed parrot may land on the player's shoulder (on the ground, not flying, not in water, riding nothing: LandOnOwnersShoulderGoal,
@@ -830,6 +831,8 @@ public:
     // charged, a pig turns into a zombified piglin and a villager into a witch, a mooshroom changes colour, the rest burn 8 s and take 5.
     std::vector<std::string> thunderHit(double x, double y, double z, int difficulty);  // (what it struck, by their kinds before)
     [[nodiscard]] Mob* find(int id);
+    void wakeVillager(Mob& m);
+    bool wakeVillagerIn(const std::array<int, 3>& bedHead);  // AbstractBedBlock.kickVillagerOutOfBed: false when none sleeps there
     // Slime.setSize: its health (size squared), box, speed and blow. For /summon {Size:n} (n + 1) and saves.
     void resize(int id, int size);
     // WorldgenRandom.seedSlimeChunk(x, z, seed, 987234911).nextInt(10) == 0: slimes spawn below y 40 in this chunk.

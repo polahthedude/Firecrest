@@ -421,6 +421,7 @@ void GameSession::tickMobs() {
     in.gameTime = gameTime_;
     if (in.playerSleeping) {
         const std::string_view way = registry_->get(renderer_.level().block(sleepBed_[0], sleepBed_[1], sleepBed_[2]), "facing");
+        in.bedHead = sleepBed_;
         in.bedFoot = {sleepBed_[0] - (way == "east" ? 1 : way == "west" ? -1 : 0), sleepBed_[1], sleepBed_[2] - (way == "south" ? 1 : way == "north" ? -1 : 0)};
     }
     in.playerHero = effects_.level("hero_of_the_village") >= 0 && !dead_ && info_.gameType != 3;

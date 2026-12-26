@@ -266,8 +266,26 @@ void consoleWell(GuiGraphics& g, int x, int y, int w, int h) {
 
 void consoleTip(GuiGraphics& g, int x, int y, int w, int h) {
     g.renderer().flush();
-    g.fill(x, y, x + w, y + h, 0xFFE0E0E0u);
-    g.fill(x + 1, y + 1, x + w - 1, y + h - 1, 0xFF33414Du);
+    constexpr std::uint32_t kEdge = 0xFFE8E8E8u;
+    g.fill(x + 1, y + 1, x + w - 1, y + h - 1, 0xDC2E3D49u);  // (what is under it shows through a little)
+    g.fill(x + 1, y, x + w - 1, y + 1, kEdge), g.fill(x + 1, y + h - 1, x + w - 1, y + h, kEdge);  // (round corners)
+    g.fill(x, y + 1, x + 1, y + h - 1, kEdge), g.fill(x + w - 1, y + 1, x + w, y + h - 1, kEdge);
+}
+
+void consoleField(GuiGraphics& g, int x, int y, int w, int h, bool chosen) {
+    if (chosen) g.fill(x - 1, y - 1, x + w + 1, y + h + 1, 0xFFFFFF00u);
+    g.fill(x, y, x + w, y + h, 0xFF323232u);
+    g.fill(x + 1, y + 1, x + w - 1, y + h - 1, 0xFF646464u);
+}
+
+void outlinedText(GuiGraphics& g, const std::string& text, float x, float y, float scale) {
+    g.pushPose();
+    g.pose().translate(x, y).scale(scale);
+    const float left = static_cast<float>(-g.textWidth(text) / 2);
+    for (int i = 0; i < 9; ++i)
+        if (i != 4) g.text(text, left + static_cast<float>(i % 3 - 1) * 0.5f, static_cast<float>(i / 3 - 1) * 0.5f, 0xFF000000u, false);
+    g.text(text, left, 0.0f, 0xFFFFFFFFu, false);
+    g.popPose();
 }
 
 int consolePromptLeft(const GuiGraphics& g, int width) { return g.insetX() > 0 ? 0 : width * 5 / 100; }
@@ -659,7 +677,7 @@ void EditBox::charTyped(unsigned int codePoint) {
 
 void EditBox::renderContents(GuiGraphics& graphics) {
     if (bordered && consoleStyle) {
-        consoleBar(graphics, x, y, width, height, focused || isHovered(), alpha);
+        consoleField(graphics, x, y, width, height, focused || isHovered());
     } else if (bordered) {
         graphics.blitSprite(focused ? "widget/text_field_highlighted" : "widget/text_field", x, y, width, height, argbWhite(alpha));
     }
@@ -755,7 +773,8 @@ void SliderWidget::renderContents(GuiGraphics& graphics) {
     const std::uint32_t tint = argbWhite(alpha);
     if (consoleStyle) {  // a dark bar with the game's handle on it
         const bool focus = active && (isHovered() || dragging_);
-        consoleBar(graphics, x, y, width, height, focus, alpha);
+        if (focus) consoleBar(graphics, x, y, width, height, true, alpha);
+        else graphics.blitSprite("widget/slider", x, y, width, height, tint);  // (LCE's bar is dark stone)
         const int handleX = x + static_cast<int>(value_ * static_cast<double>(width - kSliderHandleWidth));
         graphics.blitSprite(focus ? "widget/slider_handle_highlighted" : "widget/slider_handle", handleX, y, kSliderHandleWidth, height, tint);
         return drawCentredLabel(graphics, message_, x, y, width, height, active, alpha, focus ? kFocusText : 0);

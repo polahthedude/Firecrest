@@ -30,6 +30,10 @@ std::uint32_t shadowColor(std::uint32_t argb) {
            (scale((argb >> 8) & 0xFF) << 8) | scale(argb & 0xFF);
 }
 
+// Legacy Console Edition's shadow is black, and half a font pixel off: hard against the letters. (Never less than a screen pixel.)
+std::uint32_t dropColor(std::uint32_t argb) { return consoleStyle ? argb & 0xFF000000u : shadowColor(argb); }
+int dropPixels(float unit) { return std::max(1, static_cast<int>(consoleStyle ? unit * 0.5f : unit)); }
+
 }  // namespace
 
 std::uint32_t argbWhite(float alpha) { return (alphaByte(alpha) << 24) | 0x00FFFFFFu; }
@@ -444,18 +448,21 @@ void GuiGraphics::text(std::string_view text, float x, float y, std::uint32_t ar
                        bool underline, bool bold) {
     if ((argb & 0xFC000000u) == 0) return;  // effectively transparent: the game skips it too
     renderer_.setTextMode(true);
+    const float across = renderer_.pose().a * static_cast<float>(renderer_.guiScale());  // (a font pixel on the screen)
+    const bool turned = renderer_.pose().b != 0.0f || across <= 0.0f;  // (the splash text: LCE's own has the colour's shadow, a whole pixel off)
+    const float off = turned || !consoleStyle ? 1.0f : static_cast<float>(dropPixels(across)) / across;
     if (const float unit = evenPixels(renderer_.pose(), renderer_.guiScale()); unit > 0.0f) {
-        if (shadow) drawTextPixels(text, x, y, shadowColor(argb), bold, unit, static_cast<int>(unit));
+        if (shadow) drawTextPixels(text, x, y, dropColor(argb), bold, unit, dropPixels(unit));
         drawTextPixels(text, x, y, argb, bold, unit, 0);
     } else {
-        if (shadow) drawTextPass(text, x + 1.0f, y + 1.0f, shadowColor(argb), bold);
+        if (shadow) drawTextPass(text, x + off, y + off, turned ? shadowColor(argb) : dropColor(argb), bold);
         drawTextPass(text, x, y, argb, bold);
     }
     if (underline) {
         const float w = textAdvance(text, bold);
         // The underline is a 1px bar on the line below the baseline.
         if (shadow) {
-            renderer_.fill(x + 1.0f, y + 9.0f, x + 1.0f + w, y + 10.0f, shadowColor(argb));
+            renderer_.fill(x + off, y + 8.0f + off, x + off + w, y + 9.0f + off, turned ? shadowColor(argb) : dropColor(argb));
         }
         renderer_.fill(x, y + 8.0f, x + w, y + 9.0f, argb);
     }

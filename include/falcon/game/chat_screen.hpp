@@ -16,6 +16,7 @@ public:
     // `initial` is what the box starts with: empty for the Chat key, "/" for the Command key.
     // `inBed`: InBedChatScreen, the sleeper's chat, with the Leave Bed button; leaving it gets them up, and it goes when they are up.
     ChatScreen(ScreenNavigator& navigator, ScreenServices& services, std::string initial, bool inBed = false);
+    ~ChatScreen() override;
 
     void render(GuiGraphics& graphics, int mouseX, int mouseY, const FrameTime& time) override;
     bool keyPressed(int key, int mods) override;

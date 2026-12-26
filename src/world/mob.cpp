@@ -614,6 +614,25 @@ Mob* Mobs::spawn(const std::string& type, double x, double y, double z, bool per
     return &mobs_.back();
 }
 
+void Mobs::wakeVillager(Mob& m) {
+    if (!m.sleeping) return;
+    m.sleeping = false;
+    m.wokenAt = tickCount_;
+    if (!m.home) return;
+    const auto& h = *m.home;
+    if (host_.setBedOccupied) (void)host_.setBedOccupied(h[0], h[1], h[2], false);
+    m.y = m.yo = h[1] + 0.5625;
+}
+
+bool Mobs::wakeVillagerIn(const std::array<int, 3>& bedHead) {
+    for (Mob& m : mobs_) {
+        if (m.dead() || !m.sleeping || m.home != bedHead) continue;
+        wakeVillager(m);
+        return true;
+    }
+    return false;
+}
+
 Mob* Mobs::find(int id) {
     for (Mob& m : mobs_) {
         if (m.id == id) return &m;
@@ -1773,15 +1792,7 @@ struct MobBrain {
     // is a baby that gets the bed. A monster in sight near enough (VillagerHostilesSensor, looked for once a second) is run from: it
     // wakes, and walks to a point 16 away from it at 1.5 times its pace (SetWalkTargetAwayFrom in the PANIC package), calling for a golem
     // every 5 seconds (VillagerPanicTrigger). ponytail: the point is straight away, not LandRandomPos's random one in that direction; no InsideBrownianWalk, no particles (hearts, anger).
-    void wake() {
-        if (!m.sleeping) return;
-        m.sleeping = false;
-        if (m.home) {
-            const auto& h = *m.home;
-            if (mobs.host_.setBedOccupied) (void)mobs.host_.setBedOccupied(h[0], h[1], h[2], false);
-            m.y = m.yo = h[1] + 0.5625;
-        }
-    }
+    void wake() { mobs.wakeVillager(m); }
     void meet(Mob& o) {
         const long long now = mobs.tickCount_;
         const auto ready = [now](const Mob& v) { return now < v.lastGossip || now >= v.lastGossip + 1200; };
@@ -1995,6 +2006,10 @@ struct MobBrain {
                 const auto& h = *m.home;
                 const double hx = h[0] + 0.5, hz = h[2] + 0.5, ex = hx - m.x, ey = h[1] + 0.5 - m.y, ez = hz - m.z;
                 if (ex * ex + ey * ey + ez * ez < 4.0) {
+                    if (mobs.tickCount_ - m.wokenAt < 100 || (in.playerSleeping && in.bedHead == h)) {  // SleepInBed.checkExtraStartConditions
+                        stop();
+                        return;
+                    }
                     if (!mobs.host_.setBedOccupied || mobs.host_.setBedOccupied(h[0], h[1], h[2], true)) {
                         stop();
                         m.sleeping = true;

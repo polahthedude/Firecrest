@@ -180,6 +180,7 @@ struct GameOptions {
 
     // ---- video: preferences ----
     bool showAutosaveIndicator = true;
+    bool animatedCharacter = true;  // the console look: the player's figure in the corner while they sprint, sneak, swim or fly (Legacy4J's name for it)
     bool vignette = true;
     AttackIndicator attackIndicator = AttackIndicator::Crosshair;
     double chunkSectionFadeInTime = 0.75; // seconds, 0..2 in steps of 0.05

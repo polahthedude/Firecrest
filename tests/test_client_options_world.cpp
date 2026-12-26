@@ -574,6 +574,10 @@ void test_control_hints() {
     CHECK(std::string(falcon::useHint(s)) == "Place");
     s = {}, s.block = "sweet_berry_bush", s.ripe = true;
     CHECK(std::string(falcon::useHint(s)) == "Collect");
+    s = {}, s.block = "stone", s.item = "iron_sword";
+    CHECK(falcon::controlHints(falcon::ControlScheme::Standard, s).starts_with("B Mine|"));
+    s.crafting = false;  // (creative: it breaks nothing)
+    CHECK(falcon::controlHints(falcon::ControlScheme::Standard, s).starts_with("Up Inventory|"));
     s = {}, s.item = "bread", s.itemConsumable = true, s.mob = "zombie", s.crafting = false;
     CHECK(falcon::controlHints(falcon::ControlScheme::Active, s).starts_with("B Hit|A Eat|Up Inventory|"));
     s.canMine = false;

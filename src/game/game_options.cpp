@@ -126,6 +126,7 @@ void GameOptions::save(OptionsFile& f) const {
     f.set("lodChunkRadius", lodChunkRadius);
     f.set("lodDetail", lodDetail);
     f.set("showAutosaveIndicator", showAutosaveIndicator);
+    f.set("animatedCharacter", animatedCharacter);
     f.set("vignette", vignette);
     f.set("attackIndicator", static_cast<int>(attackIndicator));
     f.set("chunkSectionFadeInTime", chunkSectionFadeInTime);
@@ -295,6 +296,7 @@ void GameOptions::load(const OptionsFile& f) {
     lodChunkRadius = std::clamp(f.getInt("lodChunkRadius", lodChunkRadius), 64, 8192);
     lodDetail = std::clamp(f.getInt("lodDetail", lodDetail), 0, 2);
     showAutosaveIndicator = f.getBool("showAutosaveIndicator", showAutosaveIndicator);
+    animatedCharacter = f.getBool("animatedCharacter", animatedCharacter);
     vignette = f.getBool("vignette", vignette);
     attackIndicator = readEnum(f, "attackIndicator", attackIndicator, 3);
     chunkSectionFadeInTime = readUnit(f, "chunkSectionFadeInTime", chunkSectionFadeInTime, 0.0, 2.0);

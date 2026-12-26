@@ -323,6 +323,18 @@ void test_zip_archive() {
         const std::filesystem::path file = std::filesystem::temp_directory_path() / "falcon_decode_test.png";
         const std::vector<unsigned char> grey(2048 * 2048 * 4, 0x80);
         CHECK(falcon::writePng(file, 2048, 2048, grey.data()));
+        {  // a world's picture: the middle square, the right way up, however many rows are read at a time
+            for (const auto& [w, h] : {std::pair{400, 240}, std::pair{640, 480}, std::pair{1920, 1080}}) {
+                const auto icon = falcon::worldIcon(w, h, [&, w = w, h = h](int x, int y, int cw, int ch, unsigned char* out) {
+                    CHECK(x >= 0 && y >= 0 && x + cw <= w && y + ch <= h);
+                    for (int r = 0; r < ch; ++r)
+                        for (int c = 0; c < cw; ++c, out += 4) out[0] = x + c < w / 2 ? 0 : 200, out[1] = y + r < h / 2 ? 0 : 200, out[2] = static_cast<unsigned char>(x + c < (w - h) / 2 ? 255 : 0), out[3] = 0;
+                });
+                const auto at = [&](int x, int y, int c) { return static_cast<int>(icon[static_cast<std::size_t>((y * 64 + x) * 4 + c)]); };
+                CHECK(icon.size() == 64 * 64 * 4 && at(0, 0, 0) == 0 && at(63, 0, 0) == 200 && at(0, 0, 1) == 200 && at(0, 63, 1) == 0);
+                CHECK(at(31, 5, 0) == 0 && at(32, 5, 0) == 200 && at(0, 31, 1) == 200 && at(0, 32, 1) == 0 && at(0, 9, 2) == 0 && at(9, 9, 3) == 255);
+            }
+        }
         std::ifstream in(file, std::ios::binary);
         std::vector<unsigned char> png((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         in.close();

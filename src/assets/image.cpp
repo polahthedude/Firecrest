@@ -58,6 +58,32 @@ std::optional<Image> decodePng(const std::vector<unsigned char>& bytes) {
     return img;
 }
 
+std::vector<unsigned char> worldIcon(int width, int height, const std::function<void(int, int, int, int, unsigned char*)>& read) {
+    constexpr int kSize = 64;
+    const int side = std::min(width, height), left = (width - side) / 2, bottom = (height - side) / 2;
+    std::vector<unsigned char> icon(static_cast<std::size_t>(kSize * kSize * 4), 255);
+    if (side < kSize) return icon;
+    const int most = std::max(1, 256 * 1024 / (side * 4) * kSize / side);  // (rows of the icon at a time)
+    std::vector<unsigned char> part;
+    for (int first = 0; first < kSize; first += most) {
+        const int from = first * side / kSize, to = std::min(kSize, first + most) * side / kSize;
+        part.resize(static_cast<std::size_t>(side) * static_cast<std::size_t>(to - from) * 4);
+        read(left, bottom + from, side, to - from, part.data());
+        for (int row = first; row < std::min(kSize, first + most); ++row) {
+            for (int column = 0; column < kSize; ++column) {
+                const int x0 = column * side / kSize, x1 = (column + 1) * side / kSize, y0 = row * side / kSize, y1 = (row + 1) * side / kSize;
+                for (int c = 0; c < 3; ++c) {
+                    int sum = 0;
+                    for (int y = y0; y < y1; ++y)
+                        for (int x = x0; x < x1; ++x) sum += part[static_cast<std::size_t>(((y - from) * side + x) * 4 + c)];
+                    icon[static_cast<std::size_t>(((kSize - 1 - row) * kSize + column) * 4 + c)] = static_cast<unsigned char>(sum / ((x1 - x0) * (y1 - y0)));
+                }
+            }
+        }
+    }
+    return icon;
+}
+
 bool writePng(const std::filesystem::path& file, int width, int height,
               const unsigned char* rgba) {
     std::ofstream out(file, std::ios::binary);
