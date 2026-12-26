@@ -620,6 +620,12 @@ int Client::run() {
     // A world being opened: what takes seconds to read is made on a thread (GameSession::prepare) while the loading screen draws.
     std::future<GameSession::Prepared> preparing;
     std::optional<LevelInfo> preparingInfo;
+    struct Joining {
+        std::string address;
+        int port;
+        ServerAddress at;  // (hypixel.net: its SRV record says mc.hypixel.net)
+    };
+    std::shared_ptr<Joining> joining;  // what is prepared is for this server
     bool leftWorld = false;  // a world was played and then quit (a --capture run then no longer waits for one)
     services.startWorld = [&worldToStart](const std::string& folder) { worldToStart = folder; };
     services.quitWorld = [&quitWorldRequested] { quitWorldRequested = true; };
@@ -960,7 +966,7 @@ int Client::run() {
             if (reopenSeconds > 0 && options_.play) worldToStart = options_.play;  // FALCON_TEST_REOPEN: straight back in (less than 0: once, to the title)
         }
         // Joining a server (--connect, or Join Server in the list): a session that plays on a server.
-        if (serverToJoin && session == nullptr) {
+        if (serverToJoin && session == nullptr && !preparing.valid()) {
             std::string address = *serverToJoin;
             serverToJoin.reset();
             {
@@ -978,27 +984,15 @@ int Client::run() {
             info.name = address;
             info.style = TerrainStyle::Flat;
             info.remote = true;
-            try {
-                session = std::make_unique<GameSession>(services, resources, window, info);
-                std::string error;
-                const ServerAddress to = resolveServerAddress(address, port);  // (hypixel.net: its SRV record says mc.hypixel.net)
-                if (to.host != address) falcon::log::line("%s is served at %s:%d\n", address.c_str(), to.host.c_str(), to.port);
-                if (!session->connectRemote(to.host, to.port, services.playerName, error, std::exchange(cookies, std::nullopt))) {
-                    falcon::log::line("cannot join %s:%d: %s\n", address.c_str(), port, error.c_str());
-                    session.reset();
-                    leftWorld = true;  // (a --capture run does not wait for a world that is not coming)
-                    screens.push_back(std::make_unique<DisconnectedScreen>(navigator, services, "connect.failed", error));
-                    fitScreen();
-                } else {
-                    services.session = session.get();
-                    session->setSavingEnabled(false);
-                    screens.push_back(std::make_unique<InGameScreen>(navigator, services));
-                    fitScreen();
-                }
-            } catch (const std::exception& e) {
-                falcon::log::line("could not start the session: %s\n", e.what());
-                session.reset();
-            }
+            joining = std::make_shared<Joining>(Joining{address, port, {}});
+            preparingInfo = info;
+            nextThreadMakesChunks(0);  // (as for a world of one's own, below)
+            preparing = std::async(std::launch::async, [&services, &resources, info, to = joining] {
+                to->at = resolveServerAddress(to->address, to->port);
+                return GameSession::prepare(services, resources, info);
+            });
+            screens.push_back(std::make_unique<InGameScreen>(navigator, services));  // (its loading screen, until there is a session)
+            fitScreen();
         }
         // Opening a world (Play, or --play): the session starts loading and the in-game screen goes on top.
         // A screen that asked to be closed and to start a world at once (Create New World) has a pop waiting: it is done before the world's screen goes on, or it would take that one off.
@@ -1027,7 +1021,29 @@ int Client::run() {
         if (preparing.valid() && preparing.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
             const std::optional<LevelInfo> levelInfo = std::move(preparingInfo);
             preparingInfo.reset();
-            {
+            if (const std::shared_ptr<Joining> to = std::exchange(joining, nullptr)) {
+                std::string error;
+                try {
+                    session = std::make_unique<GameSession>(services, resources, window, *levelInfo, preparing.get());
+                    if (to->at.host != to->address) falcon::log::line("%s is served at %s:%d\n", to->address.c_str(), to->at.host.c_str(), to->at.port);
+                    if (session->connectRemote(to->at.host, to->at.port, services.playerName, error, std::exchange(cookies, std::nullopt))) {
+                        services.session = session.get();
+                        session->setSavingEnabled(false);
+                    } else {
+                        falcon::log::line("cannot join %s:%d: %s\n", to->address.c_str(), to->port, error.c_str());
+                    }
+                } catch (const std::exception& e) {
+                    falcon::log::line("could not start the session: %s\n", e.what());
+                    error = e.what();
+                }
+                if (services.session == nullptr) {
+                    session.reset();
+                    leftWorld = true;  // (a --capture run does not wait for a world that is not coming)
+                    if (dynamic_cast<InGameScreen*>(screens.back().get()) != nullptr) screens.pop_back();  // (the loading screen that waited for it)
+                    screens.push_back(std::make_unique<DisconnectedScreen>(navigator, services, "connect.failed", error));
+                    fitScreen();
+                }
+            } else {
                 try {
                     const auto made = std::chrono::steady_clock::now();
                     falcon::log::line("[heap] world prepared: %.1f MB in use\n", static_cast<double>(heapBytes()) / 1048576.0);

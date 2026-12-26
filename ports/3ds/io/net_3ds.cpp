@@ -94,21 +94,43 @@ int __wrap_poll(pollfd* fds, nfds_t count, int timeoutMs) {  // (libctru's selec
         if (ready != 0 || timeoutMs == 0 || !wait.again()) return ready;
     }
 }
+// A connection under way is made when connect(), asked again, says so (EISCONN), as on the Wii: a real console's answers about the socket differ from
+// the emulator's, and a server that was there "did not answer" (a New 3DS, 2026-12-25). Called again after ETIMEDOUT it goes on waiting for the same one.
 int __wrap_connect(int fd, const sockaddr* to, socklen_t size) {
-    const int r = __real_connect(fd, to, size);
     const Socket* s = ours(fd);
-    if (r == 0 || s == nullptr || !s->blocking || (errno != EINPROGRESS && errno != EWOULDBLOCK)) return r;  // (Azahar says the second)
-    pollfd one{fd, POLLOUT, 0};
+    const auto underWay = [] { return errno == EINPROGRESS || errno == EWOULDBLOCK || errno == EALREADY; };  // (Azahar says the second)
+    if (__real_connect(fd, to, size) == 0 || errno == EISCONN) return 0;
+    if (s == nullptr) return -1;
+    if (!underWay()) {
+        const int why = errno;
+        std::printf("[net] connect: errno %d at once\n", why);
+        errno = why;
+        return -1;
+    }
+    if (!s->blocking) return -1;
     const int limit = s->sendMs;  // (as on Linux: the time to send is also the time to connect)
-    const int ready = __wrap_poll(&one, 1, limit > 0 ? limit : 30000);
-    int error = 0;
-    socklen_t length = sizeof error;
-    if (ready == 0) error = ETIMEDOUT;
-    else if (ready < 0) error = errno;
-    else if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &length) != 0) error = errno;
-    else if (error == 0 && (one.revents & POLLOUT) == 0) error = ECONNREFUSED;
-    if (error == 0) return 0;
-    errno = error;
+    Wait wait(limit > 0 ? limit : 30000);
+    int told = -1;
+    do {
+        pollfd one{fd, POLLOUT, 0};
+        const int ready = __real_poll(&one, 1, 0);
+        if (ready == 0) continue;
+        int error = 0;
+        socklen_t length = sizeof error;
+        const int got = getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &length);
+        if (ready > 0 && one.revents == POLLOUT && got == 0 && error == 0) return 0;
+        if (const int now = one.revents * 1000 + error; now != told) {
+            told = now;
+            std::printf("[net] connect: poll %d, events %d, option %d, error %d\n", ready, one.revents, got, error);
+        }
+        if (__real_connect(fd, to, size) == 0 || errno == EISCONN) return 0;
+        if (underWay()) continue;
+        const int why = errno;
+        std::printf("[net] connect: errno %d\n", why);
+        errno = why;
+        return -1;
+    } while (wait.again());
+    errno = ETIMEDOUT;
     return -1;
 }
 ssize_t __wrap_recv(int fd, void* data, size_t size, int flags) {

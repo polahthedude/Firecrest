@@ -3,6 +3,7 @@
 #include "game_session_internal.hpp"
 #include "falcon/game/dialog_screen.hpp"
 
+#include "falcon/assets/resource_source.hpp"
 #include "falcon/game/item_names.hpp"
 #include "falcon/world/enchantments.hpp"
 #include "falcon/net/remote_looks.hpp"
@@ -79,11 +80,8 @@ namespace {
 constexpr const char* kThrownTypes[] = {"ender_pearl", "snowball", "egg", "experience_bottle", "eye_of_ender", "small_fireball", "fireball", "wind_charge", "ice_ball"};
 constexpr const char* kThrownItems[] = {"ender_pearl", "snowball", "egg", "experience_bottle", "ender_eye", "fire_charge", "fire_charge", "wind_charge", "ice_ball"};
 
-// The number of an entity type in the entity type registry (registries.json of the game's data).
-int entityTypeNumber(const std::filesystem::path& dataRoot, const char* name) {
-    std::ifstream in(dataRoot / "registries.json", std::ios::binary);
-    if (!in) return -1;
-    const nlohmann::json doc = nlohmann::json::parse(in, nullptr, false);
+// The number of an entity type in the entity type registry (`doc`: registries.json of the game's data, here and below).
+int entityTypeNumber(const nlohmann::json& doc, const char* name) {
     if (!doc.is_object()) return -1;
     const auto registry = doc.find("minecraft:entity_type");
     if (registry == doc.end()) return -1;
@@ -95,11 +93,8 @@ int entityTypeNumber(const std::filesystem::path& dataRoot, const char* name) {
 }
 
 // The entity types that can be drawn as mobs, by their number in the registry (registries.json), with their names.
-std::map<int, std::string> mobTypeNumbers(const std::filesystem::path& dataRoot) {
+std::map<int, std::string> mobTypeNumbers(const nlohmann::json& doc) {
     std::map<int, std::string> types;
-    std::ifstream in(dataRoot / "registries.json", std::ios::binary);
-    if (!in) return types;
-    const nlohmann::json doc = nlohmann::json::parse(in, nullptr, false);
     if (!doc.is_object()) return types;
     const auto registry = doc.find("minecraft:entity_type");
     if (registry == doc.end()) return types;
@@ -120,11 +115,11 @@ std::map<int, std::string> mobTypeNumbers(const std::filesystem::path& dataRoot)
 }
 
 // The gravity and the drag per tick of what flies (Projectile: arrows are slowed by 1% and fall by 0.05, thrown things fall by 0.03, a thrown bottle by 0.07), by entity type number.
-std::map<int, std::pair<float, float>> projectileTypeNumbers(const std::filesystem::path& dataRoot) {
+std::map<int, std::pair<float, float>> projectileTypeNumbers(const nlohmann::json& doc) {
     std::map<int, std::pair<float, float>> out;
     const struct { const char* name; float gravity; } kFlying[] = {{"arrow", 0.05f}, {"spectral_arrow", 0.05f}, {"ender_pearl", 0.03f}, {"snowball", 0.03f}, {"ice_ball", 0.03f}, {"egg", 0.03f}, {"experience_bottle", 0.07f}};
     for (const auto& f : kFlying) {
-        const int id = entityTypeNumber(dataRoot, (std::string("minecraft:") + f.name).c_str());
+        const int id = entityTypeNumber(doc, (std::string("minecraft:") + f.name).c_str());
         if (id >= 0) out[id] = {f.gravity, 0.99f};
     }
     return out;
@@ -147,11 +142,8 @@ std::vector<std::string> registryNames(const nlohmann::json& doc, const char* re
 }
 
 // What each particle type of the game's registry carries after its number (needed to step over the particles in entity data).
-std::unordered_map<int, net::ParticleData> particleKinds(const std::filesystem::path& dataRoot) {
+std::unordered_map<int, net::ParticleData> particleKinds(const nlohmann::json& doc) {
     std::unordered_map<int, net::ParticleData> kinds;
-    std::ifstream in(dataRoot / "registries.json", std::ios::binary);
-    if (!in) return kinds;
-    const nlohmann::json doc = nlohmann::json::parse(in, nullptr, false);
     if (!doc.is_object()) return kinds;
     const auto registry = doc.find("minecraft:particle_type");
     if (registry == doc.end()) return kinds;
@@ -166,11 +158,8 @@ std::unordered_map<int, net::ParticleData> particleKinds(const std::filesystem::
 }
 
 // The numbers of the item components that can be read (the game's data component type registry).
-net::ComponentIds componentIds(const std::filesystem::path& dataRoot) {
+net::ComponentIds componentIds(const nlohmann::json& doc) {
     net::ComponentIds ids;
-    std::ifstream in(dataRoot / "registries.json", std::ios::binary);
-    if (!in) return ids;
-    const nlohmann::json doc = nlohmann::json::parse(in, nullptr, false);
     if (!doc.is_object()) return ids;
     const auto registry = doc.find("minecraft:data_component_type");
     if (registry == doc.end()) return ids;
@@ -248,20 +237,20 @@ bool GameSession::connectRemote(const std::string& host, int port, const std::st
         }
         remote_->setAccount(account);
     }
-    remote_->setPlayerEntityType(entityTypeNumber(dataRoot_, "minecraft:player"));
-    remote_->setItemEntityType(entityTypeNumber(dataRoot_, "minecraft:item"));
-    if (mobs_) remote_->setMobTypes(mobTypeNumbers(dataRoot_));
-    remote_->setProjectileTypes(projectileTypeNumbers(dataRoot_));
+    nlohmann::json doc;  // (read once: each of these did it for itself, 30 times 548 KB, and joining stood still for 75 s on a New 3DS, 2026-12-25)
+    if (const auto text = readWholeFile(dataRoot_ / "registries.json")) doc = nlohmann::json::parse(text->begin(), text->end(), nullptr, false);
+    remote_->setPlayerEntityType(entityTypeNumber(doc, "minecraft:player"));
+    remote_->setItemEntityType(entityTypeNumber(doc, "minecraft:item"));
+    if (mobs_) remote_->setMobTypes(mobTypeNumbers(doc));
+    remote_->setProjectileTypes(projectileTypeNumbers(doc));
     thrownItems_.clear();
     for (std::size_t i = 0; i < sizeof kThrownTypes / sizeof kThrownTypes[0]; ++i) {
-        const int type = entityTypeNumber(dataRoot_, (std::string("minecraft:") + kThrownTypes[i]).c_str());
+        const int type = entityTypeNumber(doc, (std::string("minecraft:") + kThrownTypes[i]).c_str());
         if (const auto item = itemRegistry().find(kThrownItems[i]); type >= 0 && item) thrownItems_[type] = *item;
     }
-    remote_->setComponentIds(componentIds(dataRoot_));
-    remote_->setParticleKinds(particleKinds(dataRoot_));
+    remote_->setComponentIds(componentIds(doc));
+    remote_->setParticleKinds(particleKinds(doc));
     {
-        std::ifstream in(dataRoot_ / "registries.json", std::ios::binary);
-        const nlohmann::json doc = nlohmann::json::parse(in, nullptr, false);
         remote_->setSoundNames(registryNames(doc, "minecraft:sound_event"));
         menuTypeNames_ = registryNames(doc, "minecraft:menu");
         net::RegistryNames names;

@@ -359,9 +359,23 @@ std::uintptr_t connectWithin(const std::string& host, int port, const std::funct
     int tried = 0;
     for (addrinfo* a = list; a != nullptr && connected == kBadSocket && tried < 4 && !cancelled(); a = a->ai_next, ++tried) {
         const SocketHandle s = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
-        if (s == kBadSocket) continue;
+        if (s == kBadSocket) {
+            std::printf("[net] no socket (family %d, type %d, protocol %d): error %d\n", a->ai_family, a->ai_socktype, a->ai_protocol, lastSocketError());
+            continue;
+        }
+#ifdef __3DS__
+        // (ports/3ds/io/net_3ds.cpp waits for it, in slices, so a cancel is noticed)
+        setTimeouts(s, 250);
+        bool ok = false;
+        for (const std::int64_t deadline = nowMillis() + kConnectTimeoutMs; !ok && !cancelled() && nowMillis() < deadline;) {
+            ok = connect(s, a->ai_addr, static_cast<int>(a->ai_addrlen)) == 0;
+            if (!ok && errno != ETIMEDOUT) break;
+        }
+        setTimeouts(s, 0);
+#else
         setNonBlocking(s, true);
         bool ok = connect(s, a->ai_addr, static_cast<int>(a->ai_addrlen)) == 0;
+#endif
 #ifdef GEKKO
         // On IOS a connection under way is followed by asking for it again: EISCONN once it is made.
         for (const std::int64_t deadline = nowMillis() + kConnectTimeoutMs; !ok && !cancelled() && nowMillis() < deadline;) {
@@ -372,7 +386,7 @@ std::uintptr_t connectWithin(const std::string& host, int port, const std::funct
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
             ok = connect(s, a->ai_addr, static_cast<int>(a->ai_addrlen)) == 0 || errno == EISCONN;
         }
-#else
+#elif !defined(__3DS__)
         if (!ok && wouldBlock(lastSocketError())) {
             // Wait for the connection in short slices, so a cancel is noticed.
             const std::int64_t deadline = nowMillis() + kConnectTimeoutMs;
