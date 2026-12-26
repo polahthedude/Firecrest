@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace falcon {
@@ -44,6 +45,17 @@ public:
 private:
     std::vector<StatusEffect> effects_;
 };
+
+// What a food or drink does besides feeding (its consumable component's on_consume_effects): effects given with a chance, one taken away, all of them, a
+// jump to somewhere near. Built in, as the potions are: items.json is a megabyte, and reading it at the first bite of each food stood a New 3DS still for
+// seconds (Ty, 2026-12-26). test_items_recipes_real holds it against the game's data.
+struct ConsumeEffects {
+    float chance = 1.0f;
+    std::vector<StatusEffect> give;
+    std::string cure;
+    bool clearAll = false, teleport = false;
+};
+[[nodiscard]] ConsumeEffects consumeEffects(std::string_view item);
 
 // A potion's effects (the built-in potion registry: "strong_poison" is poison II for 432 ticks); empty for water and the unknown.
 [[nodiscard]] std::vector<StatusEffect> potionEffects(const std::string& potion);

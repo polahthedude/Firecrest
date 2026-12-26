@@ -72,6 +72,20 @@ constexpr PotionEffect kPotions[] = {
 };
 }  // namespace
 
+ConsumeEffects consumeEffects(std::string_view item) {
+    if (item == "chicken") return {0.3f, {{"hunger", 0, 600}}};
+    if (item == "rotten_flesh") return {0.8f, {{"hunger", 0, 600}}};
+    if (item == "poisonous_potato") return {0.6f, {{"poison", 0, 100}}};
+    if (item == "spider_eye") return {1.0f, {{"poison", 0, 100}}};
+    if (item == "pufferfish") return {1.0f, {{"poison", 1, 1200}, {"hunger", 2, 300}, {"nausea", 0, 300}}};
+    if (item == "golden_apple") return {1.0f, {{"regeneration", 1, 100}, {"absorption", 0, 2400}}};
+    if (item == "enchanted_golden_apple") return {1.0f, {{"regeneration", 1, 400}, {"resistance", 0, 6000}, {"fire_resistance", 0, 6000}, {"absorption", 3, 2400}}};
+    if (item == "honey_bottle") return {1.0f, {}, "poison"};
+    if (item == "milk_bucket") return {1.0f, {}, {}, true};
+    if (item == "chorus_fruit") return {1.0f, {}, {}, false, true};
+    return {};
+}
+
 std::vector<StatusEffect> potionEffects(const std::string& potion) {
     std::vector<StatusEffect> out;
     for (const PotionEffect& p : kPotions) {

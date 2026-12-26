@@ -5,7 +5,9 @@
 #include "falcon/util/text_util.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <map>
 
 namespace falcon {
 namespace {
@@ -299,7 +301,7 @@ static PadShape fullShape(std::string_view name, bool classic) {
         return {26, 26, 0, false, name.size() > 1};
     }
     if (name == "Up" || name.size() > 2) return {26, 26, 0, false, true};  // the D-pad: Up, Down, Left, Right, Sides
-    if (name == "ZL" || name == "ZR") return {36, 24, 0, true};
+    if (name == "ZL" || name == "ZR") return {40, 24, 10};
     if (name == "L" || name == "R") return {32, 20, 10};
     if (name == "C") return {30, 22, 0, true};
     if (name == "Z") return {26, 26, 3};
@@ -319,25 +321,74 @@ PadShape padShape(std::string_view name, bool classic, bool small) {
 
 namespace {
 
-// A shape's inside, `edge` in from its outline, from rows of fills, everything in half GUI units.
-void fillShape(GuiGraphics& g, const PadShape& s, float left, float top, int edge, std::uint32_t argb) {
-    const int w = s.width - 2 * edge, h = s.height - 2 * edge, corner = std::max(0, s.corner - edge);
-    left += static_cast<float>(edge) * 0.5f, top += static_cast<float>(edge) * 0.5f;
-    const auto row = [&](int i) {
-        const float across = static_cast<float>(s.oval ? w : 2 * corner) * 0.5f, down = static_cast<float>(s.oval ? h : 2 * corner) * 0.5f;
-        const float d = down - static_cast<float>(std::min(i, h - 1 - i)) - 0.5f;  // (how far above or below the round part's middle)
-        const int in = d <= 0.0f ? 0 : static_cast<int>(std::lround(across - across * std::sqrt(std::max(0.0f, 1.0f - d * d / (down * down)))));
-        return std::pair{in, w - in};
+constexpr std::uint32_t kPadInk = 0xFF30343Cu;
+
+// How far a point is inside a button's outline (negative: outside), all in half GUI units.
+float insidePad(std::string_view name, bool classic, const PadShape& s, float x, float y) {
+    const float w = static_cast<float>(s.width), h = static_cast<float>(s.height);
+    const auto box = [](float px, float py, float x0, float y0, float x1, float y1, float radius) {
+        const float dx = std::abs(px - (x0 + x1) * 0.5f) - (x1 - x0) * 0.5f + radius, dy = std::abs(py - (y0 + y1) * 0.5f) - (y1 - y0) * 0.5f + radius;
+        return radius - std::hypot(std::max(dx, 0.0f), std::max(dy, 0.0f)) - std::min(std::max(dx, dy), 0.0f);
     };
-    for (int i = 0, from = 0; i < h; ++i) {
-        const auto [l, r] = row(i);
-        if (i + 1 < h && row(i + 1) == std::pair{l, r}) continue;  // (rows as wide as each other are one fill)
-        g.renderer().fill(left + static_cast<float>(l) * 0.5f, top + static_cast<float>(from) * 0.5f, left + static_cast<float>(r) * 0.5f, top + static_cast<float>(i + 1) * 0.5f, argb);
-        from = i + 1;
+    if (s.cross) {
+        const float arm = std::round(w * 0.31f);
+        return std::max(box(x, y, arm, 0.0f, w - arm, h, 2.5f), box(x, y, 0.0f, arm, w, h - arm, 2.5f));
     }
+    if (s.oval) {  // (close enough to the distance for a line one or two wide)
+        const float nx = (x - w * 0.5f) / (w * 0.5f), ny = (y - h * 0.5f) / (h * 0.5f), k = std::hypot(nx, ny), slope = std::hypot(nx / (w * 0.5f), ny / (h * 0.5f));
+        return slope < 1.0e-4f ? h * 0.5f : k * (1.0f - k) / slope;
+    }
+    float radius = static_cast<float>(s.corner);
+    const bool above = y < h * 0.5f, left = x < w * 0.5f;
+    if (name == "B" && !classic) radius = above ? w * 0.5f : w * 0.25f;       // the trigger under the Remote: round at the top
+    else if (name == "Z" && !classic) radius = above ? w * 0.16f : w * 0.34f;  // the Nunchuk's lower one: round at the bottom
+    else if (name == "L" || name == "R") radius = above && left == (name == "L") ? h * 0.6f : h * 0.2f;  // the shoulders: round where the controller ends
+    else if (name == "ZL" || name == "ZR") radius = left == (name == "ZL") ? h * (above ? 0.5f : 0.34f) : h * 0.16f;  // the triggers: round all down that side
+    return box(x, y, 0.0f, 0.0f, w, h, radius);
 }
 
-constexpr std::uint32_t kPadEdge = 0xFF202020u, kPadFace = 0xFFE4E4E4u, kPadLit = 0xFF2C7BE5u;
+}  // namespace
+
+// The Wii's buttons as pictures, a dot for every half GUI unit: white with a dark rim, three tones from the light at the top to the foot, no soft edges;
+// the pressed arm of a D-pad is the blue of the console's own light. The letter is drawn over it.
+Image padImage(std::string_view name, bool classic, bool small) {
+    const PadShape s = padShape(name, classic, small);
+    Image out;
+    out.width = s.width, out.height = s.height;
+    out.rgba.resize(static_cast<std::size_t>(out.width) * static_cast<std::size_t>(out.height) * 4);
+    const float w = static_cast<float>(s.width), h = static_cast<float>(s.height), rim = 1.6f;
+    const float arm = std::round(w * 0.31f), core = w * 0.5f - arm - rim;
+    const auto colour = [&](float x, float y, float in) -> std::uint32_t {
+        constexpr std::uint32_t kRim = 0x1E2128u;
+        if (in < rim) return kRim;
+        const float dx = x - w * 0.5f, dy = y - h * 0.5f, ax = std::abs(dx), ay = std::abs(dy), sign = small ? 4.0f : 5.0f;
+        if ((name == "+" || name == "-") && ((ay < 1.0f && ax < sign) || (name == "+" && ax < 1.0f && ay < sign))) return kPadInk & 0xFFFFFFu;
+        const bool edge = in < rim + 1.0f;
+        const int tone = edge && dy < 0.0f ? 0 : edge && dy > h * 0.2f ? 3 : dy < h * 0.08f ? 1 : 2;  // the shine, the face, its lower half, the foot's edge
+        if (s.cross) {
+            const float along = std::max(ax, ay);
+            const bool lit = along > core && ((name == "Up" && -dy >= along) || (name == "Down" && dy >= along) || ((name == "Left" || name == "Sides") && -dx >= along) || ((name == "Right" || name == "Sides") && dx >= along));
+            constexpr std::uint32_t kLit[] = {0x9BE2FFu, 0x35B6F2u, 0x1C9CE0u, 0x0C74BAu};
+            if (lit) return kLit[tone];
+            if (along < core * 0.55f) return 0xB4BBC8u;  // (the dip in its middle)
+        }
+        constexpr std::uint32_t kFace[] = {0xFFFFFFu, 0xF0F2F6u, 0xD3D8E1u, 0xA3ABBAu};
+        return kFace[tone];
+    };
+    for (int py = 0; py < out.height; ++py) {
+        for (int px = 0; px < out.width; ++px) {
+            const float x = static_cast<float>(px) + 0.5f, y = static_cast<float>(py) + 0.5f;
+            const float in = insidePad(name, classic, s, x, y);
+            if (in <= 0.0f) continue;
+            const std::uint32_t rgb = colour(x, y, in);
+            unsigned char* to = &out.rgba[(static_cast<std::size_t>(py) * static_cast<std::size_t>(out.width) + static_cast<std::size_t>(px)) * 4];
+            to[0] = static_cast<unsigned char>(rgb >> 16), to[1] = static_cast<unsigned char>(rgb >> 8), to[2] = static_cast<unsigned char>(rgb), to[3] = 255;
+        }
+    }
+    return out;
+}
+
+namespace {
 
 // A New 3DS's buttons as they look on it, in whole units: its GUI scale is 1, and there is no half pixel. A, B, X and Y have the colours of its
 // buttons, L and R the round outer corner of the shoulders, ZL and ZR too but lower; START and SELECT are pills with their names.
@@ -388,35 +439,26 @@ int drawOneButton(GuiGraphics& g, std::string_view name, int x, int y, bool clas
     const PadShape s = padShape(name, classic, small);
     const bool whole = g.renderer().guiScale() == 1;  // (no half units there: a letter between two pixels cannot be read)
     const auto at = [whole](float v) { return whole ? std::floor(v + 0.5f) : v; };
-    const float left = static_cast<float>(x), top = at(static_cast<float>(y) + 0.5f - static_cast<float>(s.height) * 0.25f);
-    const auto fill = [&](int l, int t, int r, int b, std::uint32_t argb) {
-        g.renderer().fill(left + static_cast<float>(l) * 0.5f, top + static_cast<float>(t) * 0.5f, left + static_cast<float>(r) * 0.5f, top + static_cast<float>(b) * 0.5f, argb);
-    };
-    if (s.cross) {
-        const int n = s.width, a = small ? 7 : 8, b = n - a;  // (an arm from a to b, its edge 2)
-        fill(a, 0, b, n, kPadEdge), fill(0, a, n, b, kPadEdge);
-        fill(a + 2, 2, b - 2, n - 2, kPadFace), fill(2, a + 2, n - 2, b - 2, kPadFace);
-        if (name == "Up") fill(a + 2, 2, b - 2, a + 2, kPadLit);
-        if (name == "Down") fill(a + 2, b - 2, b - 2, n - 2, kPadLit);
-        if (name == "Left" || name == "Sides") fill(2, a + 2, a + 2, b - 2, kPadLit);
-        if (name == "Right" || name == "Sides") fill(b - 2, a + 2, n - 2, b - 2, kPadLit);
-    } else {
-        fillShape(g, s, left, top, 0, kPadEdge);
-        fillShape(g, s, left, top, 2, kPadFace);
-        const int cx = s.width / 2, cy = s.height / 2;
-        if (name == "+" || name == "-") {
-            const int arm = small ? 4 : 5;
-            fill(cx - arm, cy - 1, cx + arm, cy + 1, kPadEdge);
-            if (name == "+") fill(cx - 1, cy - arm, cx + 1, cy + arm, kPadEdge);
-        } else {  // (a letter is 7 high, and its width has a free column at the right)
+    const int scale = std::max(1, g.renderer().guiScale());
+    const float left = static_cast<float>(x), top = std::round((static_cast<float>(y) + 0.5f - static_cast<float>(s.height) * 0.25f) * static_cast<float>(scale)) / static_cast<float>(scale);
+    // (kept for good, and never freed: the graphics are gone before the program's statics are)
+    static auto& pictures = *new std::map<std::string, Texture2D, std::less<>>;
+    const std::string key = std::string(name) + (classic ? "c" : "r") + (small ? "s" : "n");
+    auto it = pictures.find(key);
+    if (it == pictures.end()) it = pictures.emplace(key, Texture2D(padImage(name, classic, small), FilterMode::Nearest)).first;
+    const Texture2D& picture = it->second;
+    g.renderer().quad(picture, left, top, left + static_cast<float>(picture.width()) * 0.5f, top + static_cast<float>(picture.height()) * 0.5f,
+                      0.0f, 0.0f, 1.0f, 1.0f, 0xFFFFFFFFu);
+    if (!s.cross && name != "+" && name != "-") {
+        {  // (a letter is 7 high, and its width has a free column at the right)
             std::string letter(name);
             float up = 0.0f;
             if (classic && letter.size() == 1 && std::string_view("ABXY").find(letter[0]) != std::string_view::npos) {  // (the Classic Controller's are small letters)
                 letter[0] = static_cast<char>(letter[0] - 'A' + 'a');
                 if (letter[0] != 'b') up = 1.0f;  // (no higher than an x: its middle is lower)
             }
-            if (small) g.textSmall(letter, left + (static_cast<float>(s.width) * 0.5f - g.textSmallInk(letter)) * 0.5f, top + static_cast<float>(s.height / 2 - 5) * 0.5f - up * 0.5f, kPadEdge, false);
-            else g.text(letter, at(left + (static_cast<float>(s.width) * 0.5f - static_cast<float>(g.textWidth(letter) - 1)) * 0.5f), static_cast<float>(y - 3) - up, kPadEdge, false);
+            if (small) g.textSmall(letter, left + (static_cast<float>(s.width) * 0.5f - g.textSmallInk(letter)) * 0.5f, top + static_cast<float>(s.height / 2 - 5) * 0.5f - up * 0.5f, kPadInk, false);
+            else g.text(letter, at(left + (static_cast<float>(s.width) * 0.5f - static_cast<float>(g.textWidth(letter) - 1)) * 0.5f), static_cast<float>(y - 3) - up, kPadInk, false);
         }
     }
     return (s.width + 1) / 2;

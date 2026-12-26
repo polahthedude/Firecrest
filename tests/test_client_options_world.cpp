@@ -612,7 +612,7 @@ void test_pad_shapes() {  // each button in its own outline: two that share a le
     using falcon::padShape;
     for (const char* arm : {"Up", "Down", "Left", "Right", "Sides"}) CHECK(padShape(arm, true).cross && padShape(arm, false).cross);
     CHECK(!(padShape("B", false) == padShape("B", true)) && padShape("B", false).height > padShape("B", false).width && padShape("A", false) == padShape("A", true));
-    CHECK(padShape("C", false).oval && padShape("ZL", true).oval && !padShape("L", true).oval && !(padShape("Z", false) == padShape("C", false)));
+    CHECK(padShape("C", false).oval && !(padShape("ZL", true) == padShape("L", true)) && !padShape("L", true).oval && !(padShape("Z", false) == padShape("C", false)));
     // The letters drawn for one and a half: a stroke is 2 wide wherever it stands, and what is apart stays apart.
     falcon::Image sheet{8, 8, std::vector<unsigned char>(8 * 8 * 4, 0)};
     for (const int x : {0, 2, 5}) sheet.rgba[static_cast<std::size_t>(x) * 4 + 3] = 255;
@@ -627,6 +627,13 @@ void test_pad_shapes() {  // each button in its own outline: two that share a le
     }
     CHECK(padShape("B", false, true).height > padShape("B", false, true).width);
     CHECK(falcon::smallTextScale(1) == 1.0f && falcon::smallTextScale(2) == 0.75f && falcon::smallTextScale(3) * 3.0f == 2.0f && falcon::smallTextScale(4) == 0.75f);
+    // Their pictures: as large as the outline, clear corners, a dark rim, a light face, and only the arm that is meant lit.
+    const falcon::Image a = falcon::padImage("A", false, false), left = falcon::padImage("Left", false, false);
+    const auto red = [](const falcon::Image& i, int px, int py) { return static_cast<int>(i.rgba[static_cast<std::size_t>(py * i.width + px) * 4]); };
+    CHECK(a.width == 26 && a.height == 26 && a.alphaAt(0, 0) == 0 && a.alphaAt(13, 0) > 200 && red(a, 13, 0) < 60 && red(a, 13, 5) > 230 && red(a, 13, 22) < red(a, 13, 5));
+    CHECK(red(left, 4, 13) < 120 && red(left, 21, 13) > 180 && left.alphaAt(2, 2) == 0);
+    const falcon::Image zl = falcon::padImage("ZL", true, false), zr = falcon::padImage("ZR", true, false);  // (each other's mirror picture)
+    CHECK(zl.width == zr.width && zl.alphaAt(1, 1) == 0 && zl.alphaAt(zl.width - 2, 1) != 0 && zr.alphaAt(1, 1) != 0 && zr.alphaAt(zr.width - 2, 1) == 0);
     CHECK(falcon::padGlyphWidth("-&A", false) > falcon::padGlyphWidth("-", false) + falcon::padGlyphWidth("A", false));
 }
 

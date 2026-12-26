@@ -9,7 +9,6 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
-#include <fstream>
 
 namespace falcon {
 
@@ -166,50 +165,24 @@ void GameSession::applyPotionScaled(const std::string& potion, double durationSc
     }
 }
 
-// The effects an item gives when it is eaten or drunk (its consumable component's on_consume_effects in the game's item data): apply_effects
-// (with a probability), clear_all_effects (milk), remove_effects, teleport_randomly (chorus fruit).
+// The effects an item gives when it is eaten or drunk: given with a chance, one taken away (honey), all of them (milk), a jump (chorus fruit, 8 blocks each way at most).
 void GameSession::applyConsumeEffects(const std::string& itemName) {
-    auto it = consumeEffects_.find(itemName);
-    if (it == consumeEffects_.end()) {
-        nlohmann::json effects;
-        std::ifstream in(dataRoot_ / "items.json");
-        const nlohmann::json doc = nlohmann::json::parse(in, nullptr, false);
-        const std::string key = "minecraft:" + itemName;
-        if (doc.is_object() && doc.contains(key) && doc[key].contains("minecraft:consumable") && doc[key]["minecraft:consumable"].contains("on_consume_effects")) {
-            effects = doc[key]["minecraft:consumable"]["on_consume_effects"];
-        }
-        it = consumeEffects_.emplace(itemName, effects).first;
+    const ConsumeEffects does = consumeEffects(itemName);
+    if (does.clearAll) {
+        effects_.clear();
+        absorption_ = 0.0f;
     }
-    if (!it->second.is_array()) return;
-    const auto strip = [](std::string n) { return n.rfind("minecraft:", 0) == 0 ? n.substr(10) : n; };
-    for (const nlohmann::json& c : it->second) {
-        const std::string type = strip(c.value("type", std::string()));
-        if (type == "clear_all_effects") {
-            effects_.clear();
-            absorption_ = 0.0f;
-        } else if (type == "remove_effects" && c.contains("effects")) {
-            const nlohmann::json& list = c["effects"];
-            if (list.is_string()) (void)effects_.remove(strip(list.get<std::string>()));
-            else if (list.is_array())
-                for (const nlohmann::json& id : list) (void)effects_.remove(strip(id.get<std::string>()));
-        } else if (type == "apply_effects" && c.contains("effects") && randomFloat() < c.value("probability", 1.0f)) {
-            for (const nlohmann::json& e : c["effects"]) {
-                StatusEffect s;
-                s.id = strip(e.value("id", std::string()));
-                s.amplifier = e.value("amplifier", 0);
-                s.duration = e.value("duration", 0);
-                s.showIcon = e.value("show_icon", true);
-                addEffect(s);
-            }
-        } else if (type == "teleport_randomly") {  // (the diameter, 16 by default: up to half of it each way)
-            const auto spot = findRandomTeleportSpot(renderer_.level(), player_.x, player_.y, player_.z, static_cast<int>(c.value("diameter", 16.0)) / 2, rng_);
-            if (!spot) continue;
-            player_.setPosition((*spot)[0], (*spot)[1], (*spot)[2]);
-            player_.vx = player_.vy = player_.vz = 0.0;
-            player_.fallDistance = 0.0;
-            playWorldSound("entity.chorus_fruit.teleport", SoundSource::Players, 1.0f, 1.0f);
-        }
+    if (!does.cure.empty()) (void)effects_.remove(does.cure);
+    if (!does.give.empty() && randomFloat() < does.chance) {
+        for (const StatusEffect& e : does.give) addEffect(e);
     }
+    if (!does.teleport) return;
+    const auto spot = findRandomTeleportSpot(renderer_.level(), player_.x, player_.y, player_.z, 8, rng_);
+    if (!spot) return;
+    player_.setPosition((*spot)[0], (*spot)[1], (*spot)[2]);
+    player_.vx = player_.vy = player_.vz = 0.0;
+    player_.fallDistance = 0.0;
+    playWorldSound("entity.chorus_fruit.teleport", SoundSource::Players, 1.0f, 1.0f);
 }
 
 // Gui.renderEffects: in the top right corner, a frame and the effect's picture each, the good ones in the first row and the bad below; one

@@ -62,6 +62,7 @@ struct PadShape {
     bool operator==(const PadShape&) const = default;
 };
 [[nodiscard]] PadShape padShape(std::string_view name, bool classic, bool compact = false);
+[[nodiscard]] Image padImage(std::string_view name, bool classic, bool compact);  // its picture, a dot for each half unit, without the letter
 // how far in that row starts (and whatever is at its right end stops): nothing where the screen size already keeps it off the edge;
 [[nodiscard]] int consolePromptLeft(const GuiGraphics& g, int width);
 // Words at twice their size, the middle of the line at `middle`; and a row's: at that size on a second screen where `room` is enough;

@@ -582,7 +582,6 @@ private:
     void applyConsumeEffects(const std::string& itemName);
     void applyPotion(const ItemStack& stack);
     void renderEffects(GuiGraphics& g, int guiWidth);
-    std::map<std::string, nlohmann::json> consumeEffects_;
     std::map<std::string, nlohmann::json> musicAttributes_;  // "biome:ns:desert" / "dimension:overworld" -> the attribute (null: none)
     // The containers the world generation gave a loot table: the chunk makers (worker threads) post them, the tick fills each once its
     // chunk is in, if the block there is still a container and nothing is stored for it yet (a chest opened or emptied keeps what it has).

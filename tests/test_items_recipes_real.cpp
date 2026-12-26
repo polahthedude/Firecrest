@@ -1,11 +1,14 @@
 // D:/Projects/Falcon/tests/items tests: recipes real.
 #include "test_items_support.hpp"
 #include "falcon/world/brewing.hpp"
+#include "falcon/world/effects.hpp"
 #include "falcon/world/enchantments.hpp"
 #include "falcon/world/recipe_book.hpp"
 
 #include <map>
 #include <array>
+#include <fstream>
+#include <nlohmann/json.hpp>
 #include <set>
 
 std::string craft(const RecipeManager& recipes, int w, int h, const std::vector<ItemStack>& grid) {
@@ -310,6 +313,36 @@ void test_item_registry_and_recipes_real(const std::filesystem::path& dataDir) {
     for (const char* weapon : {"wooden_sword", "copper_sword", "netherite_sword", "mace", "trident"}) CHECK(!get(weapon).breaksInCreative());
     for (const char* other : {"diamond_axe", "diamond_pickaxe", "iron_spear", "bow", "stick", "shears", "stone"}) CHECK(get(other).breaksInCreative());
     CHECK(get("apple").food && get("apple").food->nutrition == 4 && std::abs(get("apple").food->saturation - 2.4f) < 1e-5f && !get("apple").food->canAlwaysEat);
+    {  // what the foods and drinks do is built in: the same as the game's data says, for every item
+        std::ifstream in(dataDir / "items.json");
+        const auto doc = nlohmann::json::parse(in, nullptr, false);
+        const auto plain = [](std::string s) { return s.starts_with("minecraft:") ? s.substr(10) : s; };
+        int some = 0;
+        for (const ItemType& t : items->items()) {
+            ConsumeEffects want;
+            const auto entry = doc.find("minecraft:" + t.name);
+            if (entry != doc.end() && entry->contains("minecraft:consumable")) {
+                for (const auto& c : (*entry)["minecraft:consumable"].value("on_consume_effects", nlohmann::json::array())) {
+                    const std::string type = plain(c.at("type"));
+                    ++some;
+                    if (type == "clear_all_effects") want.clearAll = true;
+                    else if (type == "remove_effects") want.cure = plain(c.at("effects"));
+                    else if (type == "teleport_randomly") want.teleport = !c.contains("diameter");
+                    else if (type == "apply_effects") {
+                        want.chance = c.value("probability", 1.0f);
+                        for (const auto& e : c.at("effects")) want.give.push_back({plain(e.at("id")), e.value("amplifier", 0), e.value("duration", 0), e.value("show_icon", true)});
+                    } else CHECK(type == "play_sound" && t.name == "ominous_bottle");  // (completeUsingItem's own)
+                }
+            }
+            const ConsumeEffects have = consumeEffects(t.name);
+            CHECK(have.clearAll == want.clearAll && have.cure == want.cure && have.teleport == want.teleport && have.chance == want.chance && have.give.size() == want.give.size());
+            for (std::size_t i = 0; i < std::min(have.give.size(), want.give.size()); ++i) {
+                const StatusEffect &a = have.give[i], &b = want.give[i];
+                CHECK(a.id == b.id && a.amplifier == b.amplifier && a.duration == b.duration && a.showIcon == b.showIcon);
+            }
+        }
+        CHECK(some == 11);
+    }
     CHECK(get("golden_apple").food && get("golden_apple").food->canAlwaysEat && get("stone").food == std::nullopt);
     CHECK(std::abs(get("iron_chestplate").armor - 6.0f) < 1e-5f && get("iron_chestplate").armorSlot == EquipSlot::Chest &&
           get("iron_chestplate").equipSlot == EquipSlot::Chest && get("iron_chestplate").maxDamage == 240);
