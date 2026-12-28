@@ -82,7 +82,7 @@ App::App(HttpClient& http, AppOptions options, AppHooks hooks) : http_(http), op
     state_["accounts"] = {{"offered", falcon::net::signInOffered()}, {"onCard", json::array()}, {"status", "idle"}, {"text", ""}, {"code", ""}, {"url", ""}};
     state_["pack"] = {{"id", ""}, {"status", "idle"}, {"text", ""}};  // the pack whose page is open: working, ready, error
     state_["card"] = "";  // where packs go: the card the game is built onto, unless that is a .zip
-    state_["worlds"] = json::array(), state_["world"] = "";
+    state_["worlds"] = json::array(), state_["world"] = "";  // (the world a data pack goes into; empty: the list for new worlds)
 }
 
 App::~App() {
@@ -205,19 +205,21 @@ void App::handle(const std::string& message, const fs::path& dropped) {
         if (what == "folder") useCard(*path);
     } else if (what == "card") {
         if (const auto path = pick("card")) useCard(*path);
-    } else if (what == "packs" || what == "search" || what == "pack" || what == "addPack" || what == "removePack" || what == "world") {
+    } else if (what == "packs" || what == "search" || what == "pack" || what == "addPack" || what == "addPackFile" || what == "removePack" || what == "world") {
         const auto text = [&](const char* key) { return m.contains(key) && m[key].is_string() ? m[key].get<std::string>() : std::string(); };
         const std::string kind = text("kind") == "datapack" ? "datapack" : "resourcepack", id = text("id"), name = text("name"), query = text("query");
         const bool more = m.contains("more") && m["more"] == true;
-        if (what == "addPack" && cardOf(state()).empty()) {  // (asked for when it is needed, and then the pack goes on)
+        const std::optional<fs::path> file = what != "addPackFile" ? fs::path() : dropped.empty() ? pick("pack") : std::optional(dropped);
+        if (!file) return;
+        if ((what == "addPack" || what == "addPackFile") && cardOf(state()).empty()) {  // (asked for when it is needed, and then the pack goes on)
             const auto path = pick("card");
             if (!path) return;
             useCard(*path), wait();
         }
         begin([=, this] {
             if (what == "pack") return showPack(kind, id);
-            if (what == "world") set([&](json& s) { s["world"] = name; });
-            if (what == "addPack") addPack(kind, id);
+            if (what == "world") set([&](json& s) { s["world"] = name, s["packs"][kind]["status"] = "idle", s["packs"][kind]["text"] = ""; });
+            if (what == "addPack" || what == "addPackFile") addPack(kind, id, *file);
             if (what == "removePack") removePack(kind, name);
             lookAtCard(kind);
             const json packs = state()["packs"][kind];
@@ -281,7 +283,7 @@ void App::lookAtCard(const std::string& kind) {
     const fs::path card = cardOf(s);
     const auto worlds = worldsOnCard(card);
     std::string world = s["world"];
-    if (std::find(worlds.begin(), worlds.end(), world) == worlds.end()) world = worlds.empty() ? "" : worlds.front();
+    if (std::find(worlds.begin(), worlds.end(), world) == worlds.end()) world.clear();
     json packs = json::array();  // (with what is known of those that were sent from here)
     for (const std::string& name : packsOnCard(card, kindOf(kind), world)) {
         json pack = {{"name", name}, {"title", name}, {"id", ""}};
@@ -328,7 +330,7 @@ void App::useCard(const fs::path& card) {
     });
 }
 
-void App::addPack(const std::string& kind, const std::string& id) {
+void App::addPack(const std::string& kind, const std::string& id, const fs::path& file) {
     const json before = state();
     const fs::path card = cardOf(before);
     const auto end = [&](const char* status, const std::string& text) { set([&](json& s) { s["packs"][kind]["status"] = status, s["packs"][kind]["text"] = text; }); };
@@ -336,14 +338,20 @@ void App::addPack(const std::string& kind, const std::string& id) {
     const ProgressFn progress = sparing([&](const Progress& p) {
         set([&](json& s) { json& packs = s["packs"][kind]; packs["text"] = p.label, packs["done"] = p.done, packs["total_bytes"] = p.total; });
     });
-    set([&](json& s) { json& packs = s["packs"][kind]; packs["status"] = "working", packs["text"] = "Asking Modrinth", packs["total_bytes"] = 0; });
-    const auto pack = fetchPack(http_, kindOf(kind), id, before["world"], workFolder() / "packs", progress, cancel_);
+    set([&](json& s) { json& packs = s["packs"][kind]; packs["status"] = "working", packs["text"] = file.empty() ? "Asking Modrinth" : "Looking at the file", packs["total_bytes"] = 0; });
+    const auto pack = file.empty() ? fetchPack(http_, kindOf(kind), id, card, before["world"], workFolder() / "packs", progress, cancel_) : packFromFile(kindOf(kind), file, textOf(file.filename()), card, before["world"]);
     const auto written = pack ? writeFolder(pack->files, card, progress, cancel_) : Result<bool>::fail(pack.error);
     if (!written) {
-        logLine("no pack " + id + ": " + written.error.message);
+        logLine("no pack " + (file.empty() ? id : textOf(file)) + ": " + written.error.message);
         return end(written.error.code == "cancelled" ? "idle" : "error", written.error.message);
     }
     logLine("pack " + pack->name + " put on " + textOf(card));
+    const std::string more = pack->note.empty() ? "" : " " + pack->note;
+    if (!file.empty()) {  // (one of that name from Modrinth is written over: its page is no longer this one's)
+        std::erase_if(packsKnown_, [&](const auto& one) { return one.first.starts_with(kind) && one.second["name"] == pack->name; });
+        writeFileAtomic(packsKnownFile(), json(packsKnown_).dump(-1, ' ', false, json::error_handler_t::replace));
+        return end("done", pack->name + " is on the card." + more);
+    }
     json known = {{"id", id}, {"title", pack->name}};
     if (before["pack"]["id"] == id && before["pack"]["status"] == "ready") {
         for (const char* key : {"title", "about", "icon", "downloads"}) known[key] = before["pack"][key];
@@ -354,7 +362,7 @@ void App::addPack(const std::string& kind, const std::string& id) {
     known["name"] = pack->name;
     packsKnown_[kind + id] = known;
     writeFileAtomic(packsKnownFile(), json(packsKnown_).dump(-1, ' ', false, json::error_handler_t::replace));
-    end("done", known["title"].get<std::string>() + " is on the card." + (pack->needsMore ? " It asks for something else as well, often a mod, so it may change little in Firecrest." : ""));
+    end("done", known["title"].get<std::string>() + " is on the card." + (pack->needsMore ? " It asks for something else as well, often a mod, so it may change little in Firecrest." : "") + more);
 }
 
 void App::removePack(const std::string& kind, const std::string& name) {

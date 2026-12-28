@@ -314,13 +314,6 @@ void WorldMoreScreen::openTab(int tab) {
     relayout();
 }
 
-bool WorldMoreScreen::keyPressed(int key, int mods) {
-    if (key != 258) return GameRulesScreen::keyPressed(key, mods);  // (Tab: the console's tab button)
-    navigator_.playButtonClick();
-    openTab(1 - tab_);
-    return true;
-}
-
 void WorldMoreScreen::addOptions() {
     if (tab_ == 0) return addWorldOptions();
     auto host = makeToggle("Host Privileges", settings_.effectiveAllowCommands(), kBigWidth, [this](bool on) { settings_.allowCommands = on; });

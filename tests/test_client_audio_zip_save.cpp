@@ -708,6 +708,18 @@ void test_console_tabs() {
     nav.px = 110.0;  // on the middle tab: right goes to the last one, not to the row under it; down goes to the row
     CHECK(screen.moveFocus(262, 0) && nav.py < 30.0 && nav.px > last.x);
     CHECK(screen.moveFocus(264, 0) && nav.py > 36.0);
+    // The bumpers open the next tab, or with shift the one before, round and round; a press that lays the screen out anew is safe.
+    class Tabbed : public TabsOverRowScreen {
+    public:
+        using TabsOverRowScreen::TabsOverRowScreen;
+        void init() override {
+            addConsoleTabs({10, 30, 200, 100}, {"Load", "Create", "Join"}, tab, [this](int i) { tab = i, relayout(); });
+        }
+        int tab = 0;
+    } tabbed(nav);
+    tabbed.resize(320, 240);
+    CHECK(tabbed.moveFocus(258, 0) && tabbed.tab == 1 && tabbed.moveFocus(258, 0) && tabbed.tab == 2 && tabbed.moveFocus(258, 0) && tabbed.tab == 0);
+    CHECK(tabbed.moveFocus(258, 1) && tabbed.tab == 2 && !screen.moveFocus(258, 0));
     // A stick's pointer settles on the small thing it is at, not on a wide one and not from far away.
     TabsOverRowScreen settles(nav);
     settles.slots = true;

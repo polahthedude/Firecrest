@@ -178,6 +178,7 @@ class ConsoleTab : public Button {
 public:
     ConsoleTab(std::string message, const Rect& r, const Rect& panel, bool current)
         : Button(std::move(message), r.x, r.y, r.width, r.height), panel_(panel), current_(current) {}
+    [[nodiscard]] bool isCurrent() const { return current_; }
 
 protected:
     void renderContents(GuiGraphics& graphics) override;

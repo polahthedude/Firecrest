@@ -151,6 +151,20 @@ std::optional<std::string> flatLayersOf(const worldgen::JsonValue& generator) {
     return flat.text();
 }
 
+// A file copied a piece at a time (fs::copy_file fails on the 3DS and leaves an empty file: it asks the card for permissions it does not have).
+bool copyOneFile(const fs::path& from, const fs::path& to) {
+    std::ifstream in(from, std::ios::binary);
+    std::ofstream out(to, std::ios::binary | std::ios::trunc);
+    if (!in || !out) return false;
+    std::vector<char> piece(16 * 1024);
+    while (in) {
+        in.read(piece.data(), static_cast<std::streamsize>(piece.size()));
+        out.write(piece.data(), in.gcount());
+    }
+    out.flush();
+    return in.eof() && static_cast<bool>(out);
+}
+
 }  // namespace
 
 std::vector<std::string> worldTypeIds(const std::vector<fs::path>& packs) {
@@ -346,8 +360,7 @@ bool createWorldFolder(const fs::path& savesDir, const std::string& folder, cons
         std::error_code at;
         if (fs::is_regular_file(pack, at)) {  // (a .zip is copied as it is)
             fs::create_directories(to.parent_path(), ec);
-            fs::copy_file(pack, to, ec);
-            if (ec) return fail("a data pack");
+            if (ec || !copyOneFile(pack, to)) return fail("a data pack");
             continue;
         }
         fs::create_directories(to, ec);
@@ -363,20 +376,6 @@ std::optional<std::vector<unsigned char>> readWhole(const fs::path& file) {
     std::ifstream in(file, std::ios::binary);
     if (!in) return std::nullopt;
     return std::vector<unsigned char>((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-}
-
-// A file copied a piece at a time (fs::copy_file asks a FAT card for permissions it does not have).
-bool copyOneFile(const fs::path& from, const fs::path& to) {
-    std::ifstream in(from, std::ios::binary);
-    std::ofstream out(to, std::ios::binary | std::ios::trunc);
-    if (!in || !out) return false;
-    std::vector<char> piece(16 * 1024);
-    while (in) {
-        in.read(piece.data(), static_cast<std::streamsize>(piece.size()));
-        out.write(piece.data(), in.gcount());
-    }
-    out.flush();
-    return in.eof() && static_cast<bool>(out);
 }
 
 bool copyFolder(const fs::path& from, const fs::path& to) {

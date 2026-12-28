@@ -399,23 +399,27 @@ void test_packs() {
     http.on("GET", search, {FakeHttp::unreachable()});
     CHECK(searchPacks(http, PackKind::Resource, "a&b", 20).error.code == "network");
 
-    // A data pack: only what the game can load is unpacked, and nothing outside its folder. The newest release is taken, not the beta.
-    CHECK(writeZip({file("pack.mcmeta", "{}"), file("data/x/function/a.mcfunction", "say 1"), file("data/../../evil", "no"), file("data/x/Function/B.txt", "no"), file("assets/x.png", "no")}, made, nullptr, cancel).ok() && readFile(made, zip));
+    // A data pack stays a .zip too, for new worlds or in one world; its pictures go along as a resource pack. The newest release is taken, not the beta.
+    const std::string meta = R"({"pack":{"description":"","min_format":1,"max_format":9999}})";
+    CHECK(writeZip({file("pack.mcmeta", meta), file("data/x/function/a.mcfunction", "say 1"), file("data/x/worldgen/biome/a.json", "{}"), file("data/x/enchantment_provider/a.json", "{}"), file("assets/x.png", "no")}, made, nullptr, cancel).ok() && readFile(made, zip));
     const auto versions = [&](const std::string& name, const std::string& url, const std::string& hash, std::uint64_t size) {
         const auto one = [&](const char* type, const std::string& n) { return json{{"version_type", type}, {"dependencies", json::array({{{"dependency_type", "required"}}})}, {"files", json::array({{{"filename", n}, {"url", url}, {"size", size}, {"primary", true}, {"hashes", {{"sha1", hash}}}}})}}; };
         return FakeHttp::reply(200, json::array({one("beta", "beta.zip"), one("release", name)}).dump());
     };
     const auto address = [&](const char* loader) { return api + "project/P/version?" + formEncode({{"loaders", std::string("[\"") + loader + "\"]"}, {"game_versions", "[\"" + id + "\"]"}, {"include_changelog", "false"}}); };
-    const auto fetch = [&](PackKind kind, const char* world = "My World") { return fetchPack(http, kind, "P", world, dir / "work", nullptr, cancel); };
+    const auto fetch = [&](PackKind kind, const char* world = "My World") { return fetchPack(http, kind, "P", card, world, dir / "work", nullptr, cancel); };
     http.on("GET", address("datapack"), {versions("../Pack|1 §.ZIP", cdn, sha1Hex(zip), zip.size())});
     http.on("GET", cdn, {FakeHttp::reply(200, zip)});
     const auto data = fetch(PackKind::Data);
-    CHECK(data.ok() && data->needsMore && data->name == "_Pack_1 __" && data->files.size() == 2);
-    CHECK(fetch(PackKind::Data, "").error.code == "world" && fetch(PackKind::Data, "..").error.code == "world");
+    CHECK(data.ok() && data->needsMore && data->name == "_Pack_1 __.zip" && data->files.size() == 2 && data->note.find("My World") != std::string::npos && data->note.find("enchantment_provider") != std::string::npos);
+    CHECK(fetch(PackKind::Data, "..").error.code == "world" && fetch(PackKind::Data, "a/b").error.code == "world");
     fs::create_directories(card / "falcon" / "game" / "saves" / "My World");
     CHECK(worldsOnCard(card).empty() && writeFileAtomic(card / "falcon" / "game" / "saves" / "My World" / "level.dat", "x") && worldsOnCard(card) == std::vector<std::string>{"My World"});
     CHECK(writeFolder(data->files, card, nullptr, cancel).ok() && packsOnCard(card, PackKind::Data, "My World") == std::vector<std::string>{data->name});
-    CHECK(readFile(card / "falcon" / "game" / "saves" / "My World" / "datapacks" / data->name / "data" / "x" / "function" / "a.mcfunction", text) && text == "say 1");
+    CHECK(sha1FileHex(card / "falcon" / "game" / "saves" / "My World" / "datapacks" / data->name) == sha1Hex(zip) && packsOnCard(card, PackKind::Data, "").empty());
+    CHECK(packsOnCard(card, PackKind::Resource, "") == std::vector<std::string>{data->name} && removePack(card, PackKind::Resource, "", data->name));
+    const auto fresh = fetch(PackKind::Data, "");  // (for new worlds: nothing of theirs can lose its ground)
+    CHECK(fresh.ok() && fresh->note.find("the ground") == std::string::npos && fresh->files[0].name == "falcon/game/datapacks/" + data->name);
     CHECK(!removePack(card, PackKind::Data, "My World", "..") && !removePack(card, PackKind::Data, "My World", "") && removePack(card, PackKind::Data, "My World", data->name));
     CHECK(packsOnCard(card, PackKind::Data, "My World").empty() && fs::exists(card / "falcon" / "game" / "saves" / "My World" / "level.dat"));
 
@@ -425,6 +429,18 @@ void test_packs() {
     CHECK(page.ok() && (*page)["body"] == "# Hi" && (*page)["license"] == "MIT" && (*page)["web"] == "https://modrinth.com/datapack/a%2Fb" && (*page)["name"] == data->name && (*page)["needsMore"] == true && (*page)["problem"] == "");
     CHECK(page.ok() && (*page)["gallery"].size() == 1 && (*page)["gallery"][0]["large"] == "https://cdn.modrinth.com/1");
     CHECK(packPage(http, PackKind::Data, "none").error.code == "service");
+
+    // One of the player's own, on a New 3DS's card; and what is no pack, or one of the other kind.
+    const fs::path other = dir / "3ds card", own = dir / "own.zip";
+    fs::create_directories(other / "3ds" / "falcon");
+    const auto put = [&](PackKind kind, const std::vector<PackageFile>& files) { return writeZip(files, own, nullptr, cancel).ok() ? packFromFile(kind, own, "Own.zip", other, "") : Result<FetchedPack>::fail("test", ""); };
+    const auto mine = put(PackKind::Data, {file("pack.mcmeta", meta), file("26_4/data/x/recipe/a.json", "{}")});
+    CHECK(mine.ok() && mine->note.empty() && mine->files.size() == 1 && writeFolder(mine->files, other, nullptr, cancel).ok() && fs::exists(other / "3ds" / "falcon" / "game" / "datapacks" / "Own.zip"));
+    CHECK(packsOnCard(other, PackKind::Data, "") == std::vector<std::string>{"Own.zip"});
+    CHECK(put(PackKind::Resource, {file("pack.mcmeta", meta), file("data/x/recipe/a.json", "{}")}).error.code == "kind");
+    CHECK(put(PackKind::Data, {file("pack.mcmeta", meta), file("assets/x/metadata/a.json", "{}")}).error.code == "kind");
+    CHECK(put(PackKind::Data, {file("Own/pack.mcmeta", meta), file("Own/data/x/recipe/a.json", "{}")}).error.code == "unknown");
+    CHECK(writeFileAtomic(own, "no zip") && packFromFile(PackKind::Data, own, "Own.zip", other, "").error.code == "unknown");
 
     // A resource pack stays a .zip.
     http.on("GET", address("minecraft"), {versions("Nice.zip", cdn, sha1Hex(zip), zip.size())});
@@ -454,6 +470,15 @@ void test_packs() {
     const json now = app.state();
     CHECK(packsOnCard(card, PackKind::Resource, "") == std::vector<std::string>{"Nice.zip"} && now["packs"]["resourcepack"]["status"] == "done" && now["packs"]["resourcepack"]["onCard"][0]["id"] == "P");
     CHECK(now["output"]["kind"] == "zip" && now["card"].get<std::string>().ends_with("card"));
+    // A .zip of the player's own, chosen and dropped: for new worlds, then into a world.
+    CHECK(writeZip({file("pack.mcmeta", meta), file("data/x/recipe/a.json", "{}")}, own, nullptr, cancel).ok());
+    picked = own, asked.clear();
+    app.handle(R"({"do":"addPackFile","kind":"datapack"})"), app.wait();
+    app.handle(R"({"do":"world","kind":"datapack","name":"My World"})"), app.wait();
+    app.handle(R"({"do":"addPackFile","kind":"datapack"})", own), app.wait();
+    CHECK(asked == "pack " && packsOnCard(card, PackKind::Data, "") == std::vector<std::string>{"own.zip"} && packsOnCard(card, PackKind::Data, "My World") == std::vector<std::string>{"own.zip"});
+    app.handle(R"({"do":"world","kind":"datapack","name":"gone"})"), app.wait();
+    CHECK(app.state()["world"] == "" && app.state()["packs"]["datapack"]["onCard"].size() == 1 && app.state()["packs"]["datapack"]["text"] == "");
     app.handle(R"({"do":"play"})"), app.wait();  // (Firecrest on this PC needs the player's own Minecraft)
     CHECK(app.state()["play"]["status"] == "error" && !fs::exists(dir / "home" / "play"));
     CHECK(!startProgram(dir / "nothing.exe", {}));
@@ -531,8 +556,25 @@ void test_channel() {
 
 }  // namespace
 
-int main() {
+// falcon_launcher_tests --live <card> <resource|data> <words> [world]: by hand only, the first pack Modrinth lists for the words, put on that folder for real.
+int live(const fs::path& card, const std::string& kindName, const std::string& words, const std::string& world) {
+    const auto http = makeSystemHttpClient("FirecrestBuilder");
+    const PackKind kind = kindName == "data" ? PackKind::Data : PackKind::Resource;
+    const std::atomic<bool> cancel{false};
+    const auto found = searchPacks(*http, kind, words, 0);
+    if (!found.ok()) return std::printf("search: %s\n", found.error.code.c_str()), 1;
+    if (found.value->at("items").empty()) return std::printf("nothing found\n"), 1;
+    const auto& first = found.value->at("items").front();
+    const auto pack = fetchPack(*http, kind, first.at("id").get<std::string>(), card, world, card / "work", nullptr, cancel);
+    if (!pack.ok()) return std::printf("fetch: %s %s\n", pack.error.code.c_str(), pack.error.message.c_str()), 1;
+    const auto put = writeFolder(pack.value->files, card, nullptr, cancel);
+    std::printf("%s\n%s\n%s\n", pack.value->name.c_str(), pack.value->note.c_str(), put.ok() ? "on the card" : put.error.code.c_str());
+    return put.ok() ? 0 : 1;
+}
+
+int main(int argc, char** argv) {
     _putenv_s("FALCON_LAUNCHER_NO_BROWSER", "1");
+    if (argc > 4 && std::string(argv[1]) == "--live") return live(argv[2], argv[3], argv[4], argc > 5 ? argv[5] : "");
     std::printf("launcher tests\n");
     test_hash_and_encoding();
     test_safe_paths_and_urls();

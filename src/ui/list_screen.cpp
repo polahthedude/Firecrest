@@ -133,7 +133,8 @@ void ListScreen::render(GuiGraphics& graphics, int mouseX, int mouseY, const Fra
         }
     }
     Screen::render(graphics, mouseX, mouseY, time);
-    if (secondScreen.roomy()) consoleTitle(graphics, text(titleKey_), width_);
+    const bool tabs = std::any_of(widgets_.begin(), widgets_.end(), [](const auto& widget) { return dynamic_cast<const ConsoleTab*>(widget.get()) != nullptr; });
+    if (secondScreen.roomy() && !tabs) consoleTitle(graphics, text(titleKey_), width_);  // (its tabs are where the title would be)
 }
 
 Rect ListScreen::panelRect() const { return consolePage(width_, height_); }

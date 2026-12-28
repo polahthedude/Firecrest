@@ -1,6 +1,7 @@
 #include "falcon/assets/data_packs.hpp"
 #include "falcon/game/world_customize_screens.hpp"
 
+#include "falcon/text/text_layout.hpp"
 #include "falcon/ui/gui_graphics.hpp"
 #include "falcon/util/text_util.hpp"
 
@@ -264,7 +265,14 @@ void NewWorldPacksScreen::addOptions() {
     for (const fs::path& pack : datapacks::discover(folder)) {
         if (std::find(packs.begin(), packs.end(), pack) == packs.end()) packs.push_back(pack);
     }
-    if (packs.empty()) addHeader("Put data packs (.zip or folders) in " + utf8FromPath(folder));
+    if (packs.empty()) {
+#ifdef FALCON_CONSOLE
+        const int room = (panelRect().width - 60) / (secondScreen.roomy() ? 2 : 1);  // (less the borders and the scroll bar; the text is twice the size there)
+        for (const std::string& line : wrapText(font(), "No data packs yet. Put them on the card with Firecrest Builder, or in " + utf8FromPath(folder), room)) addHeader(line);
+#else
+        addHeader("Put data packs (.zip or folders) in " + utf8FromPath(folder));
+#endif
+    }
     for (const fs::path& pack : packs) {
         const bool on = std::find(settings_.dataPacks.begin(), settings_.dataPacks.end(), pack) != settings_.dataPacks.end();
         auto toggle = makeToggle(utf8FromPath(pack.filename()), on, kBigWidth, [this, pack](bool now) {

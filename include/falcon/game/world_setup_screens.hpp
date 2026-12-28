@@ -115,7 +115,6 @@ class WorldMoreScreen : public GameRulesScreen {
 public:
     WorldMoreScreen(ScreenNavigator& navigator, ScreenServices& services, NewWorldSettings& settings, bool made)
         : GameRulesScreen(navigator, services, &settings.gameRules), settings_(settings), made_(made), tab_(made ? 1 : 0) {}
-    bool keyPressed(int key, int mods) override;
     [[nodiscard]] const char* prompts() const override { return "A Select|B Back|- Next Tab"; }
 
 protected:

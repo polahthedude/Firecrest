@@ -70,6 +70,10 @@
   #search { margin: 16px 0 20px; }
   #query { font: inherit; color: inherit; background: var(--raised); border: 1px solid var(--edge); border-radius: 6px; padding: 4px 12px; height: 38px; min-width: 0; flex: 1; user-select: text; }
   #search button { min-height: 38px; }
+  #place { margin-top: 16px; }
+  #place select { font: inherit; color: inherit; background: var(--raised); border: 1px solid var(--edge); border-radius: 6px; padding: 4px 10px; min-width: 0; max-width: 420px; flex: 0 1 auto; }
+  #packDrop { padding: 6px 14px; margin: -8px 0 18px; }
+  #packDrop button { font-size: inherit; text-decoration: underline; min-height: 0; }
   #views { display: flex; gap: 20px; align-items: baseline; border-bottom: 1px solid var(--line); }
   #views button { background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 0 0 4px; color: var(--soft); }
   #views button:hover { background: none; color: var(--ink); }
@@ -134,7 +138,7 @@
 
 <header id="top">
   <div id="brand"><svg xmlns="http://www.w3.org/2000/svg" viewBox="11 -20 212 212" id="logo" aria-hidden="true"><defs><linearGradient id="ob" gradientUnits="userSpaceOnUse" x1="40" y1="140" x2="168" y2="4"><stop offset="0.0" stop-color="#ffc648"/><stop offset="0.5" stop-color="#f58a2c"/><stop offset="1.0" stop-color="#d93a22"/></linearGradient><linearGradient id="gb" gradientUnits="userSpaceOnUse" x1="76" y1="134" x2="204" y2="66"><stop offset="0.0" stop-color="#a6cf5b"/><stop offset="1.0" stop-color="#2f9b86"/></linearGradient><linearGradient id="cb" gradientUnits="userSpaceOnUse" x1="76" y1="134" x2="198" y2="154"><stop offset="0.0" stop-color="#f6f2e6"/><stop offset="1.0" stop-color="#e6d8c2"/></linearGradient><linearGradient id="lb" gradientUnits="userSpaceOnUse" x1="24" y1="154" x2="190" y2="10"><stop offset="0.0" stop-color="#fff0b0"/><stop offset="0.5" stop-color="#ffc04a"/><stop offset="1.0" stop-color="#ff8a3c"/></linearGradient></defs><g fill="url(#lb)" stroke="url(#lb)" stroke-width="16" stroke-linejoin="miter" stroke-miterlimit="6"><path d="M47.00 104.00 A96.00 96.00 0 0 1 168.00 4.00 A72.00 72.00 0 0 0 136.89 49.14 L136.89 61.14 L76.00 134.50Z"/><path d="M58.84 110.43 A96.00 96.00 0 0 1 204.00 66.00 A72.00 72.00 0 0 0 160.17 127.33 L160.17 139.33 L76.00 134.50Z"/><path d="M76.00 134.50 A96.00 96.00 0 0 1 198.00 154.00 A72.00 72.00 0 0 0 136.50 170.35 A96.00 96.00 0 0 1 76.00 134.50Z"/><path d="M47.00 104.00 A48.00 48.00 0 0 1 76.00 134.50 A192.00 192.00 0 0 0 24.00 154.00 A96.00 96.00 0 0 1 47.00 104.00Z"/></g><path d="M47.00 104.00 A96.00 96.00 0 0 1 168.00 4.00 A72.00 72.00 0 0 0 136.89 49.14 L136.89 61.14 L76.00 134.50Z" fill="url(#ob)"/><path d="M58.84 110.43 A96.00 96.00 0 0 1 204.00 66.00 A72.00 72.00 0 0 0 160.17 127.33 L160.17 139.33 L76.00 134.50Z" fill="url(#gb)"/><path d="M76.00 134.50 A96.00 96.00 0 0 1 198.00 154.00 A72.00 72.00 0 0 0 136.50 170.35 A96.00 96.00 0 0 1 76.00 134.50Z" fill="url(#cb)"/><path d="M78.00 101.00 L119.00 86.00 A25.00 25.00 0 0 1 78.00 101.00Z" fill="#20241f"/><path d="M47.00 104.00 A48.00 48.00 0 0 1 76.00 134.50 A192.00 192.00 0 0 0 24.00 154.00 A96.00 96.00 0 0 1 47.00 104.00Z" fill="url(#ob)"/></svg><span>Firecrest Builder</span></div>
-  <div id="tabs" role="tablist"><button role="tab" data-tab="play">Play</button><button role="tab" data-tab="build">Consoles</button><button role="tab" data-tab="resourcepack">Resource packs</button><button role="tab" data-tab="accounts">Accounts<span id="accountsSoon">Soon</span></button><button role="tab" data-tab="datapack">Data packs<span>Soon</span></button><button role="tab" data-tab="mods">Mods<span>Soon</span></button></div>
+  <div id="tabs" role="tablist"><button role="tab" data-tab="play">Play</button><button role="tab" data-tab="build">Consoles</button><button role="tab" data-tab="resourcepack">Resource packs</button><button role="tab" data-tab="datapack">Data packs</button><button role="tab" data-tab="accounts">Accounts<span id="accountsSoon">Soon</span></button><button role="tab" data-tab="mods">Mods<span>Soon</span></button></div>
 </header>
 
 <main id="play-tab" class="page">
@@ -209,15 +213,17 @@
     <h2>Start it on your Wii</h2>
     <p class="why">The Homebrew Channel must already be on the console. It is what starts Firecrest.</p>
     <div class="answer"><ol id="steps"></ol></div>
-    <div class="buttons"><button data-do="open">Open the folder</button><button id="toPacks">Add resource packs</button></div>
+    <div class="buttons"><button data-do="open">Open the folder</button><button id="toPacks">Add resource packs</button><button id="toData">Add data packs</button></div>
   </div>
 </section>
 </main>
 
 <main id="packs-tab" class="page" hidden>
-  <h1>Resource packs</h1>
-  <p class="why">Change how the game looks and sounds. These come from Modrinth, and only packs of 16x or smaller are shown because the console has little memory.</p>
-  <form class="row" id="search"><input type="search" id="query" aria-label="Search resource packs" placeholder="Search resource packs" maxlength="100" autocomplete="off" spellcheck="false"><button>Search</button></form>
+  <h1 id="packsTitle"></h1>
+  <p class="why" id="packsWhy"></p>
+  <div id="place"><label for="world">Put them in <select id="world"></select></label><p id="placeNote" class="small"></p></div>
+  <form class="row" id="search"><input type="search" id="query" maxlength="100" autocomplete="off" spellcheck="false"><button>Search</button></form>
+  <p class="small drop" id="packDrop">Have a pack on this PC already? <button class="plain" id="packFile" data-add="1">Choose its .zip…</button> or drop it here.</p>
   <div id="views"><button data-view="browse">Browse</button><button data-view="card" id="cardView"></button><span id="heading" class="small"></span></div>
   <div id="list"></div>
   <div class="buttons" style="justify-content: center"><button id="more">Show more</button></div>
@@ -266,7 +272,14 @@
   const show = (id, on) => { $(id).hidden = !on; };
   const say = (id, text, kind = "") => { $(id).textContent = text; $(id).hidden = !text; if (kind !== null) $(id).className = kind; };
   const make = (tag, className = "", text = "") => Object.assign(document.createElement(tag), { className, textContent: text });
-  const KIND = "resourcepack";
+  // The two tabs of packs, which are one page: what each says. KIND: the one shown (last).
+  const PACKS = {
+    resourcepack: { title: "Resource packs", one: "resource packs", why: "Change how the game looks and sounds. These come from Modrinth, and only packs of 16x or smaller are shown because the console has little memory.",
+      after: () => "Turn it on in the game under Resource Packs: on a Wii in Help & Options, Settings, Game Options." },
+    datapack: { title: "Data packs", one: "data packs", why: "Change how the game plays: new land, structures, dimensions, recipes and mobs. These come from Modrinth. Most work in Firecrest. A pack with much new land makes a console slower.",
+      after: (s) => s.world ? `It is on the next time you play ${s.world}.` : "In the game, choose it when you make a world: More Options, Data Packs." },
+  };
+  let KIND = "resourcepack";
   let last = null, skipped = false;
   let from = 0;  // the step the player just worked on: when it is done, the page goes on to the next one
 
@@ -331,14 +344,15 @@
   addEventListener("popstate", (e) => { scrolls[key()] = scrollY; at = e.state ?? { tab: "play", view: "browse", pack: null }; draw(scrolls[key()] ?? 0); });
 
   function draw(top) {
-    const packs = at.tab === KIND;
+    const packs = at.tab in PACKS;
+    if (packs && KIND !== at.tab) { KIND = at.tab; $("query").value = last?.packs[KIND].query ?? ""; }
     from = 0;
     for (const b of document.querySelectorAll("[data-tab]")) b.setAttribute("aria-selected", b.dataset.tab === at.tab);
     for (const b of document.querySelectorAll("[data-view]")) b.setAttribute("aria-pressed", b.dataset.view === at.view);
     show("play-tab", at.tab === "play"); show("build-tab", at.tab === "build"); show("packs-tab", packs && !at.pack); show("pack-page", packs && !!at.pack); show("dock", packs);
     const accounts = at.tab === "accounts" && !!last?.accounts.offered;
-    show("accounts-tab", accounts); show("soon", ["datapack", "mods"].includes(at.tab) || (at.tab === "accounts" && !accounts));
-    $("soonWhy").textContent = at.tab === "accounts" ? "Microsoft and Mojang have to approve Firecrest before you can sign in with it. Until then, servers with online-mode=false can be joined." : at.tab === "mods" ? "Mods for Firecrest are not ready yet." : "Data packs only partly work in Firecrest so far. They will be here when they do.";
+    show("accounts-tab", accounts); show("soon", at.tab === "mods" || (at.tab === "accounts" && !accounts));
+    $("soonWhy").textContent = at.tab === "accounts" ? "Microsoft and Mojang have to approve Firecrest before you can sign in with it. Until then, servers with online-mode=false can be joined." : "Mods for Firecrest are not ready yet.";
     if (last) render(last);
     if (accounts && !last.busy) send("accounts");
     if (packs && !at.pack && last && !last.busy) send("packs", { kind: KIND });  // (a look at the card, and the first list)
@@ -349,12 +363,15 @@
     last = s;
     renderBuild(s);
     renderPlay(s);
-    show("toPacks", s.output.kind === "folder");
+    show("toPacks", s.output.kind === "folder"); show("toData", s.output.kind === "folder");
     show("accountsSoon", !s.accounts.offered);
     if (at.tab === "accounts") renderAccounts(s);
-    if (at.tab === KIND) { renderDock(s); at.pack ? renderPack(s) : renderList(s); }
+    if (at.tab === KIND) {
+      renderDock(s); at.pack ? renderPack(s) : renderList(s);
+      if (!at.pack && !s.busy && s.packs[KIND].total < 0 && s.packs[KIND].status !== "error") send("packs", { kind: KIND });  // (the tab was opened while something else ran)
+    }
     for (const b of document.querySelectorAll("button[data-do], button[data-add], #search button, #more, #skip")) b.disabled = s.busy || b.dataset.off === "1";
-    $("cancel").disabled = $("packsCancel").disabled = $("accountCancel").disabled = $("playCancel").disabled = false;
+    $("world").disabled = s.busy; $("cancel").disabled = $("packsCancel").disabled = $("accountCancel").disabled = $("playCancel").disabled = false;
     $("play").disabled = s.busy || s.minecraft.status !== "found";
     $("build").disabled = s.busy || current(s) < 5;
     if (from && current(s) > from && !s.busy) { from = 0; $("step" + current(s)).scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" }); }
@@ -411,22 +428,33 @@
     const p = s.packs[KIND], working = p.status === "working", building = s.build.status === "working";
     show("packsAnswer", working || building || !!p.text); show("packsBar", working && p.total_bytes > 0); show("packsCancel", working);
     $("packsBar").max = p.total_bytes || 1; $("packsBar").value = p.done;
-    say("packsStatus", building ? "The game is being built. Packs can be sent when it is done." : p.text + (working ? "…" : p.status === "done" && p.text.includes("is on the card") ? " Turn it on in the game: Help & Options, Advanced, Game Options, Resource Packs." : ""),
+    say("packsStatus", building ? "The game is being built. Packs can be sent when it is done." : p.text + (working ? "…" : p.status === "done" && p.text.includes(" is on the card.") ? " " + PACKS[KIND].after(s) : ""),
       building || working ? "" : p.status === "error" ? "bad" : p.status === "done" ? "ok" : "");
-    say("card", s.card ? `Sending to ${s.card}` : "No SD card chosen yet.", "grow small");
+    say("card", s.card ? `Sending to ${s.card}${KIND !== "datapack" ? "" : s.world ? `, into the world ${s.world}` : ", for new worlds"}` : "No SD card chosen yet.", "grow small");
     $("cardPick").textContent = s.card ? "Change…" : "Choose SD card…";
   }
 
   function renderList(s) {
     const p = s.packs[KIND], card = at.view === "card", items = card ? p.onCard : p.items;
+    $("packsTitle").textContent = PACKS[KIND].title; $("packsWhy").textContent = PACKS[KIND].why;
+    $("query").placeholder = `Search ${PACKS[KIND].one}`; $("query").setAttribute("aria-label", $("query").placeholder);
     $("cardView").textContent = `On your card (${p.onCard.length})`;
+    show("place", KIND === "datapack");
+    const worlds = JSON.stringify(s.worlds);
+    if ($("world").dataset.of !== worlds) {
+      $("world").dataset.of = worlds;
+      $("world").replaceChildren(new Option("New worlds", ""), ...s.worlds.map((w) => new Option(`The world ${w}`, w)));
+    }
+    $("world").value = s.world;
+    $("placeNote").textContent = s.world ? "The pack is on in this world only. Packs that change land or structures belong in a new world: here they would change the ground under what is already built."
+      : "You choose which of them a world uses when you make it in the game: More Options, Data Packs.";
     // Only made anew when it changed: not for every step of a download.
-    const now = JSON.stringify([at.view, s.card, p.items, p.onCard, p.total, !p.items.length && p.status]);
+    const now = JSON.stringify([KIND, at.view, s.card, p.items, p.onCard, p.total, !p.items.length && p.status]);
     if (now === drawn) return;
     drawn = now;
     say("heading", card || p.total < 0 ? "" : p.query ? `${p.total.toLocaleString("en")} found for “${p.query}”` : "Most downloaded", "small");
     show("more", !card && p.items.length > 0 && p.items.length < p.total);
-    const none = card ? (s.card ? "No resource packs on this card yet. Find one under Browse." : "Choose your SD card to see the packs on it.")
+    const none = card ? (s.card ? `No ${PACKS[KIND].one} ${KIND === "datapack" && s.world ? "in this world" : "on this card"} yet. Find one under Browse.` : "Choose your SD card to see the packs on it.")
       : p.total === 0 ? "Nothing was found. Try another word." : p.status === "error" ? "The list could not be loaded." : "Loading…";
     if (!items.length) {
       const empty = make("div", "empty why", none);
@@ -590,7 +618,10 @@
   $("more").onclick = () => send("search", { kind: KIND, more: true });
   $("back").onclick = () => history.back();
   $("toBuild").onclick = () => go({ tab: "build" });
-  $("toPacks").onclick = () => go({ tab: KIND, view: "browse" });
+  $("toPacks").onclick = () => go({ tab: "resourcepack", view: "browse" });
+  $("toData").onclick = () => go({ tab: "datapack", view: "browse" });
+  $("packFile").onclick = () => send("addPackFile", { kind: KIND });
+  $("world").onchange = () => send("world", { kind: KIND, name: $("world").value });
   $("large").onclick = () => $("large").close();
   $("large").onclose = () => $("large").firstChild.removeAttribute("src");
   addEventListener("keydown", (e) => { if (e.key === "Escape" && at.tab === KIND && at.pack && !$("large").open) history.back(); });
@@ -607,9 +638,10 @@
   // A file may be dropped anywhere. (The script never learns its path: it hands the file to the program.)
   for (const kind of ["dragover", "dragleave", "drop"]) document.addEventListener(kind, (e) => {
     e.preventDefault();
-    const files = [...(e.dataTransfer?.files ?? [])], can = last && !last.busy && at.tab === "build";
-    $("drop").classList.toggle("over", kind === "dragover" && can);
-    if (kind === "drop" && can && files.length) { from = 3; window.chrome?.webview?.postMessageWithAdditionalObjects(JSON.stringify({ do: "legacy4j" }), files.slice(0, 1)); }
+    const files = [...(e.dataTransfer?.files ?? [])], build = at.tab === "build", can = last && !last.busy && (build || (at.tab === KIND && !at.pack));
+    $(build ? "drop" : "packDrop").classList.toggle("over", kind === "dragover" && can);
+    if (kind === "drop" && can && files.length && !build) window.chrome?.webview?.postMessageWithAdditionalObjects(JSON.stringify({ do: "addPackFile", kind: KIND }), files.slice(0, 1));
+    else if (kind === "drop" && can && files.length) { from = 3; window.chrome?.webview?.postMessageWithAdditionalObjects(JSON.stringify({ do: "legacy4j" }), files.slice(0, 1)); }
   });
   window.chrome?.webview?.addEventListener("message", (e) => render(JSON.parse(e.data)));
   $("play-tab").prepend(Object.assign($("logo").cloneNode(true), { id: "" }));

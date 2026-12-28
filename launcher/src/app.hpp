@@ -27,7 +27,7 @@ struct AppOptions {
 // What the app asks of its window. All may be empty (the tests, a build from the command line).
 struct AppHooks {
     std::function<void(const std::string&)> emit;  // the whole state as JSON, for the page; any thread
-    // A file dialog (the window's thread): "jar", "legacy4j", "zip", "folder" or "card" (a folder too).
+    // A file dialog (the window's thread): "jar", "legacy4j", "pack", "zip", "folder" or "card" (a folder too).
     std::function<std::optional<std::filesystem::path>(const std::string& what)> pick;
 };
 
@@ -62,7 +62,7 @@ private:
     void searchPacks(const std::string& kind, const std::string& query, int offset);
     void showPack(const std::string& kind, const std::string& id);
     void useCard(const std::filesystem::path& card);
-    void addPack(const std::string& kind, const std::string& id);
+    void addPack(const std::string& kind, const std::string& id, const std::filesystem::path& file = {});  // (from Modrinth, or a .zip of the player's)
     void removePack(const std::string& kind, const std::string& name);
     // The Accounts tab: a file for each on the card, which the game renews itself (falcon/net/sign_in.hpp). Nothing of them stays on this PC.
     [[nodiscard]] std::shared_ptr<falcon::net::Accounts> accountsOnCard();  // (and shows them)

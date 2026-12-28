@@ -3,6 +3,7 @@
 #include "sha1.hpp"
 #include "util.hpp"
 
+#include "falcon/assets/data_packs.hpp"
 #include "falcon/assets/zip_archive.hpp"
 
 #include <algorithm>
@@ -43,15 +44,17 @@ std::string cardName(std::string name) {
     return name.empty() ? "pack" : name;
 }
 
-// What the game can load from a data pack: names are lower case, so nothing else needs to go on the card (nor can a name lead out of the folder).
-bool isPackData(const std::string& name) {
-    if (name == "pack.mcmeta" || name == "pack.png") return true;
-    return name.starts_with("data/") && GameFiles::isSafeRelativePath(name) && name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-./") == std::string::npos;
-}
-
 bool isWorldName(const std::string& world) { return !world.empty() && world.find('/') == std::string::npos && GameFiles::isSafeRelativePath(world); }
 
-std::string placeOf(PackKind kind, const std::string& world) { return kind == PackKind::Resource ? "falcon/game/resourcepacks" : "falcon/game/saves/" + world + "/datapacks"; }
+// The game's folder on a Wii's card, or on a New 3DS's.
+std::string gameFolder(const fs::path& card) {
+    std::error_code ec;
+    return !fs::exists(card / "falcon", ec) && fs::exists(card / "3ds" / "falcon", ec) ? "3ds/falcon/game" : "falcon/game";
+}
+
+std::string placeOf(const fs::path& card, PackKind kind, const std::string& world) {
+    return gameFolder(card) + (kind == PackKind::Resource ? "/resourcepacks" : world.empty() ? "/datapacks" : "/saves/" + world + "/datapacks");
+}
 
 // The file that is taken: the newest release for the game's version (they come newest first), else the newest of any kind; of its files the main one.
 struct PackFile {
@@ -78,7 +81,7 @@ Result<PackFile> newestFile(HttpClient& http, PackKind kind, const std::string& 
     if (!url.starts_with(kFiles) || sha1.size() != 40) return R::fail("service", "Modrinth did not say where the file is.");
     const std::uint64_t size = file->contains("size") && (*file)["size"].is_number_unsigned() ? (*file)["size"].get<std::uint64_t>() : 0;
     if (size > kLargest) return R::fail("size", "It is " + std::to_string(size >> 20) + " MB, and the console can take packs of up to 64 MB.");
-    PackFile found{url, sha1, cardName(text(*file, "filename")) + (kind == PackKind::Resource ? ".zip" : ""), text(*version, "version_number"), size, false};
+    PackFile found{url, sha1, cardName(text(*file, "filename")) + ".zip", text(*version, "version_number"), size, false};
     if (version->contains("dependencies") && (*version)["dependencies"].is_array()) {
         for (const json& d : (*version)["dependencies"]) found.needsMore |= text(d, "dependency_type") == "required";
     }
@@ -124,14 +127,45 @@ Result<json> packPage(HttpClient& http, PackKind kind, const std::string& id) {
     return Result<json>::success(std::move(page));
 }
 
-Result<FetchedPack> fetchPack(HttpClient& http, PackKind kind, const std::string& id, const std::string& world, const fs::path& work, const ProgressFn& progress, const std::atomic<bool>& cancel) {
+Result<FetchedPack> packFromFile(PackKind kind, const fs::path& zip, const std::string& name, const fs::path& card, const std::string& world) {
     using R = Result<FetchedPack>;
-    if (kind == PackKind::Data && !isWorldName(world)) return R::fail("world", "Choose a world first.");
+    if (kind == PackKind::Data && !world.empty() && !isWorldName(world)) return R::fail("world", "That world is not on the card.");
+    std::error_code ec;
+    if (const std::uintmax_t size = fs::file_size(zip, ec); !ec && size > kLargest) return R::fail("size", "It is " + std::to_string(size >> 20) + " MB, and the console can take packs of up to 64 MB.");
+    const auto content = falcon::ZipArchive::open(zip);
+    if (!content) return R::fail("unknown", "The file is not a .zip that can be read.");
+    if (!content->contains("pack.mcmeta")) return R::fail("unknown", "The file is not a pack that the game can read: it has no pack.mcmeta at its top. If the pack is a folder inside it, make a .zip of what is in that folder.");
+    // A folder at the pack's top, or at an overlay's ("26_4/data/..."); `kind`: one in it, after the namespace ("data/x/worldgen/...").
+    const auto has = [&](const std::string& top, const std::string& kind = {}) {
+        return content->anyEntry([&](const std::string& entry) {
+            const std::size_t at = entry.starts_with(top) ? 0 : entry.find('/') + 1;
+            if (entry.compare(at, top.size(), top) != 0) return false;
+            const std::size_t space = kind.empty() ? 0 : entry.find('/', at + top.size());
+            return kind.empty() || (space != std::string::npos && entry.compare(space + 1, kind.size(), kind) == 0);
+        });
+    };
+    const bool data = has("data/"), pictures = has("assets/");
+    if (kind == PackKind::Resource && data && !pictures) return R::fail("kind", "This is a data pack. Add it under Data packs.");
+    if (kind == PackKind::Data && pictures && !data) return R::fail("kind", "This is a resource pack. Add it under Resource packs.");
+    FetchedPack pack;
+    pack.name = cardName(name) + ".zip";
+    pack.files.push_back({placeOf(card, kind, world) + "/" + pack.name, {}, zip, false});
+    if (kind == PackKind::Resource) return R::success(std::move(pack));
+    const auto say = [&](const std::string& what) { pack.note += (pack.note.empty() ? "" : " ") + what; };
+    if (const std::string problem = falcon::datapacks::inspect(zip).problem; !problem.empty()) say("It may not work: " + problem + ".");
+    if (const std::string parts = falcon::datapacks::unread(zip); !parts.empty()) say("Firecrest does not use these parts of it: " + parts + ".");
+    if (!world.empty() && (has("data/", "worldgen/") || has("data/", "dimension/"))) say("It changes how land is made, so in " + world + " the ground may no longer meet what was built.");
+    if (pictures) {  // (one file that is both, as the mob variants' packs are)
+        pack.files.push_back({placeOf(card, PackKind::Resource, "") + "/" + pack.name, {}, zip, false});
+        say("Its pictures went along: turn it on under Resource Packs too.");
+    }
+    return R::success(std::move(pack));
+}
+
+Result<FetchedPack> fetchPack(HttpClient& http, PackKind kind, const std::string& id, const fs::path& card, const std::string& world, const fs::path& work, const ProgressFn& progress, const std::atomic<bool>& cancel) {
+    using R = Result<FetchedPack>;
     const auto file = newestFile(http, kind, id);
     if (!file) return R::fail(file.error);
-    FetchedPack pack;
-    pack.name = file->name;
-    pack.needsMore = file->needsMore;
     const fs::path zip = work / (file->sha1 + ".zip");
     if (sha1FileHex(zip) != file->sha1) {
         const HttpResponse r = http.download(file->url, zip, [&](std::uint64_t done, std::uint64_t total) { if (progress) progress({"Downloading", done, total}); }, &cancel);
@@ -143,28 +177,16 @@ Result<FetchedPack> fetchPack(HttpClient& http, PackKind kind, const std::string
             return R::fail("corrupt", "The download arrived damaged. Try again.");
         }
     }
-    const auto content = falcon::ZipArchive::open(zip);
-    if (!content || !content->contains("pack.mcmeta")) return R::fail("unknown", "The file is not a pack that the game can read.");
-    if (kind == PackKind::Resource) {
-        pack.files.push_back({placeOf(kind, world) + "/" + pack.name, {}, zip, false});
-        return R::success(std::move(pack));
-    }
-    std::uint64_t unpacked = 0;
-    for (const std::string& name : content->entryNames()) {
-        if (!isPackData(name)) continue;
-        auto bytes = content->read(name);
-        if (!bytes) return R::fail("corrupt", "The pack's file " + name + " cannot be read.");
-        if ((unpacked += bytes->size()) > kLargest * 4) return R::fail("size", "It is too large for the console.");
-        pack.files.push_back({placeOf(kind, world) + "/" + pack.name + "/" + name, std::move(*bytes), {}, false});
-    }
-    return R::success(std::move(pack));
+    auto pack = packFromFile(kind, zip, file->name, card, world);
+    if (pack) pack->needsMore = file->needsMore;
+    return pack;
 }
 
 std::vector<std::string> worldsOnCard(const fs::path& card) {
     std::vector<std::string> worlds;
     std::error_code ec, none;
     if (card.empty()) return worlds;
-    for (fs::directory_iterator it(card / "falcon" / "game" / "saves", ec), end; !ec && it != end; it.increment(ec)) {
+    for (fs::directory_iterator it(card / gameFolder(card) / "saves", ec), end; !ec && it != end; it.increment(ec)) {
         if (fs::exists(it->path() / "level.dat", none)) worlds.push_back(narrow(it->path().filename().wstring()));
     }
     std::sort(worlds.begin(), worlds.end());
@@ -174,10 +196,10 @@ std::vector<std::string> worldsOnCard(const fs::path& card) {
 std::vector<std::string> packsOnCard(const fs::path& card, PackKind kind, const std::string& world) {
     std::vector<std::string> packs;
     std::error_code ec, none;
-    if (card.empty() || (kind == PackKind::Data && !isWorldName(world))) return packs;
-    for (fs::directory_iterator it(card / fs::path(widen(placeOf(kind, world))), ec), end; !ec && it != end; it.increment(ec)) {
+    if (card.empty() || (kind == PackKind::Data && !world.empty() && !isWorldName(world))) return packs;
+    for (fs::directory_iterator it(card / fs::path(widen(placeOf(card, kind, world))), ec), end; !ec && it != end; it.increment(ec)) {
         const std::string name = narrow(it->path().filename().wstring());
-        if (fs::exists(it->path() / "pack.mcmeta", none) || (kind == PackKind::Resource && lowerCase(name).ends_with(".zip"))) packs.push_back(name);
+        if (fs::exists(it->path() / "pack.mcmeta", none) || lowerCase(name).ends_with(".zip")) packs.push_back(name);
     }
     std::sort(packs.begin(), packs.end());
     return packs;
@@ -187,7 +209,7 @@ bool removePack(const fs::path& card, PackKind kind, const std::string& world, c
     const auto packs = packsOnCard(card, kind, world);
     if (std::find(packs.begin(), packs.end(), name) == packs.end()) return false;
     std::error_code ec;
-    fs::remove_all(card / fs::path(widen(placeOf(kind, world))) / fs::path(widen(name)), ec);
+    fs::remove_all(card / fs::path(widen(placeOf(card, kind, world))) / fs::path(widen(name)), ec);
     return !ec;
 }
 

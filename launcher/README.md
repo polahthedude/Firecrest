@@ -29,8 +29,9 @@ resource packs are in `%LOCALAPPDATA%\Falcon\play`, never in the player's `.mine
 
 ## Resource packs, data packs, mods
 
-The Resource packs tab finds packs on Modrinth and puts them straight on the card (`packs.cpp`). The card is the one chosen in step 4, or one chosen on
-the tab itself; a game saved as a `.zip` needs the latter. Data packs and Mods only say "Coming Soon!".
+The Resource packs and Data packs tabs find packs on Modrinth and put them straight on the card (`packs.cpp`). A `.zip` the player has already is put there
+the same way: chosen on the tab, or dropped on it. The card is the one chosen in step 4, or one chosen on the tab itself; a game saved as a `.zip` needs the
+latter. A Wii's card keeps packs in `falcon/game`, a 3DS's in `3ds/falcon/game`. Mods only say "Coming Soon!".
 
 * **Each pack has its own page**: pictures, facts and the author's text, which is Markdown with HTML in it. The page makes that text anew from a short list of
   plain elements, so nothing in it can run, and shows pictures only from Modrinth, Imgur and GitHub (also held to by the content policy in
@@ -43,8 +44,10 @@ the tab itself; a game saved as a `.zip` needs the latter. Data packs and Mods o
 * **Resource packs** go to `falcon/game/resourcepacks` as a `.zip`. Only those marked 16x or 8x- are listed, and none over 64 MB is sent, for the
   Wii's memory. The player turns them on in the game. One sent this way (Default Dark Mode)
   was found and put on in the test Dolphin, on the title screen, with no memory trouble (2026-12-23); not tried in a world there.
-* **Data packs** work in the program but are not on the page, because the game runs only part of them yet. They
-  belong to one world on the card and are unpacked into its `datapacks` folder (the game reads no `.zip` there), only what the game can load.
+* **Data packs** stay a `.zip` too (64 MB at most). They go to `falcon/game/datapacks`, where the game offers them for new worlds (Create World, More Options, Data
+  Packs), or into the `datapacks` folder of one world on the card, where they are on the next time it is played. The tab then says what of the pack the game does
+  not read (`docs/data-packs.md`), and warns when a pack changes the land of a world that is there already. A data pack that holds pictures as well is also put with
+  the resource packs, which is where the player turns those on.
 
 ## What is taken from the Legacy4J mod
 
@@ -134,4 +137,4 @@ the project's owner:
 
 ## Not checked
 
-A whole Legacy4J `.jar` (one was put together from its files), the result on a real Wii, and a data pack in the game.
+A whole Legacy4J `.jar` (one was put together from its files), the result on a real Wii, and packs put on a real card this way (the emulators read them, 2026-12-28).

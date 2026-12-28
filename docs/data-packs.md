@@ -1,7 +1,8 @@
 # Data packs
 
-What a data pack changes in Firecrest (0.25.0, 2026-12-28). A pack is a folder or a `.zip`: choose it in Create World > Data Packs, or put it in
-the world's `datapacks` folder. The game's log names what it could not read ("a data pack's feature this build cannot make: ...").
+What a data pack changes in Firecrest (0.27.0, 2026-12-28). A pack is a folder or a `.zip`. Firecrest Builder's Data packs tab puts one on the console's card, for new
+worlds or for one that is there. By hand: `falcon/game/datapacks` on the card (`3ds/falcon/game/datapacks` on a 3DS's), then Create World > More Options > Data
+Packs; or the world's own `datapacks` folder. The game's log names what it could not read ("a data pack's feature this build cannot make: ...").
 
 | Part | Works | Does not |
 |---|---|---|

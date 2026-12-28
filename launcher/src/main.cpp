@@ -52,10 +52,11 @@ std::optional<fs::path> pickPath(HWND owner, const std::string& what) {
     IFileDialog* dialog = nullptr;
     if (FAILED(CoCreateInstance(save ? CLSID_FileSaveDialog : CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_IFileDialog, reinterpret_cast<void**>(&dialog)))) return std::nullopt;
     const COMDLG_FILTERSPEC jar[] = {{L"Minecraft client (.jar)", L"*.jar"}}, mod[] = {{L"Legacy4J mod (.jar)", L"*.jar"}}, zip[] = {{L"Zip archive", L"*.zip"}};
+    if (what == "pack") dialog->SetFileTypes(1, zip);
     if (what == "jar") dialog->SetFileTypes(1, jar);
     if (what == "legacy4j") dialog->SetFileTypes(1, mod);
     if (save) dialog->SetFileTypes(1, zip), dialog->SetDefaultExtension(L"zip"), dialog->SetFileName(L"Firecrest for Wii.zip");
-    dialog->SetTitle(what == "jar" ? L"Choose the client .jar" : what == "legacy4j" ? L"Choose the Legacy4J mod's .jar" : save ? L"Save the game as" : what == "card" ? L"Choose your SD card" : L"Choose the SD card or a folder");
+    dialog->SetTitle(what == "jar" ? L"Choose the client .jar" : what == "legacy4j" ? L"Choose the Legacy4J mod's .jar" : save ? L"Save the game as" : what == "card" ? L"Choose your SD card" : what == "pack" ? L"Choose the pack's .zip" : L"Choose the SD card or a folder");
     if (folder) {
         FILEOPENDIALOGOPTIONS options = 0;
         dialog->GetOptions(&options);

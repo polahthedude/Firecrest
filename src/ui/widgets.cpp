@@ -1,6 +1,7 @@
 #include "falcon/ui/widgets.hpp"
 
 #include "falcon/platform/second_screen.hpp"
+#include "falcon/text/text_layout.hpp"
 #include "falcon/util/console.hpp"
 #include "falcon/util/text_util.hpp"
 
@@ -721,7 +722,7 @@ void EditBox::renderContents(GuiGraphics& graphics) {
     constexpr std::uint32_t kHintColor = 0xFFAAAAAAu;  // ChatFormatting.GRAY
 
     if (chars_.empty() && !focused) {
-        graphics.text(hint_, static_cast<float>(textX), static_cast<float>(textY), kHintColor);
+        graphics.text(consoleStyle ? ellipsize(font_, hint_, inner) : hint_, static_cast<float>(textX), static_cast<float>(textY), kHintColor);
         return;
     }
     struct Clip {  // (only text that is too long is clipped)

@@ -42,7 +42,7 @@ class JoinMultiplayerScreen : public Screen {
 public:
     JoinMultiplayerScreen(ScreenNavigator& navigator, ScreenServices& services);
     ~JoinMultiplayerScreen() override;
-    [[nodiscard]] const char* prompts() const override { return "A Select|B Back|2 Edit"; }
+    [[nodiscard]] const char* prompts() const override { return handheld ? "A Select|B Back|2 Edit" : "A Select|B Back|2 Edit|- Next Tab"; }
 
     void render(GuiGraphics& graphics, int mouseX, int mouseY, const FrameTime& time) override;
     bool keyPressed(int key, int mods) override;

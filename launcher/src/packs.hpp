@@ -15,7 +15,8 @@
 namespace launcher {
 
 // Resource packs and data packs from Modrinth, whose API answers without a key (CurseForge's does not: 403, 2026-12-23), and where they go on
-// the card. A resource pack stays a .zip in falcon/game/resourcepacks; a data pack belongs to one world and is unpacked, as the game reads folders only.
+// the card: a .zip in the game folder's resourcepacks or datapacks. A data pack in datapacks can be chosen for a new world; in a world's own
+// datapacks folder it is on there. `world` is that world's folder, empty for new worlds.
 enum class PackKind { Resource, Data };
 
 // {"total": n, "items": [{"id", "title", "author", "about", "downloads", "icon"}]}, 20 at a time: the most downloaded ones when `query` is empty.
@@ -31,10 +32,13 @@ struct FetchedPack {
     std::string name;                // the file or folder it is on the card
     std::vector<PackageFile> files;  // for writeFolder
     bool needsMore = false;          // it says that it needs another project (often a mod)
+    std::string note;                // what the player should know of it: what of it the game does not use, that its pictures go along ...
 };
+// A .zip of the player's own. Refused when it is not a pack, or one of the other kind.
+[[nodiscard]] Result<FetchedPack> packFromFile(PackKind kind, const std::filesystem::path& zip, const std::string& name, const std::filesystem::path& card, const std::string& world);
 // Downloads the newest one for the game's version into `work` (checked against its SHA-1; not again when it is there).
-[[nodiscard]] Result<FetchedPack> fetchPack(HttpClient& http, PackKind kind, const std::string& id, const std::string& world, const std::filesystem::path& work,
-                                            const ProgressFn& progress, const std::atomic<bool>& cancel);
+[[nodiscard]] Result<FetchedPack> fetchPack(HttpClient& http, PackKind kind, const std::string& id, const std::filesystem::path& card, const std::string& world,
+                                            const std::filesystem::path& work, const ProgressFn& progress, const std::atomic<bool>& cancel);
 
 [[nodiscard]] std::vector<std::string> worldsOnCard(const std::filesystem::path& card);
 [[nodiscard]] std::vector<std::string> packsOnCard(const std::filesystem::path& card, PackKind kind, const std::string& world);

@@ -41,7 +41,10 @@ public:
     // `tab` is the console look's Play Game tab: 0 Load (the worlds), 1 Create.
     SelectWorldScreen(ScreenNavigator& navigator, ScreenServices& services, int tab = 0);
     ~SelectWorldScreen() override;
-    [[nodiscard]] const char* prompts() const override { return tab_ == 0 ? "A Select|B Back|2 Save Options" : "A Select|B Back"; }
+    [[nodiscard]] const char* prompts() const override {
+        if (handheld) return tab_ == 0 ? "A Select|B Back|2 Save Options" : "A Select|B Back";  // (it has no tabs)
+        return tab_ == 0 ? "A Select|B Back|2 Save Options|- Next Tab" : "A Select|B Back|- Next Tab";
+    }
 
     void render(GuiGraphics& graphics, int mouseX, int mouseY, const FrameTime& time) override;
 

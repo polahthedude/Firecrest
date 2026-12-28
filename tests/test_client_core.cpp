@@ -907,6 +907,17 @@ void test_world_save() {
     }
     falcon::WorldSave fromSpare;
     CHECK(falcon::readWorldSave(file, fromSpare, noneEdits, registry, error) && fromSpare.hasPlayer);
+    // The spare is the save before the last one, whole; and it is read when the game stopped between the two renames, which leaves no other.
+    save.player.x = 100.5;
+    CHECK(falcon::writeWorldSave(file, save, edits, registry).empty());
+    save.player.x = 200.5;
+    CHECK(falcon::writeWorldSave(file, save, edits, registry).empty());
+    falcon::WorldSave newest, spareOnly;
+    CHECK(falcon::readWorldSave(file, newest, noneEdits, registry, error) && newest.player.x == 200.5);
+    std::filesystem::remove(file);
+    CHECK(falcon::readWorldSave(file, spareOnly, noneEdits, registry, error) && error.empty() && spareOnly.player.x == 100.5);
+    CHECK(falcon::writeWorldSave(file, save, edits, registry).empty());  // (the damaged one below needs a file)
+    std::ofstream(file, std::ios::binary | std::ios::trunc) << "not nbt";
     std::filesystem::remove(dir / "falcon_save.dat_old");
     CHECK(!falcon::readWorldSave(file, none, noneEdits, registry, error) && !error.empty());
     std::filesystem::remove_all(dir);

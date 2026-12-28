@@ -193,6 +193,23 @@ bool Screen::moveFocus(int key, int mods) {
         mouseReleased(px, py, 0);
         return true;
     }
+    if (key == 258) {  // Tab (the console's bumpers): the next of the screen's tabs, with shift the one before
+        std::vector<ConsoleTab*> tabs;
+        int now = -1;
+        for (auto& widget : widgets_) {
+            if (auto* tab = dynamic_cast<ConsoleTab*>(widget.get()); tab != nullptr) {
+                if (tab->isCurrent()) now = static_cast<int>(tabs.size());
+                tabs.push_back(tab);
+            }
+        }
+        if (now < 0 || tabs.size() < 2) return false;
+        const int n = static_cast<int>(tabs.size());
+        const auto open = tabs[static_cast<std::size_t>((now + ((mods & 1) != 0 ? n - 1 : 1)) % n)]->onPress;  // (a copy: opening it may lay the screen out anew)
+        if (!open) return false;
+        navigator_.playButtonClick();
+        open();
+        return true;
+    }
     if (key < kRight || key > kUp) return false;
     const int dx = key == kRight ? 1 : key == kLeft ? -1 : 0, dy = key == kDown ? 1 : key == kUp ? -1 : 0;
     std::vector<NavTarget> targets;

@@ -344,12 +344,17 @@ std::string writeWorldSave(const std::filesystem::path& file, const WorldSave& s
         out.flush();
         if (!out) return "cannot write " + temp.string();
     }
-    // Keep the previous save as a spare, then put the new one in its place.
-    if (std::filesystem::exists(file, ec)) {
-        std::filesystem::copy_file(file, file.parent_path() / (file.filename().string() + "_old"), std::filesystem::copy_options::overwrite_existing, ec);
-    }
+    // The previous save becomes the spare, then the new one takes its place: a whole one is on the card at every moment, and readWorldSave takes
+    // the spare when that is the only one. (Moved, not copied: fs::copy_file leaves an empty file on the 3DS, 2026-12-28.)
+    const std::filesystem::path spare = file.parent_path() / (file.filename().string() + "_old");
+    const bool had = std::filesystem::exists(file, ec);
+    if (had) replaceFile(file, spare, ec);
     replaceFile(temp, file, ec);
-    if (ec) return "cannot replace " + file.string() + ": " + ec.message();
+    if (ec) {
+        std::error_code ignored;
+        if (had && !std::filesystem::exists(file, ignored)) replaceFile(spare, file, ignored);
+        return "cannot replace " + file.string() + ": " + ec.message();
+    }
     return {};
 }
 
@@ -460,7 +465,7 @@ bool readWorldSave(const std::filesystem::path& file, WorldSave& save, WorldEdit
     };
     bool existed = false, spareExisted = false;
     if (tryFile(file, existed)) return true;
-    if (tryFile(file.parent_path() / (file.filename().string() + "_old"), spareExisted)) return true;  // (also what a crash between the copy and the rename leaves)
+    if (tryFile(file.parent_path() / (file.filename().string() + "_old"), spareExisted)) return true;  // (also what a crash between the two renames leaves)
     if (!existed && !spareExisted) return false;  // no save yet
     error = "the save " + file.string() + " is damaged";
     return false;
