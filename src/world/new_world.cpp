@@ -1,4 +1,7 @@
+#include "falcon/assets/data_packs.hpp"
 #include "falcon/world/new_world.hpp"
+#include "falcon/world/flat_settings.hpp"
+#include "falcon/worldgen/json_tree.hpp"
 
 #include "falcon/util/text_util.hpp"
 #include "falcon/world/level_summary.hpp"
@@ -109,7 +112,119 @@ const char* typeName(NewWorldType t) {
     return "minecraft:normal";
 }
 
+const char* const kOwnTypes[] = {"minecraft:normal", "minecraft:flat", "minecraft:large_biomes", "minecraft:amplified", "minecraft:single_biome_surface"};
+
+std::string fullId(const std::string& id) { return id.find(':') == std::string::npos ? "minecraft:" + id : id; }
+
+// The Overworld's generator of a packs' file: a world preset's, or a dimension's own.
+std::optional<worldgen::JsonValue> overworldGeneratorOf(const datapacks::Set& packs, const std::string& ns, const std::string& file, bool preset) {
+    const auto text = packs.read(ns, file);
+    worldgen::JsonValue js;
+    std::string error;
+    if (!text || !worldgen::parseJson(*text, js, error)) return std::nullopt;
+    const worldgen::JsonValue* at = &js;
+    if (preset) {
+        for (const char* key : {"dimensions", "minecraft:overworld"}) {
+            if (at != nullptr) at = at->find(key);
+        }
+    }
+    at = at ? at->find("generator") : nullptr;
+    return at ? std::optional<worldgen::JsonValue>(*at) : std::nullopt;
+}
+
+// The layers of a generator that is a flat one.
+std::optional<std::string> flatLayersOf(const worldgen::JsonValue& generator) {
+    const worldgen::JsonValue* type = generator.find("type");
+    const worldgen::JsonValue* rules = generator.find("settings");
+    const worldgen::JsonValue* layers = rules ? rules->find("layers") : nullptr;
+    if (!type || type->text != "minecraft:flat" || !layers) return std::nullopt;
+    FlatSettings flat;
+    flat.layers.clear();
+    for (const worldgen::JsonValue& layer : layers->items) {
+        const worldgen::JsonValue* block = layer.find("block");
+        const worldgen::JsonValue* height = layer.find("height");
+        int high = 1;
+        if (height != nullptr) (void)height->toInt(high);
+        if (block != nullptr) flat.layers.push_back({fullId(block->text), high});
+    }
+    if (const worldgen::JsonValue* biome = rules->find("biome")) flat.biome = fullId(biome->text);
+    return flat.text();
+}
+
 }  // namespace
+
+std::vector<std::string> worldTypeIds(const std::vector<fs::path>& packs) {
+    std::vector<std::string> ids(std::begin(kOwnTypes), std::end(kOwnTypes));
+    if (packs.empty()) return ids;
+    for (const auto& [tag, texts] : datapacks::Set(packs).files("tags/worldgen/world_preset", ".json")) {
+        if (tag != "minecraft:normal") continue;
+        for (const std::string& text : texts) {
+            worldgen::JsonValue js;
+            std::string error;
+            if (!worldgen::parseJson(text, js, error)) continue;
+            const worldgen::JsonValue* values = js.find("values");
+            if (values == nullptr) continue;
+            for (const worldgen::JsonValue& value : values->items) {  // (ponytail: a "#tag" inside it is not followed)
+                const std::string id = value.isString() ? value.text : std::string();
+                if (!id.empty() && id[0] != '#' && std::find(ids.begin(), ids.end(), fullId(id)) == ids.end()) ids.push_back(fullId(id));
+            }
+        }
+    }
+    return ids;
+}
+
+int worldTypeIndex(const NewWorldSettings& settings, const std::vector<std::string>& ids) {
+    if (settings.preset.empty()) return static_cast<int>(settings.type);
+    const auto found = std::find(ids.begin(), ids.end(), settings.preset);
+    return found == ids.end() ? 0 : static_cast<int>(found - ids.begin());
+}
+
+void chooseWorldType(NewWorldSettings& settings, const std::vector<std::string>& ids, int index) {
+    const bool own = index >= 0 && index < static_cast<int>(std::size(kOwnTypes));
+    settings.type = own ? static_cast<NewWorldType>(index) : NewWorldType::Default;
+    settings.preset = own || index < 0 || index >= static_cast<int>(ids.size()) ? std::string() : ids[static_cast<std::size_t>(index)];
+}
+
+std::string worldTypeKey(const std::string& id) {
+    std::string key = "generator." + fullId(id);
+    std::replace(key.begin(), key.end(), ':', '.');
+    std::replace(key.begin(), key.end(), '/', '.');
+    return key;
+}
+
+std::string worldTypeFallback(const std::string& id) {
+    std::string name = id.substr(id.find(':') + 1);
+    bool start = true;
+    for (char& c : name) {
+        if (c == '_' || c == '/') c = ' ';
+        else if (start) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        start = c == ' ';
+    }
+    return name;
+}
+
+NewWorldSettings withPackPreset(NewWorldSettings settings) {
+    if (settings.dataPacks.empty()) return settings;
+    const datapacks::Set packs(settings.dataPacks);
+    const bool superflat = settings.preset.empty() && settings.type == NewWorldType::Superflat;
+    // A pack's own Overworld (dimension/overworld.json) stands over whatever world type was chosen (WorldDimensions.bake).
+    std::optional<worldgen::JsonValue> generator = overworldGeneratorOf(packs, "minecraft", "dimension/overworld.json", false);
+    const bool forced = generator.has_value();
+    if (!forced && ((superflat && settings.flat.empty()) || !settings.preset.empty())) {
+        const std::string id = superflat ? "minecraft:flat" : settings.preset;
+        generator = overworldGeneratorOf(packs, id.substr(0, id.find(':')), "worldgen/world_preset/" + id.substr(id.find(':') + 1) + ".json", true);
+    }
+    if (!generator) return settings;
+    if (const auto flat = flatLayersOf(*generator)) {
+        settings.type = NewWorldType::Superflat;
+        settings.flat = *flat;
+        settings.preset.clear();
+    } else if (forced && superflat) {
+        settings.type = NewWorldType::Default;
+        settings.flat.clear();
+    }
+    return settings;
+}
 
 std::string findAvailableWorldFolder(const fs::path& savesDir, const std::string& worldName, const std::string& defaultName) {
     std::string base = javaTrim(worldName);
@@ -172,7 +287,7 @@ NbtTag buildLevelDat(const NewWorldSettings& settings, std::int64_t seed, std::i
 
     // This client's own note of what the player chose.
     NbtTag falconNote = NbtTag::compound();
-    falconNote.put("world_type", NbtTag::ofString(typeName(settings.type))).put("types", NbtTag::ofBool(true));
+    falconNote.put("world_type", NbtTag::ofString(settings.preset.empty() ? std::string(typeName(settings.type)) : settings.preset)).put("types", NbtTag::ofBool(true)).put("neighbours", NbtTag::ofBool(true));
     if (settings.type == NewWorldType::Superflat && !settings.flat.empty()) falconNote.put("flat", NbtTag::ofString(settings.flat));
     if (settings.type == NewWorldType::SingleBiome) falconNote.put("biome", NbtTag::ofString(settings.singleBiome));
     if (settings.tradeRebalance) falconNote.put("trade_rebalance", NbtTag::ofBool(true));
@@ -223,11 +338,18 @@ bool createWorldFolder(const fs::path& savesDir, const std::string& folder, cons
         fs::remove_all(dir, ignored);  // only the folder created just above
         return false;
     };
-    const std::vector<unsigned char> levelDat = gzipStored(serializeNbt(buildLevelDat(settings, seed, nowMillis)));
+    const std::vector<unsigned char> levelDat = gzipStored(serializeNbt(buildLevelDat(withPackPreset(settings), seed, nowMillis)));
     if (!writeFile(dir / "level.dat", levelDat)) return fail("level.dat");
     // session.lock holds writeUTF("☃") (the snowman), as the game writes it.
     for (const fs::path& pack : settings.dataPacks) {
         const fs::path to = dir / "datapacks" / pack.filename();
+        std::error_code at;
+        if (fs::is_regular_file(pack, at)) {  // (a .zip is copied as it is)
+            fs::create_directories(to.parent_path(), ec);
+            fs::copy_file(pack, to, ec);
+            if (ec) return fail("a data pack");
+            continue;
+        }
         fs::create_directories(to, ec);
         if (ec || !copyFolder(pack, to)) return fail("a data pack");
     }
@@ -531,6 +653,7 @@ std::optional<NewWorldSettings> readWorldSettings(const fs::path& worldDir) {
         for (int i = 0; i < 5; ++i) {
             if (type == typeName(static_cast<NewWorldType>(i))) s.type = static_cast<NewWorldType>(i);
         }
+        if (!type.empty() && std::find(std::begin(kOwnTypes), std::end(kOwnTypes), type) == std::end(kOwnTypes)) s.preset = type;  // (a data pack's)
         s.flat = own->getString("flat");
         s.singleBiome = own->getString("biome", "minecraft:plains");
         s.tradeRebalance = own->getBool("trade_rebalance");
@@ -547,9 +670,7 @@ std::optional<NewWorldSettings> readWorldSettings(const fs::path& worldDir) {
         }
     }
     std::error_code ec;
-    for (fs::directory_iterator it(worldDir / "datapacks", ec), end; !ec && it != end; it.increment(ec)) {
-        if (fs::exists(it->path() / "pack.mcmeta")) s.dataPacks.push_back(it->path());
-    }
+    for (const fs::path& pack : datapacks::discover(worldDir / "datapacks")) s.dataPacks.push_back(pack);
     return s;
 }
 

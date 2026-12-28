@@ -4,6 +4,7 @@
 #include "falcon/gfx/texture.hpp"
 #include "falcon/render/camera.hpp"
 #include "falcon/render/entity_model.hpp"
+#include "falcon/util/first_use.hpp"
 
 #include <array>
 #include <filesystem>
@@ -14,6 +15,7 @@
 namespace falcon {
 
 class ResourceManager;
+class PriorityPool;
 
 // How an arm is held (HumanoidModel.ArmPose): by what is in the hand and what the player is doing with it.
 enum class ArmPose : std::uint8_t { Empty, Item, Block, BowAndArrow, ThrowTrident, Spyglass, TootHorn, Brush, CrossbowHold, CrossbowCharge };
@@ -101,7 +103,7 @@ private:
 class PlayerBodyRenderer {
 public:
     // Null (and `error`) when the model or the skin cannot be read.
-    [[nodiscard]] static std::unique_ptr<PlayerBodyRenderer> create(const ResourceManager& resources, const std::filesystem::path& gameDataDir, std::string& error);
+    [[nodiscard]] static std::unique_ptr<PlayerBodyRenderer> create(const ResourceManager& resources, const std::filesystem::path& gameDataDir, std::string& error, PriorityPool* cardReader = nullptr);
     ~PlayerBodyRenderer();
     PlayerBodyRenderer(const PlayerBodyRenderer&) = delete;
     PlayerBodyRenderer& operator=(const PlayerBodyRenderer&) = delete;
@@ -116,7 +118,6 @@ private:
     bool haveSlim_ = false;
     std::array<EntityPart, 4> armorModelsSlim_;
     std::array<bool, 4> haveArmorSlim_{};
-    std::map<int, std::unique_ptr<Texture2D>> skins_;  // the default skins, loaded when a player wears one; null for one that cannot be read
 public:
     const Texture2D& skinTexture(int index);  // (BodyPose::skin's)
     [[nodiscard]] static std::string defaultSkinPath(int index);  // under textures/: 0 to 17
@@ -125,14 +126,18 @@ private:
     bool haveCape_ = false;
     EntityPart elytraModel_;        // the wings (ns:elytra#main)
     bool haveElytra_ = false;
-    std::unique_ptr<Texture2D> elytraTexture_;
-    bool elytraTextureTried_ = false;
-    const Texture2D* elytraTexture();
     gl::GLint uHurt_ = -1;
     std::array<EntityPart, 4> armorModels_;  // helmet, chestplate, leggings, boots (the armor layers of the player model)
     std::array<bool, 4> haveArmorModel_{};
-    std::map<std::string, std::unique_ptr<Texture2D>> armorTextures_;  // by "humanoid/iron"; null for one that cannot be read
+    // What is worn, read the first time someone wears it, by its path under textures/ or a trim's key; null for one that cannot be read. On the consoles
+    // behind the game (cardReader_): a lobby's crowd brought some thirty of them, each a stop of the frame that first showed it.
+    std::map<std::string, std::unique_ptr<Texture2D>> pictures_;
+    FirstUse<std::optional<Image>> reading_;
+    PriorityPool* cardReader_ = nullptr;
     const ResourceManager* resources_ = nullptr;
+    template <class Read>
+    const Texture2D* picture(const std::string& key, Read read);  // (null while it is being read)
+    const Texture2D* file(const std::string& path);
     const Texture2D* armorTexture(const std::string& layer, const std::string& material);
     Texture2D glint_;  // misc/enchanted_glint_armor, read the first time enchanted armour is worn
     bool glintTried_ = false;

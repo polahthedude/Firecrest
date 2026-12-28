@@ -8,6 +8,7 @@
 #include "falcon/game/spear.hpp"
 #include "falcon/world/mob.hpp"
 #include "falcon/world/raycast.hpp"
+#include "falcon/world/weather.hpp"
 #include "falcon/render/particles.hpp"
 #include "test_logic.hpp"
 
@@ -75,6 +76,38 @@ void testDesertParchedNeedsSky() {
         for (int t = 0; t < 400; ++t) mobs.tick(in);
         LCHECK((countOf(mobs, "parched") > 0) == (sky == 15));
     }
+}
+
+// Monster.isDarkEnoughToSpawn by dimension: a skeleton of the Nether up to light 7, an enderman of the End in no block's light, one on the open ground by night;
+// in the Nether a zombified piglin goes by its floor and not by the light.
+// (The End as dimension 3, by its two limits: its own spawns begin at y 40, over the floor here.)
+void testMonstersLight() {
+    struct Case { const char* id; int dimension, blockLimit, least, most, sky, block; float dark; bool thunder, spawns; };
+    for (const Case& c : {Case{"skeleton", 1, 15, 7, 7, 0, 7, 0.0f, false, true}, Case{"skeleton", 1, 15, 7, 7, 0, 8, 0.0f, false, false}, Case{"blaze", 1, 15, 7, 7, 0, 15, 0.0f, false, true},
+                          Case{"zombified_piglin", 1, 15, 7, 7, 0, 15, 0.0f, false, true}, Case{"enderman", 3, 0, 15, 15, 15, 0, 0.0f, false, true}, Case{"enderman", 3, 0, 15, 15, 15, 1, 0.0f, false, false},
+                          Case{"zombie", 0, 0, 0, 7, 15, 0, 11.0f, false, true}, Case{"zombie", 0, 0, 0, 7, 0, 1, 11.0f, false, false}, Case{"zombie", 0, 0, 0, 7, 15, 0, 0.0f, false, false},
+                          Case{"zombie", 0, 0, 0, 7, 15, 0, 5.0f, true, true}}) {
+        const std::vector<MobSpawnChoice> table = {{c.id, 1, 1, 1}};
+        Level level = floorLevel();
+        MobTick in;
+        setFloorTick(in, level);
+        in.dimension = c.dimension, in.darkSteps = c.dark, in.thundering = c.thunder;
+        in.monsterBlockLight = c.blockLimit, in.monsterLightMin = c.least, in.monsterLightMax = c.most;
+        MobsHost host;
+        host.spawnTable = [&](const char* category, int, int, int) -> const std::vector<MobSpawnChoice>* { return std::string_view(category) == "monster" ? &table : nullptr; };
+        host.light = [&](int, int, int, int& s, int& b) { s = c.sky, b = c.block; };
+        Mobs mobs(host, 77);
+        bool seen = false;
+        for (int t = 0; t < 1500 && !seen; ++t) mobs.tick(in), seen = countOf(mobs, c.id) > 0;
+        if (seen != c.spawns) std::printf("  %s sky %d block %d dark %.0f thunder %d\n", c.id, c.sky, c.block, static_cast<double>(c.dark), c.thunder ? 1 : 0);
+        LCHECK(seen == c.spawns);
+    }
+    Weather w;
+    LCHECK(w.darken(0.0f) == 0.0f && w.darken(11.0f) == 11.0f);
+    w.rainLevel = w.oRainLevel = 1.0f;
+    LCHECK(static_cast<int>(w.darken(0.0f)) == 3 && w.darken(11.0f) == 11.0f);
+    w.thunderLevel = w.oThunderLevel = 1.0f;
+    LCHECK(static_cast<int>(w.darken(0.0f)) == 5);
 }
 
 // A husk that spawns in the dark may bring a camel husk, a parched riding it (Horizon's Husk.finalizeSpawn: one in ten where a camel husk fits).
@@ -1072,12 +1105,14 @@ void testMobGaps() {
     in.difficulty = 2;
     in.dayTime = 6000;
     in.dimension = 1;  // (the Nether: no zombifying)
+    in.zombify = false;
     in.spawnMobs = in.spawnMonsters = false;
     in.daylightBurns = false;
     mobGear();
     smallRules090();
     naturalSpawnRates();
     testDesertParchedNeedsSky();
+    testMonstersLight();
     testHuskParchedJockey();
     testBatBiomeGroup();
     testHuskEachTriesCamel();
@@ -1129,6 +1164,7 @@ void testMobGaps() {
         mobs.spawn("hoglin", 0.5, 0.0, 6.5, true);
         MobTick overworld = in;
         overworld.dimension = 0;
+        overworld.zombify = true;
         overworld.playerTargetable = false;
         for (int t = 0; t < 300; ++t) mobs.tick(overworld);
         LCHECK(countOf(mobs, "piglin") == 1 && countOf(mobs, "zombified_piglin") == 0);

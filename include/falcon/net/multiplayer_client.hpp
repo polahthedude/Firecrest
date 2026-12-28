@@ -80,6 +80,8 @@ struct RemotePlayer {
     ItemStack stack;                // what is in an item frame
     int frameRotation = 0;          // and how far it is turned (eighths of a turn)
     int standFlags = 0;             // an armor stand: 1 small, 4 has arms, 8 no base plate, 16 marker
+    StyledText customName;          // the name the server gave it, and whether it always hangs over it (a lobby's writing is invisible stands with names)
+    bool nameShown = false;
     // A mob's own entity data from entry 16 on, as numbers (what each means goes by its kind: remote_looks.hpp). A server sends only what is not the kind's default.
     std::array<int, 10> looks{kUntold, kUntold, kUntold, kUntold, kUntold, kUntold, kUntold, kUntold, kUntold, kUntold};
     std::array<int, 3> villager{kUntold, 0, 1};  // its type, profession and level (VillagerData)
@@ -178,7 +180,7 @@ struct TeamInfo {
     std::string name;
     StyledText prefix, suffix;
     int color = -1;  // ChatFormatting index 0..15, or -1
-    std::string nameTagVisibility = "always";
+    std::string nameTagVisibility = "always", collisionRule = "always";
     std::set<std::string> members;
 };
 
@@ -255,7 +257,9 @@ struct RemoteHandler {
     std::function<void(int entity)> camera;  // a spectator looks through this entity (0: through their own eyes)
     std::function<void(int gameType)> gameMode;
     std::function<void(bool credits)> gameWon;
-    std::function<void(bool flying, bool mayFly, bool instabuild, bool invulnerable)> abilities;
+    std::function<void(bool flying, bool mayFly, bool instabuild, bool invulnerable, float flyingSpeed)> abilities;
+    std::function<void(float yaw, bool relativeYaw, float pitch, bool relativePitch)> rotate;  // the server turns the player
+    std::function<void(bool fromEyes, double x, double y, double z)> lookAt;
     std::function<void(int slot, const ItemStack&)> inventorySlot;  // a slot of the player's own inventory (numbered as Inventory is: 0-8 hotbar, 36-39 boots to helmet, 40 offhand)
     std::function<void(const std::string& event, int source, double x, double y, double z, float volume, float pitch)> sound;  // a sound event ("block.stone.place") at a place
     std::function<void(int type, int x, int y, int z, int data)> levelEvent;                                                      // a world event (2001: a block is broken, `data` its state)
@@ -436,6 +440,7 @@ public:
     void sendMovement(const MoveState& s);        // every tick: the packet the game would send (position, rotation, both or neither)
     void sendInput(int flags);                    // forward 1, backward 2, left 4, right 8, jump 16, shift 32, sprint 64: when it changes
     void sendSprint(bool on);
+    void sendFlying(bool on);                   // the player started or stopped flying (where the server allows it)
     void sendFallFlying();                      // the player opens their elytra (ServerboundPlayerCommandPacket START_FALL_FLYING)
     void sendTickEnd();
     void sendPlayerLoaded();
@@ -562,7 +567,6 @@ private:
     std::vector<std::string> soundNames_;
     int sequence_ = 0;
     int positionReminder_ = 0;
-    bool haveLast_ = false;
     MoveState last_;
     bool lastOnGround_ = false, lastHorizontal_ = false;
     std::map<int, RemotePlayer> players_;

@@ -203,11 +203,27 @@ std::vector<BoxFace> boxFaces(double u, double v, double x, double y, double z, 
 
 }  // namespace
 
-HandRenderer::HandRenderer(const ResourceManager& resources, BlockModels& models, ItemIcons& icons)
+HandRenderer::HandRenderer(const ResourceManager& /*resources*/, BlockModels& models, ItemIcons& icons)
     : models_(models), icons_(icons), armShader_("hand", kArmVertex, kArmFragment) {
     uProj_ = armShader_.uniform("uProj");
     uLight_ = armShader_.uniform("uLight");
     uSkin_ = armShader_.uniform("uSkin");
+    loadSkin();
+    gl::GenVertexArrays(1, &armVao_);
+    gl::GenBuffers(1, &armVbo_);
+    gl::BindVertexArray(armVao_);
+    gl::BindBuffer(gl::ARRAY_BUFFER, armVbo_);
+    gl::EnableVertexAttribArray(0);
+    gl::VertexAttribPointer(0, 3, gl::FLOAT, 0, sizeof(ArmVertex), nullptr);
+    gl::EnableVertexAttribArray(1);
+    gl::VertexAttribPointer(1, 2, gl::FLOAT, 0, sizeof(ArmVertex), reinterpret_cast<const void*>(3 * sizeof(float)));
+    gl::EnableVertexAttribArray(2);
+    gl::VertexAttribPointer(2, 1, gl::FLOAT, 0, sizeof(ArmVertex), reinterpret_cast<const void*>(5 * sizeof(float)));
+    gl::BindVertexArray(0);
+}
+
+void HandRenderer::loadSkin() {
+    const ResourceManager& resources = models_.resources();
     // The skin: the default Steve (wide arms). The assets hold the other default skins as well.
     Image skin;
     if (const auto bytes = resources.readBytes(ResourceLocation("minecraft", "textures/entity/player/wide/steve.png"))) {
@@ -225,17 +241,6 @@ HandRenderer::HandRenderer(const ResourceManager& resources, BlockModels& models
         }
     }
     skin_ = Texture2D(skin, FilterMode::Nearest);
-    gl::GenVertexArrays(1, &armVao_);
-    gl::GenBuffers(1, &armVbo_);
-    gl::BindVertexArray(armVao_);
-    gl::BindBuffer(gl::ARRAY_BUFFER, armVbo_);
-    gl::EnableVertexAttribArray(0);
-    gl::VertexAttribPointer(0, 3, gl::FLOAT, 0, sizeof(ArmVertex), nullptr);
-    gl::EnableVertexAttribArray(1);
-    gl::VertexAttribPointer(1, 2, gl::FLOAT, 0, sizeof(ArmVertex), reinterpret_cast<const void*>(3 * sizeof(float)));
-    gl::EnableVertexAttribArray(2);
-    gl::VertexAttribPointer(2, 1, gl::FLOAT, 0, sizeof(ArmVertex), reinterpret_cast<const void*>(5 * sizeof(float)));
-    gl::BindVertexArray(0);
 }
 
 HandRenderer::~HandRenderer() {
@@ -422,6 +427,21 @@ const HandRenderer::HeldModel& HandRenderer::modelFor(const ItemStack& stack, co
     const auto now = std::chrono::steady_clock::now();
     auto it = cache.find(key);
     if (it == cache.end()) {
+        // A needle's picture is read behind the game (three files each: someone turning with a compass stopped the frame 32 times); its model, a flat item, is then made here.
+        if (dial && models_.cardReader() != nullptr && dialsRead_.count(variant) == 0) {
+            const auto read = dialReads_.take(models_.cardReader(), variant, [this, variant] {
+                if (const auto info = models_.itemModelInfo(variant)) {
+                    for (const std::string& layer : info->layers) (void)models_.layerFor(layer);
+                }
+                return true;
+            });
+            if (!read) {
+                static const HeldModel none;
+                const auto last = cache.find(lastDial_[stack.type().name]);
+                return last != cache.end() ? last->second : none;
+            }
+            dialsRead_.insert(variant);
+        }
         if (dial && cache.size() >= 8) cache.clear();  // ponytail: all dropped at once, not the oldest; a spinning one is rebuilt each tick (a flat 16 x 16 item)
         // The others go when long out of sight: a vault turns through some thirty things, one a second (0.7 MB on the Wii in 90 s, all kept).
         while (!dial && cache.size() >= 16) {
@@ -436,6 +456,7 @@ const HandRenderer::HeldModel& HandRenderer::modelFor(const ItemStack& stack, co
         it->second.id = ++modelsBuilt_;
     }
     it->second.used = now;
+    if (dial) lastDial_[stack.type().name] = key;
     return it->second;
 }
 

@@ -16,7 +16,14 @@ bool mergeLanguageFiles(const ResourceManager& resources, const std::string& cod
                         std::unordered_map<std::string, std::string>& entries) {
     const ResourceLocation loc("minecraft", "lang/" + code + ".json");
     bool anyValid = false;
-    for (const std::string& text : resources.readAllText(loc)) {
+    std::vector<std::string> texts = resources.readAllText(loc);
+    for (const auto& pack : resources.packs()) {  // a pack's own namespaces have translations too
+        for (const std::string& ns : pack->namespaces()) {
+            if (ns == "minecraft") continue;
+            if (const auto bytes = pack->read(ResourceLocation(ns, loc.path))) texts.emplace_back(bytes->begin(), bytes->end());
+        }
+    }
+    for (const std::string& text : texts) {
         const nlohmann::json json = nlohmann::json::parse(text, nullptr, /*allow_exceptions=*/false);
         if (!json.is_object()) continue;  // a broken file is skipped, the rest still load
         anyValid = true;

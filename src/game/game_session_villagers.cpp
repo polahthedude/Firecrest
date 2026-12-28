@@ -1,6 +1,7 @@
 // Villagers played here: the trades window (MerchantMenu and its MerchantContainer, Villager.notifyTrade / rewardTradeXp), the job site a
 // villager without a profession takes, levelling up, and restocking.
 
+#include "falcon/assets/data_packs.hpp"
 #include "falcon/game/game_session.hpp"
 #include "falcon/util/log.hpp"
 
@@ -72,8 +73,7 @@ void GameSession::spawnStructureEntity(const NbtTag& nbt, int x, int y, int z) {
     }
     if (const int age = static_cast<int>(nbt.getInt("Age")); age < 0) {
         m->growth = age;
-        m->width *= 0.5f;
-        m->height *= 0.5f;
+        m->fitSize();
     }
     if (const NbtTag* data = nbt.get("VillagerData")) setUpVillager(*m, stripNs(data->getString("profession")), static_cast<int>(data->getInt("level", 1)), stripNs(data->getString("type")));
 }
@@ -467,14 +467,14 @@ const std::vector<GameSession::MobVariant>& GameSession::mobVariants(const std::
     std::vector<MobVariant> out;
     const std::filesystem::path dir = dataRoot_ / "data" / "minecraft" / (kind + "_variant");
     std::error_code ec;
-    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
-        if (entry.path().extension() != ".json") continue;
-        std::ifstream in(entry.path());
+    for (const std::filesystem::path& file : datapacks::list(dir)) {
+        std::istringstream in = datapacks::open(file);
         const nlohmann::json j = nlohmann::json::parse(in, nullptr, false);
         if (!j.is_object()) continue;
         const auto asset = [](const std::string& id) { return id.rfind("minecraft:entity/", 0) == 0 ? id.substr(17) : id; };
         MobVariant v;
-        v.name = entry.path().stem().string();
+        v.name = datapacks::idOf(dir, file);
+        if (v.name.rfind("minecraft:", 0) == 0) v.name.erase(0, 10);
         if (j.contains("assets") && j["assets"].is_object()) {
             v.wild = asset(j["assets"].value("wild", std::string()));
             v.tame = asset(j["assets"].value("tame", std::string()));
@@ -491,16 +491,11 @@ const std::vector<GameSession::MobVariant>& GameSession::mobVariants(const std::
 
 // SulfurCubeArchetype: the game's files, then those of the world's data packs (one of the same id takes the game's place).
 std::vector<CubeKind> GameSession::readCubeKinds() {
+    const std::filesystem::path dir = dataRoot_ / "data" / "minecraft" / "sulfur_cube_archetype";
     std::map<std::string, std::filesystem::path> files;
-    std::error_code ec;
-    for (const auto& entry : std::filesystem::directory_iterator(dataRoot_ / "data" / "minecraft" / "sulfur_cube_archetype", ec)) {
-        if (entry.path().extension() == ".json") files["minecraft:" + entry.path().stem().string()] = entry.path();
-    }
-    DataPacks packs;
-    packs.read(savePath_.parent_path() / "datapacks", cmd_.packsOff, cmd_.packOrder);
-    for (const auto& [id, file] : packs.all("sulfur_cube_archetype")) files[id] = file;
+    for (const std::filesystem::path& file : datapacks::list(dir)) files[datapacks::idOf(dir, file)] = file;
     const auto read = [](const std::filesystem::path& file) {
-        std::ifstream in(file, std::ios::binary);
+        std::istringstream in = datapacks::open(file);
         return nlohmann::json::parse(in, nullptr, false);
     };
     const auto bare = [](const std::string& id) { return id.starts_with("minecraft:") ? id.substr(10) : id; };
@@ -519,8 +514,10 @@ std::vector<CubeKind> GameSession::readCubeKinds() {
                 if (!name.starts_with('#')) return kind.items.push_back(bare(name));
                 const std::string tag = bare(name.substr(1));
                 kind.items.push_back("#" + tag);
-                if (const auto own = packs.file("tags/item", tag); own && depth < 8) {
-                    if (const nlohmann::json t = read(*own); t.is_object()) add(t.value("values", nlohmann::json()), depth + 1);
+                // (the game's own item tags are looked up by name; one a data pack adds or changes is read here)
+                if (depth < 8 && datapacks::active()) {
+                    const std::filesystem::path own = dataRoot_ / "data" / "minecraft" / "tags" / "item" / (tag + ".json");
+                    if (const nlohmann::json t = read(own); t.is_object()) add(t.value("values", nlohmann::json()), depth + 1);
                 }
             }
         };
@@ -552,24 +549,25 @@ std::vector<CubeKind> GameSession::readCubeKinds() {
     return out;
 }
 
-bool GameSession::biomeInTag(const std::string& biome, const std::string& tag, int depth) {
+bool GameSession::biomeInTag(const std::string& biome, const std::string& tag, int depth, const std::string& registry) {
     if (depth > 8) return false;
-    auto it = biomeTags_.find(tag);
+    const std::string cached = registry + "/" + tag;
+    auto it = biomeTags_.find(cached);
     if (it == biomeTags_.end()) {
         std::vector<std::string> values;
         const std::string bare = tag.rfind("minecraft:", 0) == 0 ? tag.substr(10) : tag;
         if (bare.find_first_of("\\.") == std::string::npos) {
-            if (std::ifstream in(dataRoot_ / "data" / "minecraft" / "tags" / "worldgen" / "biome" / (bare + ".json")); in) {
+            if (std::istringstream in = datapacks::open(datapacks::in(dataRoot_ / "data" / "minecraft" / "tags" / "worldgen" / registry, bare)); in) {
                 const nlohmann::json j = nlohmann::json::parse(in, nullptr, false);
                 if (j.is_object() && j.contains("values")) {
                     for (const auto& v : j["values"]) values.push_back(v.is_string() ? v.get<std::string>() : v.value("id", std::string()));
                 }
             }
         }
-        it = biomeTags_.emplace(tag, std::move(values)).first;
+        it = biomeTags_.emplace(cached, std::move(values)).first;
     }
     for (const std::string& v : it->second) {
-        if (v.rfind('#', 0) == 0 ? biomeInTag(biome, v.substr(1), depth + 1) : v == biome) return true;
+        if (v.rfind('#', 0) == 0 ? biomeInTag(biome, v.substr(1), depth + 1, registry) : v == biome) return true;
     }
     return false;
 }
@@ -585,6 +583,7 @@ std::string GameSession::pickMobVariant(const std::string& kind, int x, int y, i
     const long long day = static_cast<long long>(dayTime_ / 24000);
     static constexpr float kMoon[8] = {1.0f, 0.75f, 0.5f, 0.25f, 0.0f, 0.25f, 0.5f, 0.75f};
     const float moon = kMoon[static_cast<std::size_t>(((day % 8) + 8) % 8)];
+    std::optional<std::vector<std::pair<std::string, bool>>> structures;  // (asked once, and only if a variant wants one)
     const auto holds = [&](const nlohmann::json& c) {
         const std::string type = c.value("type", std::string());
         if (type == "minecraft:biome") {
@@ -597,12 +596,22 @@ std::string GameSession::pickMobVariant(const std::string& kind, int x, int y, i
             const auto& r = c["range"];
             return moon >= r.value("min", -1.0f) && moon <= r.value("max", 2.0f);
         }
-        if (type == "minecraft:structure") {  // (cats in a swamp hut: the hut's start within the chunk's reach)
-            if (const WorldPipeline* pipeline = dims_[static_cast<std::size_t>(dimension_)].pipeline.get()) {
-                const auto near = pipeline->structuresSoonAt(x, y, z).value_or(std::vector<std::pair<std::string, bool>>{});
-                for (const auto& [name, inPiece] : near) {
-                    if (name.find("swamp_hut") != std::string::npos) return true;
-                }
+        if (type == "minecraft:structure") {
+            if (!structures) {
+                const WorldPipeline* pipeline = dims_[static_cast<std::size_t>(dimension_)].pipeline.get();
+                structures = pipeline ? pipeline->structuresSoonAt(x, y, z).value_or(std::vector<std::pair<std::string, bool>>{}) : std::vector<std::pair<std::string, bool>>{};
+            }
+            const auto full = [](std::string id) { return id.find(':') == std::string::npos ? "minecraft:" + id : id; };
+            const auto wanted = c.value("structures", nlohmann::json());
+            const auto is = [&](const nlohmann::json& w, const std::string& name, bool inPiece) {
+                if (!w.is_string()) return false;
+                const std::string s = w.get<std::string>();
+                // (cats: a swamp hut within the chunk's reach will do, as before; a pack's variant wants to be inside a piece)
+                if (name.find("swamp_hut") == std::string::npos && !inPiece) return false;
+                return s.starts_with('#') ? biomeInTag(full(name), s.substr(1), 0, "structure") : full(name) == full(s);
+            };
+            for (const auto& [name, inPiece] : *structures) {
+                if (wanted.is_array() ? std::any_of(wanted.begin(), wanted.end(), [&](const nlohmann::json& w) { return is(w, name, inPiece); }) : is(wanted, name, inPiece)) return true;
             }
             return false;
         }

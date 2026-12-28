@@ -207,8 +207,8 @@ public:
     // server's: its terrain is not known here).
     void setLods(const LodSettings& settings);
     void setFarTerrain(bool on);  // (FALCON_LOW_MEM: far_terrain.hpp, the console's LODs)
-    // How far the clouds reach on a console: as far as the far terrain when it is on (the sky then matches the land), else 8 chunks.
-    [[nodiscard]] float lowMemoryCloudReach() const { return far_ ? FarTerrain::radius() * 16.0f : 128.0f; }
+    // How far the clouds reach on a console: 4 render distances, or as far as the far terrain when that is on and farther (the sky then matches the land).
+    [[nodiscard]] float lowMemoryCloudReach() const { return std::max(cloudReach_, far_ ? FarTerrain::radius() * 16.0f : 0.0f); }
     [[nodiscard]] std::size_t farTerrainGridBytes() const { return far_ ? far_->gridBytes() : 0; }
     [[nodiscard]] std::pair<int, std::size_t> farTerrainStats() const { return far_ ? std::make_pair(far_->tiles(), far_->bytes()) : std::make_pair(0, std::size_t{0}); }
     [[nodiscard]] LodStats lodStats() const { return lod_ ? lod_->stats() : LodStats{}; }
@@ -229,6 +229,7 @@ public:
     // How many of the worker threads make chunks (the rest sleep): all of them while the world loads, fewer while it is played.
     void setActiveWorkers(unsigned n) { pool_.setActive(n); }
     [[nodiscard]] unsigned activeWorkers() const { return pool_.activeCount(); }
+    void reloadSkyPictures();  // other resource packs are on: the sun, the moon and the End's sky
     void reloadChunks() { remeshAll(); }  // F3 + A: every section is built again
     // The Leaves video option: true draws leaves see-through (Cutout), false solid (Opaque). Re-meshes the world on a change.
     void setCutoutLeaves(bool on);
@@ -817,6 +818,7 @@ private:
     float lightmapBrightness_ = -1.0f;
     Matrix4f lastViewProj_ = Matrix4f::identity();
     float lastFar_ = 256.0f;
+    float cloudReach_ = 128.0f;
     void updateLightmap();
 
     // Last so the workers stop (and are joined) before anything above them is destroyed.

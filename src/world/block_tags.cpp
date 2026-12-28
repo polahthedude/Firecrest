@@ -1,3 +1,4 @@
+#include "falcon/assets/data_packs.hpp"
 #include "falcon/world/block_tags.hpp"
 
 #include <nlohmann/json.hpp>
@@ -17,9 +18,9 @@ std::string withoutNamespace(std::string name) {
 void collect(const std::filesystem::path& dir, const BlockRegistry& registry, const std::string& tag, std::vector<std::uint8_t>& out, std::set<std::string>& seen,
              std::vector<std::size_t>* order = nullptr) {
     if (!seen.insert(tag).second) return;
-    std::ifstream in(dir / (tag + ".json"));
-    if (!in) return;
-    const nlohmann::json doc = nlohmann::json::parse(in, nullptr, /*allow_exceptions=*/false);
+    const auto text = datapacks::read(datapacks::in(dir, tag));
+    if (!text) return;
+    const nlohmann::json doc = nlohmann::json::parse(*text, nullptr, /*allow_exceptions=*/false);
     if (!doc.is_object() || !doc.contains("values") || !doc["values"].is_array()) return;
     for (const nlohmann::json& v : doc["values"]) {
         std::string id;

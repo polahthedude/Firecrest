@@ -2,6 +2,7 @@
 #include "falcon/world/world_pipeline.hpp"
 #include "falcon/util/thread_local.hpp"
 #include "falcon/util/console.hpp"
+#include "falcon/util/log.hpp"
 #include "falcon/util/priority_pool.hpp"
 
 #include "falcon/world/block_registry.hpp"
@@ -73,6 +74,8 @@ GeneratorStructureContext::GeneratorStructureContext(const worldgen::OverworldGe
 }
 
 worldgen::BiomeId GeneratorStructureContext::noiseBiome(int qx, int qy, int qz) { return generator_.biomeSource().noiseBiome(qx, qy, qz); }
+
+float GeneratorStructureContext::finalDensity(int x, int y, int z) { return generator_.router().finalDensity().compute(x, y, z); }
 
 int GeneratorStructureContext::baseHeight(int x, int z, bool oceanFloor) {
     const std::uint8_t* column = columnAt(x, z);
@@ -556,6 +559,7 @@ struct WorldPipeline::Impl {
     std::shared_ptr<worldgen::Underground> carvers;  // (the generator keeps them too: another pipeline of the same generator puts its own there, and may go first)
     std::function<bool(std::string&)> loadSets;  // (structures and features: made again by wake() after park() let them go)
     int reach = 0;
+    bool neighbours = true;  // (see create())
     // FALCON_LOW_MEM: 2048 (the ~30 x 30 chunks round the player that are asked about fit twice); at 16384 it grew as long as one walked.
     static std::size_t startsCap() { return std::getenv("FALCON_LOW_MEM") != nullptr ? 2048 : 16384; }
     Cache<Starts> starts{startsCap()};
@@ -564,7 +568,8 @@ struct WorldPipeline::Impl {
 #ifdef FALCON_CONSOLE
     // 40 was tried (2026-12-23): 1.1 MB less, but three times as many read back from the card (1,847 in a 255 s walk at render distance 6)
     // and chunks 3 % slower. 160 left the heap in holes. ponytail: with FALCON_DRAFTS=0 the spawn area wants ~155: a quarter are read back.
-    static std::size_t chunkCap() { return 80; }  // (a console: the Wii's ~63 MB of heap; a terrain is ~16 KB, a run ~35 KB)
+    // 112 since the runs see each other (0.26.0, a ring more of them round the player): with 80 a 120 s walk at render distance 4 read 456 back, with 112 21, for 0.4 MB.
+    static std::size_t chunkCap() { return 112; }  // (a console: the Wii's ~63 MB of heap; a terrain is ~16 KB, a run ~35 KB)
     // 256: the terrain round the spawn area is ~225 chunks (a chunk shown needs its neighbours decorated, and each of those the
     // terrain 3 x 3 round it); at 160 a fifth of the terrains were made twice (~280 ms each).
     static std::size_t terrainCap() { return 256; }
@@ -787,7 +792,19 @@ std::shared_ptr<const Terrain> WorldPipeline::Impl::terrainOf(int cx, int cz, bo
 
 std::shared_ptr<const Run> WorldPipeline::Impl::runOf(int cx, int cz, bool wait) {
     const auto make = [&] {
-        for (int i = 0; i < 9; ++i) (void)terrainOf(cx + i % 3 - 1, cz + i / 3 - 1, false);  // (first the ones nobody is making)
+        // The runs beside it that come first, by turn. (They ask for runs of an earlier turn still, never the other way round: no two wait for each other.)
+        std::vector<std::pair<std::array<int, 2>, std::shared_ptr<const Run>>> before;
+        if (neighbours) {
+            for (int turn = 0; turn < runTurn(cx, cz); ++turn) {
+                for (int i = 0; i < 9; ++i) {
+                    const int x = cx + i % 3 - 1, z = cz + i / 3 - 1;
+                    if (runTurn(x, z) == turn && runSees(cx, cz, x, z)) before.push_back({{x, z}, runOf(x, z, false)});  // (first the ones nobody is making)
+                }
+            }
+            for (auto& [at, run] : before)
+                if (!run) run = runOf(at[0], at[1]);
+        }
+        for (int i = 0; i < 9; ++i) (void)terrainOf(cx + i % 3 - 1, cz + i / 3 - 1, false);
         DecorationRegion* region = &workerRegion();
         std::array<std::shared_ptr<const Terrain>, 9> around;  // (kept alive while the region points into them)
         std::array<const Chunk*, 9> chunks{};
@@ -808,6 +825,10 @@ std::shared_ptr<const Run> WorldPipeline::Impl::runOf(int cx, int cz, bool wait)
         }
         std::optional<PhaseTimer> phase{PhaseTimer{kPhRunLoad}};
         region->loadSections(cx, cz, chunks, surfaces, floors);
+        for (const auto& [at, run] : before)
+            for (const Run::Write& w : run->writes)
+                region->setBefore(at[0] * 16 - 16 + static_cast<int>(w.x), static_cast<int>(w.y) + kMinY, at[1] * 16 - 16 + static_cast<int>(w.z), run->blocks[w.block]);
+        before = {};
         phase.reset(), phase.emplace(PhaseTimer{kPhRunStarts});
         const Starts reaching = startsReaching(cx, cz, {cx * 16, kMinY, cz * 16, cx * 16 + 15, kMaxY - 1, cz * 16 + 15});
         phase.reset(), phase.emplace(PhaseTimer{kPhRunDecorate});
@@ -1118,12 +1139,13 @@ std::shared_ptr<const CollisionShapes> WorldPipeline::collisionShapes() const { 
 WorldPipeline::~WorldPipeline() { impl_->dropSpills = true; }
 
 std::shared_ptr<WorldPipeline> WorldPipeline::create(worldgen::OverworldGenerator& generator, const BlockRegistry& registry, const std::filesystem::path& dataDir,
-                                                     const std::filesystem::path& cacheDir, std::int64_t seed, std::string& error, bool overworldCarvers) {
+                                                     const std::filesystem::path& cacheDir, std::int64_t seed, std::string& error, bool neighbours) {
     std::shared_ptr<WorldPipeline> p(new WorldPipeline());
     Impl& m = *p->impl_;
     m.generator = &generator;
     m.registry = &registry;
     m.seed = seed;
+    m.neighbours = neighbours;
     m.shapes = installedCollisionShapes();  // (the session's table, when it is for this registry: a second copy is 0.4 MB)
     if (!m.shapes || m.shapes->stateCount() != registry.stateCount()) m.shapes = CollisionShapes::loadFromGameData(dataDir, cacheDir, registry, error);
     m.support = BlockSupport::loadFromGameData(dataDir, registry, error);
@@ -1135,20 +1157,19 @@ std::shared_ptr<WorldPipeline> WorldPipeline::create(worldgen::OverworldGenerato
         if (!m.structures) return false;
         m.structures->setSupport(*m.support);
         FeatureDimension dimension;  // ponytail: the build height from the generation one (the Overworld's -64..319, else the game's 0..255)
-        dimension.genMinY = generator.router().settings().minY;
-        dimension.genHeight = generator.router().settings().height;
+        dimension.genMinY = generator.router().settings().fullMinY;
+        dimension.genHeight = generator.router().settings().fullHeight;
         dimension.seaLevel = generator.seaLevel();
-        dimension.levelMinY = dimension.genMinY;
-        dimension.levelHeight = dimension.genMinY == -64 ? 384 : 256;
+        dimension.levelMinY = generator.router().settings().minY;
+        dimension.levelHeight = dimension.levelMinY == -64 ? 384 : 256;
         m.features = FeatureSet::load(dataDir, generator.biomes(), possible, registry, *m.tags, *m.shapes, *m.support, error, m.structures.get(), dimension);
+        if (m.features) for (const std::string& n : m.features->notRunnable()) falcon::log::line("a data pack's feature this build cannot make: %s\n", n.c_str());
         return m.features != nullptr;
     };
     if (!m.loadSets(error)) return nullptr;
     m.reach = m.structures->maxReach();
-    if (overworldCarvers) {
-        m.carvers = std::make_shared<worldgen::Underground>(registry, seed, false);
-        m.carvers->attach(generator, m.carvers);
-    }
+    m.carvers = std::make_shared<worldgen::Underground>(registry, seed, false);
+    m.carvers->attach(generator, m.carvers);
     generator.setDensityAdjust([](float* density, int x, int z, int minY, int height) {
         if (tNear() == nullptr || tNear()->empty()) return worldgen::OverworldGenerator::Heights{};
         const auto [from, to] = tStructures()->beardify(density, x, z, minY, height, *tNear());
@@ -1222,15 +1243,23 @@ std::string WorldPipeline::spillReport() const {
     return text;
 }
 
+void RunMerge::seeing(int chunkX, int chunkZ) {
+    for (int a = 0; a < 9; ++a)
+        for (int b = 0; b < 9; ++b)
+            if (runSees(chunkX + a % 3 - 1, chunkZ + a / 3 - 1, chunkX + b % 3 - 1, chunkZ + b / 3 - 1)) sees_[static_cast<std::size_t>(a + 1)] |= static_cast<std::uint16_t>(1u << (b + 1));
+}
+
 bool RunMerge::write(Block there, std::uint8_t& writer, Block block, std::uint8_t run, int x, int y, int z) {
     const auto packed = [](int px, int py, int pz) {
         return (static_cast<std::uint32_t>(px & 0xFFF) << 20) | (static_cast<std::uint32_t>(pz & 0xFFF) << 8) | static_cast<std::uint32_t>((py - kMinY) & 0xFF);
     };
+    // (a run that saw the chunk's structures knew what it did there)
+    if (run == kStructures && writer < 10 && (sees_[writer] >> 5 & 1) != 0) return false;
     if (run != kStructures && !registry_.isAir(block)) {
         const StateInfo& state = registry_.state(block);
         // (the upper half of a double plant whose lower half was just refused: else it floats over whatever took the lower cell)
         if (refused_ == packed(x, y - 1, z) && refusedBlock_ == static_cast<std::uint32_t>(state.block)) return false;
-        if (writer != 0 && writer != run && !registry_.isAir(there) && !state.has(kStateLiquid) && !state.has(kStateWater)) {
+        if (writer != 0 && writer != run && !(writer < 10 && (sees_[run] >> writer & 1) != 0) && !registry_.isAir(there) && !state.has(kStateLiquid) && !state.has(kStateWater)) {
             // (TreeFeature.validTreePos: a tree's leaves go through air, plants and other leaves, never into a trunk)
             const auto leaves = [&](Block b) { return registry_.type(b).name.ends_with("_leaves"); };
             const auto low = [&](Block b) {
@@ -1330,7 +1359,7 @@ std::shared_ptr<Chunk> WorldPipeline::generate(int chunkX, int chunkZ, worldgen:
     Impl& m = *impl_;
     for (int i = 0; i < 9; ++i) (void)m.runOf(chunkX + i % 3 - 1, chunkZ + i / 3 - 1, false);  // (first the runs nobody is making, then wait for the rest)
     const auto t = m.terrainOf(chunkX, chunkZ);
-    // The writes of the 9 runs that reach it, by run (z, then x), then by section.
+    // The writes of the 9 runs that reach it, by run (its turn, then z, then x), then by section.
     struct Edit {
         std::uint8_t xz, run;  // (x | z << 4; the run, 1..9, or RunMerge::kStructures)
         std::int16_t y;
@@ -1340,11 +1369,15 @@ std::shared_ptr<Chunk> WorldPipeline::generate(int chunkX, int chunkZ, worldgen:
     edits.clear();
     std::vector<worldgen::ChunkExtras::Loot> loot;
     std::vector<worldgen::ChunkExtras::GatewayExit> gateways;
-    for (int dz = -1; dz <= 1; ++dz) {
-        for (int dx = -1; dx <= 1; ++dx) {
+    for (int turn = 0; turn < (m.neighbours ? 4 : 1); ++turn) {
+        for (int i = 0; i < 9; ++i) {
+            const int dx = i % 3 - 1, dz = i / 3 - 1;
+            if (m.neighbours && runTurn(chunkX + dx, chunkZ + dz) != turn) continue;
             const auto run = m.runOf(chunkX + dx, chunkZ + dz);
             for (const DecorationRegion::Loot& l : run->loot) {
-                if (l.x >> 4 == chunkX && l.z >> 4 == chunkZ) loot.push_back({l.x, l.y, l.z, l.table, l.entity});
+                if (l.x >> 4 != chunkX || l.z >> 4 != chunkZ) continue;
+                if (m.neighbours && l.entity == nullptr) std::erase_if(loot, [&](const auto& o) { return o.x == l.x && o.y == l.y && o.z == l.z && o.entity == nullptr; });
+                loot.push_back({l.x, l.y, l.z, l.table, l.entity});
             }
             for (const DecorationRegion::Gateway& g : run->gateways) {
                 if (g.x >> 4 == chunkX && g.z >> 4 == chunkZ) gateways.push_back({g.x, g.y, g.z, g.exit, g.exact});
@@ -1366,6 +1399,7 @@ std::shared_ptr<Chunk> WorldPipeline::generate(int chunkX, int chunkZ, worldgen:
     std::stable_sort(edits.begin(), edits.end(), [&](const Edit& a, const Edit& b) { return sectionOf(a.y) < sectionOf(b.y); });
     auto chunk = std::make_shared<Chunk>(*t->chunk);
     RunMerge merge(*m.registry, *m.shapes);
+    if (m.neighbours) merge.seeing(chunkX, chunkZ);
     FALCON_THREAD_LOCAL(writers, std::vector<std::uint8_t>);  // the run that wrote each cell of the section being built
     for (std::size_t i = 0; i < edits.size();) {
         const int sy = sectionOf(edits[i].y);

@@ -1,3 +1,4 @@
+#include "falcon/assets/data_packs.hpp"
 #include "falcon/world/structures.hpp"
 
 #include "structures_internal.hpp"
@@ -610,7 +611,7 @@ private:
             if (depth > 16) return;
             JsonValue tag;
             std::string err;
-            if (!worldgen::parseJsonFile(dir_ / (stripNs(text.substr(1)) + ".json"), tag, err)) return;
+            if (!worldgen::parseJsonFile(datapacks::in(dir_, stripNs(text.substr(1))), tag, err)) return;
             add(tag.find("values"), out, depth + 1);
             return;
         }
@@ -714,11 +715,10 @@ std::unique_ptr<StructureSystem> StructureSystem::load(const std::filesystem::pa
                                          "underground_ores", "underground_decoration", "fluid_springs", "vegetal_decoration", "top_layer_modification"};
     std::map<std::string, std::filesystem::path> structureFiles, setFiles;
     std::error_code ec;
-    for (const auto& e : std::filesystem::directory_iterator(worldgen / "structure", ec)) {
-        if (e.path().extension() == ".json") structureFiles["minecraft:" + e.path().stem().string()] = e.path();
-    }
-    for (const auto& e : std::filesystem::directory_iterator(worldgen / "structure_set", ec)) {
-        if (e.path().extension() == ".json") setFiles["minecraft:" + e.path().stem().string()] = e.path();
+    for (const char* kind : {"structure", "structure_set"}) {
+        const std::filesystem::path dir = worldgen / kind;
+        auto& files = kind == std::string_view("structure") ? structureFiles : setFiles;
+        for (const std::filesystem::path& file : datapacks::list(dir)) files[datapacks::idOf(dir, file)] = file;
     }
     if (structureFiles.empty()) {
         error = "no structures in " + (worldgen / "structure").string();
@@ -987,7 +987,7 @@ std::vector<int> StructureSystem::structuresNamed(const std::string& idOrTag) co
         if (!seen.insert(tag).second) return;
         JsonValue v;
         std::string error;
-        if (!worldgen::parseJsonFile(impl.tagDir / (stripNs(tag) + ".json"), v, error)) return;
+        if (!worldgen::parseJsonFile(datapacks::in(impl.tagDir, stripNs(tag)), v, error)) return;
         const JsonValue* values = v.find("values");
         if (values == nullptr || !values->isArray()) return;
         for (const JsonValue& e : values->items) {

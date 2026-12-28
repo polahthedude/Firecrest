@@ -18,6 +18,7 @@
 #include <functional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace falcon {
@@ -95,7 +96,11 @@ public:
     void renderItemInHand(WorldRenderer& world, const Matrix4f& viewProj, const ItemStack& stack, const std::array<double, 16>& arm, bool left, int sky, int block,
                           const std::string& variant = {});  // variant: a model in place of the item's own ("item/fishing_rod_cast")
     // CustomHeadLayer: an item worn on a mob's head (`head` its head's place, BodyHands::head), with its HEAD display transform.
-    void reload() { heldModels_.clear(), dialModels_.clear(), building_.clear(); }  // other resource packs are on
+    void reload() {  // other resource packs are on
+        heldModels_.clear(), dialModels_.clear(), building_.clear(), dialReads_.clear(), dialsRead_.clear();
+        mapBackground_ = {}, mapBackgroundTried_ = false;
+        loadSkin();
+    }
     void renderOnHead(WorldRenderer& world, const Matrix4f& viewProj, const ItemStack& stack, const std::array<double, 16>& head, int sky, int block);
     // FoxHeldItemLayer: an item in a fox's mouth (its head's place from MobRenderer), as it lies on the ground.
     // PandaHoldsItemLayer: an item at (x, y, z) in a mob model's space (`place`), as it lies on the ground.
@@ -172,6 +177,7 @@ private:
     ItemIcons& icons_;
     bool slim_ = false;
     Texture2D skin_;
+    void loadSkin();  // the default Steve's, from the packs that are on
     const Texture2D* ownSkin_ = nullptr;
 public:
     // The skin the arm is drawn in (kept by the caller; null: the plain Steve) and whether its arms are slim: the same the body has (GameSession::selfSkin).
@@ -183,6 +189,9 @@ private:
     std::unordered_map<std::string, HeldModel> heldModels_;  // the last 16, and any drawn in the last five seconds
     std::uint32_t modelsBuilt_ = 0;
     FirstUse<HeldModel> building_;  // (those the card is being read for)
+    FirstUse<bool> dialReads_;       // a needle's picture being read, by its model
+    std::unordered_set<std::string> dialsRead_;
+    std::unordered_map<std::string, std::string> lastDial_;  // item -> its last needle in dialModels_, shown until the next one is read
     std::unordered_map<std::string, HeldModel> dialModels_;  // the compass and clock pictures in use (see modelFor)
 
     // The animation state, as the game's.

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "falcon/assets/image.hpp"
+#include "falcon/assets/resource_manager.hpp"
 
 #include <cstddef>
 #include <filesystem>
@@ -22,7 +23,8 @@ struct BakedIcons {
     std::string error;
 };
 // `root`: the game's assets/ and data/ with Falcon's tables. `cache`: a folder for the registries' caches. `extra`: pictures that are no
-// item's (ItemIcons::pictureSlot), 32 x 32, by key.
-[[nodiscard]] BakedIcons bakeIcons(const std::filesystem::path& root, const std::filesystem::path& cache, const std::map<std::string, Image>& extra = {});
+// item's (ItemIcons::pictureSlot), 32 x 32, by key. `packs`: resource packs to draw with (to compare with the game's own file for them).
+[[nodiscard]] BakedIcons bakeIcons(const std::filesystem::path& root, const std::filesystem::path& cache, const std::map<std::string, Image>& extra = {},
+                                   const ResourceManager::PackList& packs = {});
 
 }  // namespace falcon

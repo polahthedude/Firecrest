@@ -30,7 +30,7 @@ void GameSession::findBlockEntities() {
                 --budget;
                 eachBlockIn(px + dx, pz + dz, [this](Block b) {
                     const std::string& n = registry_->type(b).name;
-                    return n == "potent_sulfur" || n.ends_with("_banner") || (dimension_ != 1 && (n == "magma_block" || n == "soul_sand"));
+                    return n == "potent_sulfur" || n.ends_with("_banner") || (!rules().waterEvaporates && (n == "magma_block" || n == "soul_sand"));
                 }, [this](int x, int y, int z, Block b) {
                     if (const std::string& n = registry_->type(b).name; n == "magma_block" || n == "soul_sand") {  // (saved before bubble columns were there)
                         if (physics_ && isBlockNamed(renderer_.level().block(x, y + 1, z), "water")) physics_->blockPlaced(x, y, z);
@@ -160,7 +160,7 @@ void GameSession::tickGeyser(const std::array<int, 3>& pos) {
         if (!dead_ && info_.gameType != 3 && gassed(player_.x, player_.y + player_.eyeHeight(), player_.z)) addEffect({"nausea", 0, 80});
         if (mobSim_) {
             for (const Mob& m : mobSim_->mobs()) {
-                if (!m.dead() && gassed(m.x, m.y + static_cast<double>(m.height) * 0.85, m.z)) (void)mobSim_->addEffect(m.id, {"nausea", 0, 80});
+                if (!m.dead() && gassed(m.x, m.eyeY(), m.z)) (void)mobSim_->addEffect(m.id, {"nausea", 0, 80});
             }
         }
         return;

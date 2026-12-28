@@ -141,6 +141,7 @@ struct MaterialSystem::Workspace::Impl {
     std::vector<LiveChild> live;
     std::vector<std::int32_t> liveCount;
     std::vector<DensityCells> volumeCells;      // by volume: its cells without a vein (their values are not written)
+    std::vector<std::uint8_t> filled;  // (per slot: made for this chunk)
 };
 
 struct MaterialSystem::Impl {
@@ -339,10 +340,28 @@ struct MaterialSystem::Impl {
     [[nodiscard]] static bool noVein(const DensityCells& cells, int x, int y, int z) {
         return cells.known && (cells.empty[cells.column(x, z)] >> (y >> cells.shiftY) & 1u) != 0;
     }
+    // A vein's density over the chunk (the game reads its buffered volume sample inside the chunk): only the y range a vein
+    // can exist in, and only once something asks.
+    const DensityCells& volumeOf(std::size_t slot, Workspace::Impl& w, const SurfaceTarget& t) const {
+        const VolumeSlot& s = volumeSlots[slot];
+        if (!w.filled[slot] && s.size > 0) {
+            w.filled[slot] = 1;
+            DensityVolume vol;
+            vol.sizeX = 16;
+            vol.sizeY = s.size;
+            vol.sizeZ = 16;
+            vol.minX = t.chunkX * 16;
+            vol.minY = s.base;
+            vol.minZ = t.chunkZ * 16;
+            w.volumes[slot].resize(vol.size());
+            s.fn.fillVolume(vol, w.volumes[slot].data(), DensityWant{.emptyFrom = s.base, .cells = &(w.volumeCells[slot] = DensityCells{})});  // (a vein is where it is above 0)
+        }
+        return w.volumeCells[slot];
+    }
     [[nodiscard]] Block applyOre(const OreVein& v, Ctx& c) const {
         if (c.y < v.yLo || c.y > v.yHi) return kNone;  // the density is a constant <= 0 out there
         const VolumeSlot& ds = volumeSlots[static_cast<std::size_t>(v.densitySlot)];
-        if (noVein(c.ws->volumeCells[static_cast<std::size_t>(v.densitySlot)], c.lx, c.y - ds.base, c.lz)) return kNone;
+        if (noVein(volumeOf(static_cast<std::size_t>(v.densitySlot), *c.ws, *c.t), c.lx, c.y - ds.base, c.lz)) return kNone;
         const std::size_t column = static_cast<std::size_t>(c.lx) + 16u * static_cast<std::size_t>(c.lz);
         const float solid = c.ws->volumes[static_cast<std::size_t>(v.densitySlot)][static_cast<std::size_t>(c.y - ds.base) + static_cast<std::size_t>(ds.size) * column];
         if (solid <= 0.0f) return kNone;

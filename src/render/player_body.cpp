@@ -33,7 +33,7 @@ void copyPose(EntityPart& dst, const EntityPart& whole) {
 
 }  // namespace
 
-std::unique_ptr<PlayerBodyRenderer> PlayerBodyRenderer::create(const ResourceManager& resources, const std::filesystem::path& dir, std::string& error) {
+std::unique_ptr<PlayerBodyRenderer> PlayerBodyRenderer::create(const ResourceManager& resources, const std::filesystem::path& dir, std::string& error, PriorityPool* cardReader) {
     auto out = std::unique_ptr<PlayerBodyRenderer>(new PlayerBodyRenderer());
     auto model = loadEntityModel(dir, "minecraft:player#main", error);
     if (!model) return nullptr;
@@ -46,6 +46,7 @@ std::unique_ptr<PlayerBodyRenderer> PlayerBodyRenderer::create(const ResourceMan
     }
     out->skin_ = Texture2D(*skin, FilterMode::Nearest);
     out->resources_ = &resources;
+    out->cardReader_ = cardReader;
     {  // the model with slim arms, and its armor layers (without them the slim skins are drawn with the wide model)
         std::string slimError;
         if (auto slim = loadEntityModel(dir, "minecraft:player_slim#main", slimError)) {
@@ -86,6 +87,8 @@ std::unique_ptr<PlayerBodyRenderer> PlayerBodyRenderer::create(const ResourceMan
         }
     }
     out->shader_ = ShaderProgram("player_body", kVertex, kFragment);
+    out->shader_.use();
+    gl::Uniform1f(out->shader_.uniform(entity_draw::kFaces), 1.0f);  // (every list drawn with it is faces)
     out->uHurt_ = out->shader_.uniform("uHurt");
     out->uProj_ = out->shader_.uniform("uProj");
     out->uLight_ = out->shader_.uniform("uLight");
@@ -115,19 +118,26 @@ std::string PlayerBodyRenderer::defaultSkinPath(int index) {
     return std::string("entity/player/") + (index < 9 ? "slim/" : "wide/") + kNames[index % 9] + ".png";
 }
 
-// One of the default skins (see BodyPose::skin); the plain Steve for -1 or for a picture the game's files do not have.
+template <class Read>
+const Texture2D* PlayerBodyRenderer::picture(const std::string& key, Read read) {
+    if (const auto it = pictures_.find(key); it != pictures_.end()) return it->second.get();
+    if (resources_ == nullptr) return nullptr;
+    const auto image = reading_.take(cardReader_, key, std::move(read));
+    if (!image) return nullptr;
+    return pictures_.emplace(key, *image && !(*image)->empty() ? std::make_unique<Texture2D>(**image, FilterMode::Nearest) : nullptr).first->second.get();
+}
+
+const Texture2D* PlayerBodyRenderer::file(const std::string& path) {
+    return picture(path, [path, resources = resources_]() -> std::optional<Image> {
+        const auto bytes = resources->readBytes(ResourceLocation("minecraft", "textures/" + path));
+        return bytes ? decodePng(*bytes) : std::nullopt;
+    });
+}
+
+// One of the default skins (see BodyPose::skin); the plain Steve for -1, for a picture the game's files do not have and until it is read.
 const Texture2D& PlayerBodyRenderer::skinTexture(int index) {
-    if (index < 0 || index > 17) return skin_;
-    auto it = skins_.find(index);
-    if (it == skins_.end()) {
-        std::unique_ptr<Texture2D> texture;
-        if (resources_ != nullptr) {
-            const auto bytes = resources_->readBytes(ResourceLocation("minecraft", "textures/" + defaultSkinPath(index)));
-            if (const auto image = bytes ? decodePng(*bytes) : std::nullopt) texture = std::make_unique<Texture2D>(*image, FilterMode::Nearest);
-        }
-        it = skins_.emplace(index, std::move(texture)).first;
-    }
-    return it->second ? *it->second : skin_;
+    const Texture2D* skin = index < 0 || index > 17 ? nullptr : file(defaultSkinPath(index));
+    return skin != nullptr ? *skin : skin_;
 }
 
 UiModels::UiModels() {
@@ -143,31 +153,9 @@ UiModels::~UiModels() {
     entity_draw::uiLight = false;
 }
 
-// The picture of the elytra (textures/entity/equipment/wings/elytra.png); null when the game has none.
-const Texture2D* PlayerBodyRenderer::elytraTexture() {
-    if (!elytraTextureTried_) {
-        elytraTextureTried_ = true;
-        if (resources_ != nullptr) {
-            const auto bytes = resources_->readBytes(ResourceLocation("minecraft", "textures/entity/equipment/wings/elytra.png"));
-            if (const auto image = bytes ? decodePng(*bytes) : std::nullopt) elytraTexture_ = std::make_unique<Texture2D>(*image, FilterMode::Nearest);
-        }
-    }
-    return elytraTexture_.get();
-}
-
 // The picture of an armor layer ("humanoid" or "humanoid_leggings") for a material ("iron"); null when the game has none.
 const Texture2D* PlayerBodyRenderer::armorTexture(const std::string& layer, const std::string& material) {
-    const std::string key = layer + "/" + material;
-    auto it = armorTextures_.find(key);
-    if (it == armorTextures_.end()) {
-        std::unique_ptr<Texture2D> texture;
-        if (resources_ != nullptr) {
-            const auto bytes = resources_->readBytes(ResourceLocation("minecraft", "textures/entity/equipment/" + key + ".png"));
-            if (const auto image = bytes ? decodePng(*bytes) : std::nullopt) texture = std::make_unique<Texture2D>(*image, FilterMode::Nearest);
-        }
-        it = armorTextures_.emplace(key, std::move(texture)).first;
-    }
-    return it->second.get();
+    return file("entity/equipment/" + layer + "/" + material + ".png");
 }
 
 void PlayerBodyRenderer::render(const Matrix4f& viewProj, const std::array<double, 3>& cam, const BodyPose& pose, BodyHands* hands) {
@@ -444,7 +432,9 @@ void PlayerBodyRenderer::render(const Matrix4f& viewProj, const std::array<doubl
             if (const Texture2D* overlay = armorTexture(slot == 2 ? "humanoid_leggings" : "humanoid", "leather_overlay")) draw(list, *overlay, 1.0f, 1.0f, 1.0f);
         }
         if (!pose.armorTrim[slot].empty() && resources_ != nullptr) {
-            if (const Texture2D* trim = entity_draw::trimTexture(armorTextures_, *resources_, slot == 2 ? "humanoid_leggings" : "humanoid", pose.armorTrim[slot], material)) draw(list, *trim, 1.0f, 1.0f, 1.0f);
+            const std::string layer = slot == 2 ? "humanoid_leggings" : "humanoid", &wanted = pose.armorTrim[slot];
+            const Texture2D* const trim = picture("trim/" + layer + "/" + wanted + "/" + material, [=, resources = resources_] { return entity_draw::trimImage(*resources, layer, wanted, material); });
+            if (trim != nullptr) draw(list, *trim, 1.0f, 1.0f, 1.0f);
         }
         if (pose.armorFoil[slot]) glintOver(list);
     }
@@ -473,7 +463,7 @@ void PlayerBodyRenderer::render(const Matrix4f& viewProj, const std::array<doubl
         }
     }
     if (pose.elytra && haveElytra_) {  // WingsLayer: the wings, two sixteenths behind the body, held as ElytraAnimationState says (lifted three when crouching)
-        if (const Texture2D* wingTexture = pose.cape != nullptr && pose.parts[0] ? pose.cape : elytraTexture()) {  // (a cape's picture is also what the wings of its owner show)
+        if (const Texture2D* wingTexture = pose.cape != nullptr && pose.parts[0] ? pose.cape : file("entity/equipment/wings/elytra.png")) {  // (a cape's picture is also what the wings of its owner show)
             EntityPart& wings = elytraModel_;
             EntityPart* leftWing = wings.find("left_wing");
             EntityPart* rightWing = wings.find("right_wing");

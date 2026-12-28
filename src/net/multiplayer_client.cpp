@@ -894,9 +894,29 @@ void MultiplayerClient::handlePlay(const Packet& p, RemoteHandler& h) {
             ack.f32(now.yaw);
             ack.f32(now.pitch);
             connection_.send(play_out::AcceptTeleportation, ack.data);
-            last_ = now;
-            haveLast_ = true;
-            positionReminder_ = 0;
+            break;  // (the next tick's packet is compared with what was last sent, as in the game, so it says the new place again)
+        }
+        case play_in::PlayerRotation: {  // the server turns the player (a lobby's /tp rotation, a minigame), and is told the turn back
+            const float yaw = r.f32();
+            const bool relativeYaw = r.boolean();
+            const float pitch = r.f32();
+            const bool relativePitch = r.boolean();
+            if (!r.ok || !h.rotate) break;
+            h.rotate(yaw, relativeYaw, pitch, relativePitch);
+            if (h.self) {
+                const MoveState now = h.self();
+                sendRotation(now.yaw, now.pitch, false, false);
+            }
+            break;
+        }
+        case play_in::PlayerLookAt: {  // /tp ... facing: look at a place, or at an entity's feet or eyes
+            const int from = r.varint();
+            double x = r.f64(), y = r.f64(), z = r.f64();
+            if (r.boolean()) {
+                const int id = r.varint(), at = r.varint();
+                if (const auto it = players_.find(id); it != players_.end()) x = it->second.x, y = it->second.y + (at == 1 ? 1.62 : 0.0), z = it->second.z;  // ponytail: a mob's eyes taken as a player's
+            }
+            if (r.ok && h.lookAt) h.lookAt(from == 1, x, y, z);
             break;
         }
         case play_in::ChunkBatchStart: chunkBatchOpen_ = true; break;
@@ -1130,6 +1150,11 @@ void MultiplayerClient::handlePlay(const Packet& p, RemoteHandler& h) {
                 } else if (entity == selfEntity_ && serializer == 3 && index == 17) {  // and its golden hearts
                     const float amount = r.f32();
                     if (r.ok && h.absorption) h.absorption(amount);
+                } else if (serializer == 6 && index == 2 && kind != nullptr) {  // its custom name (optional)
+                    const StyledText name = r.boolean() ? readComponent(r) : StyledText{};
+                    if (r.ok) who->customName = name;
+                } else if (serializer == 8 && index == 3 && kind != nullptr) {  // and whether it always shows
+                    who->nameShown = r.u8() != 0;
                 } else if (serializer == 20) {  // the pose
                     const int pose = r.varint();
                     if (who != nullptr && r.ok && index == 6) {
@@ -1320,7 +1345,8 @@ void MultiplayerClient::handlePlay(const Packet& p, RemoteHandler& h) {
         }
         case play_in::PlayerAbilities: {
             const int flags = r.u8();
-            if (h.abilities) h.abilities((flags & 2) != 0, (flags & 4) != 0, (flags & 8) != 0, (flags & 1) != 0);
+            const float flyingSpeed = r.f32();
+            if (h.abilities) h.abilities((flags & 2) != 0, (flags & 4) != 0, (flags & 8) != 0, (flags & 1) != 0, r.ok ? flyingSpeed : 0.05f);
             break;
         }
         case play_in::PlayerInfoUpdate: {
@@ -1393,7 +1419,9 @@ void MultiplayerClient::handlePlay(const Packet& p, RemoteHandler& h) {
                 static const char* const kVisibility[4] = {"always", "never", "hideForOtherTeams", "hideForOwnTeam"};
                 const int visibility = r.varint();
                 t.nameTagVisibility = visibility >= 0 && visibility < 4 ? kVisibility[visibility] : "always";
-                r.varint();  // collision rule
+                static const char* const kCollision[4] = {"always", "never", "pushOtherTeams", "pushOwnTeam"};
+                const int collision = r.varint();
+                t.collisionRule = collision >= 0 && collision < 4 ? kCollision[collision] : "always";
                 const bool hasColor = r.boolean();
                 const int color = hasColor ? r.varint() : -1;
                 t.color = color >= 0 && color < 16 ? color : -1;
@@ -1718,10 +1746,6 @@ void MultiplayerClient::handlePlay(const Packet& p, RemoteHandler& h) {
 
 void MultiplayerClient::sendMovement(const MoveState& s) {
     if (phase_ != Phase::Play) return;
-    if (!haveLast_) {
-        last_ = s;
-        haveLast_ = true;
-    }
     ++positionReminder_;
     const double dx = s.x - last_.x, dy = s.y - last_.y, dz = s.z - last_.z;
     const bool moved = dx * dx + dy * dy + dz * dz > 4.0E-8 || positionReminder_ >= 20;
@@ -1791,6 +1815,13 @@ void MultiplayerClient::sendInput(int flags) {
     Writer w;
     w.u8(flags);
     connection_.send(play_out::PlayerInput, w.data);
+}
+
+void MultiplayerClient::sendFlying(bool on) {  // ServerboundPlayerAbilitiesPacket (LocalPlayer.onUpdateAbilities)
+    if (phase_ != Phase::Play) return;
+    Writer w;
+    w.u8(on ? 2 : 0);
+    connection_.send(play_out::PlayerAbilities, w.data);
 }
 
 void MultiplayerClient::sendSprint(bool on) {

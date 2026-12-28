@@ -63,6 +63,16 @@ std::vector<TooltipLine> itemTooltipLines(const ItemStack& stack, const Language
         if (inside.size() > 5) lines.push_back({"\xC2\xA7o" + fill2(language.get("container.shulkerBox.more"), std::to_string(inside.size() - 5), ""), 0xFFFFFFFFu});
     }
     if (type.name.rfind("music_disc_", 0) == 0) lines.push_back({language.get("jukebox_song.minecraft." + type.name.substr(11)), kTooltipGray});  // (JukeboxPlayable.addToTooltip)
+    // ArmorTrim.addToTooltip: "Upgrade:", the pattern and the material, both in the material's colour.
+    if (const std::string trim = armorTrim(stack); !trim.empty()) {
+        const std::string pattern = trim.substr(0, trim.find('/')), material = trim.substr(trim.find('/') + 1);
+        const auto p = trimPattern(pattern);
+        const auto m = trimMaterial(material);
+        const std::uint32_t color = m ? m->color : kTooltipGray;
+        lines.push_back({language.get("item.minecraft.smithing_template.upgrade"), kTooltipGray});
+        lines.push_back({" " + language.get(p ? p->translate : "trim_pattern.minecraft." + pattern), color});
+        lines.push_back({" " + language.get(m ? m->translate : "trim_material.minecraft." + material), color});
+    }
     // ItemEnchantments.addToTooltip: each enchantment (a book's stored ones too), grey, curses red; the level unless the enchantment has one only.
     for (const bool stored : {false, true}) {
         for (const auto& [id, level] : enchantmentList(stack, stored)) {

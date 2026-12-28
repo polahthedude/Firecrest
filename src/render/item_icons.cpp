@@ -2,6 +2,7 @@
 #include "falcon/util/thread_local.hpp"
 #include "falcon/platform/system_info.hpp"
 #include "falcon/render/block_entity_quads.hpp"
+#include "falcon/render/icon_cache.hpp"
 #include "falcon/util/log.hpp"
 #include "falcon/world/brewing.hpp"
 #include "falcon/world/day_cycle.hpp"
@@ -11,8 +12,6 @@
 #include "entity_draw.hpp"
 
 #include <nlohmann/json.hpp>
-#include <stb_image.h>  // (the declaration of stbi_zlib_decode_buffer)
-
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -594,7 +593,6 @@ static bool packsChangeItems(const ResourceManager& resources) {
 ItemIcons::ItemIcons(BlockModels& models) : models_(models), usePackIcons_(packsChangeItems(models.resources())) {}
 
 ItemIcons::~ItemIcons() {
-    if (bakedFile_ != nullptr) std::fclose(bakedFile_);
     {
         std::lock_guard<std::mutex> lock(queueMutex_);
         stopping_ = true;
@@ -742,48 +740,15 @@ std::size_t ItemIcons::readyCount() {
 }
 
 void ItemIcons::readBakedIndex() {
-    if (bakedTried_.load(std::memory_order_acquire)) return;
-    std::lock_guard<std::mutex> lock(bakedMutex_);
-    if (!bakedTried_.load(std::memory_order_relaxed)) {
+    std::call_once(shippedOnce_, [this] {
         const char* path = std::getenv("FALCON_BAKED_ICONS");
 #ifdef __wii__
         if (path == nullptr) path = "sd:/falcon/icons.bin";
 #elif defined(__3DS__)
         if (path == nullptr) path = "sdmc:/3ds/falcon/icons.bin";
 #endif
-        if (path != nullptr && (bakedFile_ = std::fopen(path, "rb")) != nullptr) {
-            const auto u32 = [&](std::uint32_t& v) {
-                unsigned char b[4];
-                if (std::fread(b, 1, 4, bakedFile_) != 4) return false;
-                v = static_cast<std::uint32_t>(b[0]) | static_cast<std::uint32_t>(b[1]) << 8 | static_cast<std::uint32_t>(b[2]) << 16 | static_cast<std::uint32_t>(b[3]) << 24;
-                return true;
-            };
-            char magic[4];
-            std::uint32_t size = 0, count = 0;
-            bool ok = std::fread(magic, 1, 4, bakedFile_) == 4 && (std::memcmp(magic, "FIC1", 4) == 0 || std::memcmp(magic, "FIC2", 4) == 0) && u32(size) && u32(count);
-            const bool packed = magic[3] == '2';
-            for (std::uint32_t i = 0; ok && i < count; ++i) {
-                unsigned char len[2];
-                std::string k;
-                std::uint32_t offset = 0;
-                ok = std::fread(len, 1, 2, bakedFile_) == 2;
-                if (ok) k.resize(static_cast<std::size_t>(len[0] | len[1] << 8));
-                ok = ok && std::fread(k.data(), 1, k.size(), bakedFile_) == k.size() && u32(offset);
-                if (ok && packed) ok = std::fread(len, 1, 2, bakedFile_) == 2;
-                if (ok) bakedIndex_.emplace(std::move(k), Baked{offset, static_cast<std::uint16_t>(packed ? len[0] | len[1] << 8 : 0)});
-            }
-            if (ok) {
-                bakedSize_ = static_cast<int>(size);
-                bakedPixels_ = std::ftell(bakedFile_);
-                std::fclose(bakedFile_);  // (again without a buffer, which on the Wii read a whole cluster of the card for each picture)
-                if ((bakedFile_ = std::fopen(path, "rb")) != nullptr) std::setvbuf(bakedFile_, nullptr, _IONBF, 0);
-                else bakedIndex_.clear();
-            } else {
-                bakedIndex_.clear();
-            }
-        }
-        bakedTried_.store(true, std::memory_order_release);
-    }
+        if (path != nullptr) shipped_ = IconFile::open(path);
+    });
 }
 
 // Four pixels made one, each counting for as much as it can be seen.
@@ -808,32 +773,22 @@ static Image halved(const Image& from) {
 }
 
 bool ItemIcons::baked(const std::string& key, Image* out) {
-    if (usePackIcons_) return false;
-    readBakedIndex();
-    const int wanted = iconPixels_.load(std::memory_order_relaxed);
-    if (bakedSize_ != wanted && bakedSize_ != wanted * 2) return false;  // (twice as large: a 3DS's screen, at GUI scale 1)
-    const auto it = bakedIndex_.find(key);
-    if (it == bakedIndex_.end()) return false;
-    if (out == nullptr) return true;
-    Image image;
-    image.width = image.height = bakedSize_;
-    image.rgba.resize(static_cast<std::size_t>(bakedSize_) * static_cast<std::size_t>(bakedSize_) * 4);
-    std::lock_guard<std::mutex> lock(bakedMutex_);  // (not above: the main thread asks what there is while the other one reads the card)
-    constexpr long kWindow = 32 * 1024;
-    const Baked& b = it->second;
-    const long at = bakedPixels_ + static_cast<long>(b.offset), length = b.length != 0 ? b.length : static_cast<long>(image.rgba.size());
-    if (at < bakedWindowAt_ || at + length > bakedWindowAt_ + static_cast<long>(bakedWindow_.size())) {
-        long from = at / kWindow * kWindow;
-        if (at + length > from + kWindow) from = at / 512 * 512;
-        bakedWindow_.resize(static_cast<std::size_t>(kWindow));
-        bakedWindowAt_ = from;
-        bakedWindow_.resize(std::fseek(bakedFile_, from, SEEK_SET) == 0 ? std::fread(bakedWindow_.data(), 1, bakedWindow_.size(), bakedFile_) : 0);
-        if (at + length > from + static_cast<long>(bakedWindow_.size())) return false;
+    // With a pack that changes items on, the items' pictures are those made for the packs (icon_cache.hpp), if they are there yet;
+    // the menus' own pictures (lce:icon_*) are no items.
+    std::shared_ptr<IconFile> file;
+    if (usePackIcons_ && !key.starts_with("lce:")) {
+        file = packIcons();
+    } else {
+        readBakedIndex();
+        file = shipped_;
     }
-    const unsigned char* const from = bakedWindow_.data() + (at - bakedWindowAt_);
-    if (b.length == 0) std::copy_n(from, image.rgba.size(), image.rgba.data());
-    else if (stbi_zlib_decode_buffer(reinterpret_cast<char*>(image.rgba.data()), static_cast<int>(image.rgba.size()), reinterpret_cast<const char*>(from), b.length) != static_cast<int>(image.rgba.size())) return false;
-    *out = bakedSize_ == wanted ? std::move(image) : halved(image);
+    if (!file) return false;
+    const int wanted = iconPixels_.load(std::memory_order_relaxed);
+    if (file->size() != wanted && file->size() != wanted * 2) return false;  // (twice as large: a 3DS's screen, at GUI scale 1)
+    if (out == nullptr) return file->has(key);
+    Image image;
+    if (!file->read(key, image)) return false;
+    *out = file->size() == wanted ? std::move(image) : halved(image);
     return true;
 }
 

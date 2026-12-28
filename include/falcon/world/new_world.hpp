@@ -32,6 +32,7 @@ struct NewWorldSettings {
     std::string singleBiome = "minecraft:plains";
     std::map<std::string, std::string> gameRules;     // the ones that are not at their defaults
     std::vector<std::filesystem::path> dataPacks;     // folders to copy into the world
+    std::string preset;                               // a world type one of the data packs adds ("ns:flat_legacy"); empty: `type`
     bool tradeRebalance = false;                      // the experiment of that name
 
     // The values the game really uses (WorldCreationUiState): Hardcore forces Hard difficulty, no
@@ -45,6 +46,17 @@ struct NewWorldSettings {
     }
     [[nodiscard]] bool effectiveBonusChest() const { return hardcore() ? false : bonusChest; }
 };
+
+// The World Type button's values: the game's five, then what the chosen data packs add (their tags/worldgen/world_preset/normal).
+[[nodiscard]] std::vector<std::string> worldTypeIds(const std::vector<std::filesystem::path>& packs);
+// Which of them the settings ask for (a pack's type that is no longer there: Default), and the other way round.
+[[nodiscard]] int worldTypeIndex(const NewWorldSettings& settings, const std::vector<std::string>& ids);
+void chooseWorldType(NewWorldSettings& settings, const std::vector<std::string>& ids, int index);
+// "generator.<ns>.<path>", the language key of a world type's name, and a name made of its id for a language that has none.
+[[nodiscard]] std::string worldTypeKey(const std::string& id);
+[[nodiscard]] std::string worldTypeFallback(const std::string& id);
+// The settings with the packs' own say on flat worlds: a flat world type of theirs, or their Superflat, becomes its layers.
+[[nodiscard]] NewWorldSettings withPackPreset(NewWorldSettings settings);
 
 // The folder a new world called `worldName` would be saved in: the trimmed name (or `defaultName`
 // when that is empty) made safe for the file system, with " (1)", " (2)", ... added until no folder in

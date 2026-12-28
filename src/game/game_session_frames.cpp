@@ -1,9 +1,11 @@
+#include "falcon/assets/data_packs.hpp"
 #include "falcon/game/game_session.hpp"
 #include "game_session_internal.hpp"
 
 #include "falcon/world/block_containers.hpp"
 #include "falcon/world/hanging.hpp"
 
+#include <sstream>
 #include <nlohmann/json.hpp>
 
 #include <cmath>
@@ -229,7 +231,7 @@ const std::vector<GameSession::PaintingVariant>& GameSession::paintingVariants()
     paintingVariantsRead_ = true;
     const std::filesystem::path root = dataRoot_ / "data" / "minecraft";
     std::vector<std::string> placeable;
-    if (std::ifstream in(root / "tags" / "painting_variant" / "placeable.json"); in) {
+    if (std::istringstream in = datapacks::open(root / "tags" / "painting_variant" / "placeable.json"); in) {
         const nlohmann::json doc = nlohmann::json::parse(in, nullptr, false);
         if (doc.is_object() && doc.contains("values")) {
             for (const auto& v : doc["values"]) {
@@ -247,7 +249,7 @@ const std::vector<GameSession::PaintingVariant>& GameSession::paintingVariants()
 // One painting variant by its id without the namespace (data/minecraft/painting_variant/<id>.json), placeable or not; none if the game has no such variant.
 std::optional<GameSession::PaintingVariant> GameSession::paintingVariant(const std::string& id) const {
     if (id.empty() || id.find_first_of("/\\.") != std::string::npos) return std::nullopt;  // (an id, not a path)
-    std::ifstream in(dataRoot_ / "data" / "minecraft" / "painting_variant" / (id + ".json"));
+    std::istringstream in = datapacks::open(dataRoot_ / "data" / "minecraft" / "painting_variant" / (id + ".json"));
     const nlohmann::json doc = nlohmann::json::parse(in, nullptr, false);
     if (!doc.is_object()) return std::nullopt;
     std::string asset = doc.value("asset_id", id);

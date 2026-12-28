@@ -1,5 +1,6 @@
 // The commands of the game that Falcon can run: the typed text is parsed with the game's own command tree (command_tree.hpp), then the commands that mean something
 // in a world without a server are carried out. The ones that need what Falcon does not have (advancements, teams, bossbars ...) say so.
+#include "falcon/assets/data_packs.hpp"
 #include "command_runner.hpp"
 #include "falcon/util/log.hpp"
 #include "falcon/world/villager_trades.hpp"
@@ -1223,9 +1224,8 @@ void CommandRunner::fillBlocks() {
 // CloneCommands: the blocks of a box copied to another place (replace, masked: no air, filtered: only those that match; force: may overlap,
 // move: the source becomes air). ponytail: what containers hold is not copied; another dimension (from / to) is not supported.
 void CommandRunner::cloneCommand() {
-    static const char* const kDims[3] = {"overworld", "the_nether", "the_end"};
     for (const char* side : {"sourceDimension", "targetDimension"}) {  // (from / to a dimension: only the player's own is loaded)
-        if (find(side) != nullptr && stripNamespace(arg(side)) != kDims[std::clamp(s.dimension_, 0, 2)]) return fail(tr("argument.pos.unloaded"));
+        if (find(side) != nullptr && s.dimensionIndex(arg(side)) != s.dimension_) return fail(tr("argument.pos.unloaded"));
     }
     const Pos a = position(arg("begin"), true), b = position(arg("end"), true), d = position(arg("destination"), true);
     if (!a.ok || !b.ok || !d.ok) return;
@@ -1510,7 +1510,7 @@ void CommandRunner::damageCommand() {
     const auto kind = is("is_fall") ? GameSession::DamageKind::Fall : is("is_fire") ? GameSession::DamageKind::Fire : is("is_explosion") ? GameSession::DamageKind::Explosion
                     : is("is_projectile") ? GameSession::DamageKind::Projectile : GameSession::DamageKind::Generic;
     std::string message = type;  // (what the death message goes by)
-    if (std::ifstream in(s.dataRoot_ / "data" / "minecraft" / "damage_type" / (type + ".json"), std::ios::binary); in) {
+    if (std::istringstream in = datapacks::open(s.dataRoot_ / "data" / "minecraft" / "damage_type" / (type + ".json")); in) {
         const auto doc = nlohmann::json::parse(in, nullptr, false);
         if (doc.is_object()) message = doc.value("message_id", type);
     }
@@ -2031,14 +2031,11 @@ void CommandRunner::summon() {
             if (const std::string health = value("Health:"); !health.empty()) mob->health = std::max(1.0f, static_cast<float>(std::atof(health.c_str())));  // (LivingEntity: Health)
             if (const std::string age = value("Age:"); !age.empty() && std::atoi(age.c_str()) < 0 && mob->growth == 0 && mob->size <= 0) {  // (AgeableMob: Age, below 0 a baby)
                 mob->growth = std::atoi(age.c_str());
-                mob->width *= 0.5f;
-                mob->height *= 0.5f;
+                mob->fitSize();
             }
             if (const std::string v = value("IsBaby:"); !v.empty() && (v[0] == '1' || v[0] == 't') != (mob->growth < 0)) {  // (Zombie, Piglin, Zoglin: IsBaby, for good)
-                const float scale = mob->growth < 0 ? 2.0f : 0.5f;
                 mob->growth = mob->growth < 0 ? 0 : -2000000000;
-                mob->width *= scale;
-                mob->height *= scale;
+                mob->fitSize();
             }
             if (const std::string trap = value("SkeletonTrap:"); entity == "skeleton_horse" && !trap.empty()) mob->trap = trap[0] == '1' || trap[0] == 't';
             if (const std::string pumpkin = value("Pumpkin:"); entity == "snow_golem" && !pumpkin.empty()) mob->sheared = pumpkin[0] == '0' || pumpkin[0] == 'f';  // (SnowGolem: Pumpkin)
@@ -2090,8 +2087,7 @@ void CommandRunner::summon() {
             }
             if (const std::string age = value("Age:"); !age.empty() && std::atoi(age.c_str()) < 0 && mob->growth == 0) {  // (AgeableMob: Age, a baby)
                 mob->growth = std::atoi(age.c_str());
-                mob->width *= 0.5f;
-                mob->height *= 0.5f;
+                mob->fitSize();
             }
             if (const auto given = parseSnbt(arg("nbt", "{}"))) {
                 NbtTag rest = NbtTag::compound();
@@ -2318,12 +2314,19 @@ void CommandRunner::itemReplace() {
 
 void CommandRunner::messageCommands() {
     const std::string name = nameOf(src.mob);  // (/execute as a mob: its name speaks)
-    if (command == "say") return tell(tr("chat.type.announcement", {name, arg("message")}));
-    if (command == "me") return tell(tr("chat.type.emote", {name, arg("action")}));
+    // (A data pack's chat type, when the world has one, in the game's words' place.)
+    const auto typed = [&](const char* type, const char* key, const std::string& words) {
+        const std::string own = s.packChat(type, name, words, name);
+        return own.empty() ? tr(key, {name, words}) : own;
+    };
+    if (command == "say") return tell(typed("say_command", "chat.type.announcement", arg("message")));
+    if (command == "me") return tell(typed("emote_command", "chat.type.emote", arg("action")));
     if (command == "msg") {
         if (!picksPlayer(arg("targets"))) return;
-        tell(std::string(kSection) + "7" + kSection + "o" + tr("commands.message.display.outgoing", {name, arg("message")}));
-        tell(std::string(kSection) + "7" + kSection + "o" + tr("commands.message.display.incoming", {name, arg("message")}));
+        const std::string grey = std::string(kSection) + "7" + kSection + "o";
+        const std::string out = s.packChat("msg_command_outgoing", name, arg("message"), name), in = s.packChat("msg_command_incoming", name, arg("message"), name);
+        tell(out.empty() ? grey + tr("commands.message.display.outgoing", {name, arg("message")}) : out);
+        tell(in.empty() ? grey + tr("commands.message.display.incoming", {name, arg("message")}) : in);
         return;
     }
     if (command == "tellraw") {
@@ -2599,7 +2602,6 @@ void CommandRunner::execute(const CommandParse& parse, const std::string& text) 
             }
         }
     };
-    static const char* const kDimensions[3] = {"overworld", "the_nether", "the_end"};
     // A test of if/unless (the words from `i`, at "if"): how many pass (1 or 0, or a count of entities); nullopt after an error.
     const auto test = [&](std::size_t i) -> std::optional<int> {
         const std::string kind = word(i + 1);
@@ -2620,7 +2622,7 @@ void CommandRunner::execute(const CommandParse& parse, const std::string& text) 
             if (!selectorOptionsKnown(sel)) return std::nullopt;
             return static_cast<int>(entities(sel).size());
         }
-        if (kind == "dimension") return stripNamespace(word(i + 2)) == kDimensions[std::clamp(src.dimension >= 0 ? src.dimension : s.dimension_, 0, 2)] ? 1 : 0;
+        if (kind == "dimension") return s.dimensionIndex(word(i + 2)) == (src.dimension >= 0 ? src.dimension : s.dimension_) ? 1 : 0;
         if (kind == "data") {  // data <entity|block|storage> <target> <path>: how many tags the path finds
             const auto target = dataTarget(word(i + 2), word(i + 3));
             if (!target) return std::nullopt;
@@ -2881,13 +2883,12 @@ void CommandRunner::execute(const CommandParse& parse, const std::string& text) 
             }
             i += 2;
         } else if (w == "in") {
-            const std::string name = stripNamespace(word(i + 1));
-            const auto it = std::find(std::begin(kDimensions), std::end(kDimensions), name);
-            if (it == std::end(kDimensions)) return fail(tr("argument.dimension.invalid", {withNamespace(name)}));
-            const int to = static_cast<int>(it - std::begin(kDimensions));
+            const std::string name = word(i + 1);
+            const int to = s.dimensionIndex(name);
+            if (to < 0) return fail(tr("argument.dimension.invalid", {name}));
             for (Context& c : contexts) {  // (CommandSourceStack.withLevel: the Nether's blocks are eight of the others')
                 const int was = c.src.dimension >= 0 ? c.src.dimension : s.dimension_;
-                const double scale = (was == 1 ? 8.0 : 1.0) / (to == 1 ? 8.0 : 1.0);
+                const double scale = s.dims_[static_cast<std::size_t>(was)].rules.scale / s.dims_[static_cast<std::size_t>(to)].rules.scale;
                 c.src.x *= scale, c.src.z *= scale;
                 c.src.dimension = to;
             }
@@ -3013,7 +3014,7 @@ void CommandRunner::perform(GameSession& s, const std::string& text, const Sourc
 // The ids of a registry, or one of the lists of its own (templates), from command-registries.json. Only the list asked for is kept: the whole file is 1.6 MB.
 // It is read off the text ("minecraft:recipe": { "ids": ["...", ...]): a parser going through all of it took the Wii seconds.
 std::vector<std::string> GameSession::readRegistryNames(const std::string& registry) const {
-    if (registry == "minecraft:dimension") return {"minecraft:overworld", "minecraft:the_end", "minecraft:the_nether"};
+    if (registry == "minecraft:dimension") return dimensionIds_;
     std::vector<std::string> names;
     std::ifstream in(dataRoot_ / "command-registries.json", std::ios::binary);
     const bool inRegistry = registry.find(':') != std::string::npos;
@@ -3045,6 +3046,15 @@ std::vector<std::string> GameSession::readRegistryNames(const std::string& regis
                 word.clear();
             } else if (ch == '[' && found && ids) inList = true;
             else if (ch == ']' && inList) done = true;
+        }
+    }
+    // What a data pack adds to the registry (worldgen/structure, worldgen/biome, loot_table ...): completion and the argument's check want it.
+    if (datapacks::active() && !names.empty()) {
+        const std::size_t colon = registry.find(':');
+        const std::filesystem::path dir = dataRoot_ / "data" / "minecraft" / (colon == std::string::npos ? registry : registry.substr(colon + 1));
+        std::set<std::string> known(names.begin(), names.end());
+        for (const std::filesystem::path& file : datapacks::list(dir)) {
+            if (const std::string id = datapacks::idOf(dir, file); known.insert(id).second) names.push_back(id);
         }
     }
     return names;
@@ -3175,8 +3185,9 @@ bool GameSession::grantAdvancement(const std::string& id) {
     if (const int at = advancementTree_ ? advancementTree_->indexOf(id) : -1; at >= 0) toastAdvancement(advancementTree_->all()[static_cast<std::size_t>(at)]);
     if (gameRuleOn("show_advancement_messages")) {
         const std::string slash = id.find('/') == std::string::npos ? id : id.substr(0, id.find('/')) + "." + id.substr(id.find('/') + 1);
-        const std::string title = services_.language.get("advancements." + slash + ".title");
         const int at = advancementTree_ ? advancementTree_->indexOf(id) : -1;
+        const std::string own = at >= 0 ? advancementTree_->all()[static_cast<std::size_t>(at)].title : std::string();  // (a data pack's or a server's words)
+        const std::string title = own.empty() ? services_.language.get("advancements." + slash + ".title") : own;
         const std::string frame = at >= 0 ? advancementTree_->all()[static_cast<std::size_t>(at)].frame : "task";  // (a goal is reached, a challenge completed)
         addChatMessage(fill(services_.language.get("chat.type.advancement." + frame), {services_.playerName, "[" + title + "]"}));
     }

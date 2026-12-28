@@ -362,6 +362,7 @@ void Window::openFolder(const std::string&) {}
 // the sounds' decoder and the mesher of edits go to core 2 too, before the workers (on core 0, behind a main thread that no longer waits for the
 // GPU, a block's sound and its new mesh came 0.2 to 2 s late at render distance 6, 2026-12-24); every other thread to core 0, below the main thread, where it runs while a frame waits for the screen.
 void runAheadOfWorkers(bool soonest) { svcSetThreadPriority(CUR_THREAD_HANDLE, n3ds::kAheadPriority - (soonest ? 1 : 0)); }
+void runBehindWorkers() { svcSetThreadPriority(CUR_THREAD_HANDLE, n3ds::kGamePriority + 1); }  // (pack_icons.cpp)
 namespace {
 thread_local int nextWorker = -1;
 }

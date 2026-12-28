@@ -53,6 +53,9 @@
 
 extern "C" u32 __ctru_linear_heap, __ctru_linear_heap_size;
 
+extern "C" void gxCmdQueueInterrupt(GSPGPU_Event what);  // (libctru's own, in no header: an answer has come)
+extern "C" Result __real_svcMapMemoryBlock(Handle block, u32 at, MemPerm mine, MemPerm others);
+
 namespace falcon::n3ds {
 using namespace gl;
 
@@ -156,28 +159,86 @@ void writeEye(int which, float by) {  // (floats of 32 bits, the last of the fou
     eyeWords = 12;
     GSPGPU_FlushDataCache(c, kEyeRoom);
 }
-void waitForLists() {  // (a GPU that hangs, which no emulator shows, says at least on what)
-    const u64 from = svcGetSystemTick();
-    if (LightEvent_WaitTimeout(&listsDone, 5'000'000'000) == 0 || svcGetSystemTick() - from < 4 * static_cast<u64>(SYSCLOCK_ARM11)) return;  // (Azahar calls every wait timed out)
-    const int at = gxQueue.lastEntry;  // (how many it is through with)
-    std::printf("[c3d] the GPU has not finished for 5 s: %d of %d commands done", gxQueue.lastEntry, gxQueue.numEntries);
-    for (int i = std::max(0, at - 1); i <= at && i < gxQueue.numEntries; ++i) {
-        const u32* d = gxQueue.entries[i].data;
-        std::printf("; %08lx %08lx %08lx %08lx", static_cast<unsigned long>(d[0]), static_cast<unsigned long>(d[1]), static_cast<unsigned long>(d[2]), static_cast<unsigned long>(d[3]));
+// The GPU is asked, and its answer never comes: closing Rosalina's menu over the running game does that (Ty's 3DS, 2026-12-26: the first list sent after it
+// was never done, and the game stood still for good). Luma stops the graphics service with the game while that menu is open. What helps is tried here, the
+// least first; the log says what state it was in and what helped.
+volatile bool listsThrough = true;
+bool throughIn(int ms) {
+    for (; ms > 0 && !listsThrough; ms -= 5) svcSleepThread(5'000'000);
+    return listsThrough;
+}
+u8* gspShared = nullptr;  // (the memory shared with the service: __wrap_svcMapMemoryBlock)
+void sayGpu(const char* when) {
+    const auto reg = [](u32 at) { u32 v = 0xDEAD; GSPGPU_ReadHWRegs(at, &v, 4); return static_cast<unsigned long>(v); };
+    std::printf("[c3d] %s: %d of %d commands done, %d sent", when, gxQueue.lastEntry, gxQueue.numEntries, gxQueue.curEntry);
+    const u32 retraces = C3D_FrameCounter(0);
+    svcSleepThread(100'000'000);
+    std::printf("; %lu retraces in 0.1 s", static_cast<unsigned long>(C3D_FrameCounter(0) - retraces));
+    std::printf("; lists %08lx %08lx %08lx, state %08lx, fills %08lx %08lx, copy %08lx, answer %08lx wanted %08lx mask %08lx %08lx\n", reg(0x4018E0), reg(0x4018E8), reg(0x4018F0), reg(0x400034), reg(0x40001C), reg(0x40002C),
+                reg(0x400C18), reg(0x401040), reg(0x401080), reg(0x4010A0), reg(0x4010C0));
+    if (gspShared == nullptr) return;
+    std::printf("[c3d] with the service:");
+    for (int t = 0; t < 4; ++t) {
+        const u32 waiting = *reinterpret_cast<volatile u32*>(gspShared + t * 0x40), sent = *reinterpret_cast<volatile u32*>(gspShared + 0x800 + t * 0x200);
+        std::printf(" %08lx/%08lx", static_cast<unsigned long>(waiting), static_cast<unsigned long>(sent));
     }
     std::printf("\n");
-    LightEvent_Wait(&listsDone);
+}
+// From the first command again, whatever became of the ones sent.
+void sendAgain() {
+    if (!listsThrough) gxCmdQueueStop(&gxQueue), gxCmdQueueInterrupt(GSPGPU_EVENT_P3D);  // (stopped at the next answer: this one)
+    gxQueue.curEntry = gxQueue.lastEntry = 0;
+    gxCmdQueueRun(&gxQueue);
+}
+void restartService() {
+    gspExit();
+    gspShared = nullptr;
+    const Result r = gspInit();
+    std::printf("[c3d] the graphics service started again: %08lx\n", static_cast<unsigned long>(r));
+    if (eyeRegister >= 0) writeEye(2, 0.0f);  // (FALCON_TEST_GPU_STOP)
+    sendAgain();
+}
+void waitForLists() {
+    const u64 from = svcGetSystemTick();
+    if (LightEvent_WaitTimeout(&listsDone, 1'000'000'000) == 0 || listsThrough) return;
+    if (svcGetSystemTick() - from < static_cast<u64>(SYSCLOCK_ARM11) / 2) {  // (Azahar calls every wait timed out)
+        if (throughIn(1000)) return;
+    }
+    if (throughIn(300)) return;  // (the game stood still, not the GPU: the answer was on its way)
+    sayGpu("the GPU does not answer");
+    const char* helped = nullptr;
+    GSPGPU_TriggerCmdReqQueue();
+    if (throughIn(300)) helped = "asking the service again";
+    if (helped == nullptr) {
+        const u32 none = 0;
+        GSPGPU_WriteHWRegs(0x401040, &none, 4);  // (the last answer, taken: the same one twice is no new one)
+        GSPGPU_TriggerCmdReqQueue();
+        if (throughIn(300)) helped = "taking the last answer";
+    }
+    for (int i = 0; helped == nullptr && i < 3; ++i) {
+        restartService();
+        if (throughIn(1000)) helped = "starting the service again";
+        else sayGpu("still nothing");
+    }
+    std::printf("[c3d] %s\n", helped != nullptr ? helped : "nothing helped: the game stands still");
+    if (helped == nullptr) LightEvent_Wait(&listsDone);
+    else for (const gfxScreen_t screen : {GFX_TOP, GFX_BOTTOM}) gfxScreenSwapBuffers(screen, false), gspWaitForVBlank(), gfxScreenSwapBuffers(screen, false);  // (the service has to be told what to show)
 }
 void runLists(int eye, std::initializer_list<std::span<const gxCmdEntry_s>> parts) {
     gxCmdQueueStop(&gxQueue);
     gxCmdQueueClear(&gxQueue);
     LightEvent_Clear(&listsDone);
+    listsThrough = false;
     const gxCmdEntry_s first = runCommands(eyeCommands[eye], eyeWords);
     if (eyeRegister >= 0) gxCmdQueueAdd(&gxQueue, &first);
     for (const auto& part : parts)
     for (const gxCmdEntry_s& e : part)
         if (gxQueue.numEntries < gxQueue.maxEntries) gxCmdQueueAdd(&gxQueue, &e);
-    if (gxQueue.numEntries == 0) return;
+    if (gxQueue.numEntries == 0) return static_cast<void>(listsThrough = true);
+    if (static int runs = 0; ++runs == 1500 && std::getenv("FALCON_TEST_GPU_STOP") != nullptr) {  // (a test aid: a list that does not end with its answer, as good as a GPU that says nothing)
+        eyeCommands[2][9] = eyeCommands[2][11] = 0;
+        GSPGPU_FlushDataCache(eyeCommands[2], kEyeRoom);
+    }
     gxCmdQueueRun(&gxQueue);
     waitForLists();
 }
@@ -198,6 +259,7 @@ void toScreen(Screen screen, gfx3dSide_t side, void* from = nullptr, int along =
     gxCmdQueueStop(&gxQueue);
     gxCmdQueueClear(&gxQueue);
     LightEvent_Clear(&listsDone);
+    listsThrough = false;
     if (along == 0) {
         copy(0, 0, f.height);
     } else {
@@ -2257,7 +2319,7 @@ void startVideo(int& width, int& height) {
     if (eyeRegister >= 0) writeEye(2, 0.0f);
     static std::array<gxCmdEntry_s, 64> entries;
     gxQueue.entries = entries.data(), gxQueue.maxEntries = static_cast<u16>(entries.size());
-    gxCmdQueueSetCallback(&gxQueue, [](gxCmdQueue_s*) { LightEvent_Signal(&listsDone); }, nullptr);
+    gxCmdQueueSetCallback(&gxQueue, [](gxCmdQueue_s*) { listsThrough = true, LightEvent_Signal(&listsDone); }, nullptr);
     LightEvent_Init(&frameSent, RESET_ONESHOT), LightEvent_Init(&frameDone, RESET_ONESHOT), LightEvent_Init(&listsDone, RESET_ONESHOT);
     threadCreate(presenter, nullptr, 8 * 1024, kPresentPriority, 0, true);
     static aptHookCookie cookie;  // (the HOME Menu and sleep: the GPU is the system's then)
@@ -2459,3 +2521,10 @@ void install() {
 }
 
 }  // namespace falcon::n3ds
+
+extern "C" Result __wrap_svcMapMemoryBlock(Handle block, u32 at, MemPerm mine, MemPerm others) {
+    const Result r = __real_svcMapMemoryBlock(block, at, mine, others);
+    // (gspInit's is the first that may be written to: the buttons' is only read)
+    if (R_SUCCEEDED(r) && (mine & MEMPERM_WRITE) != 0 && falcon::n3ds::gspShared == nullptr) falcon::n3ds::gspShared = reinterpret_cast<u8*>(at);
+    return r;
+}

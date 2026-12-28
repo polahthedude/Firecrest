@@ -104,7 +104,7 @@ private:
     std::function<void(const std::string&)> done_;
 };
 
-// The data packs a new world may begin with (folders in <game folder>/datapacks), or the experiments: switches over the settings.
+// The data packs a new world may begin with (folders and .zip files in <game folder>/datapacks), or the experiments: switches over the settings.
 class NewWorldPacksScreen : public GameOptionsScreen {
 public:
     NewWorldPacksScreen(ScreenNavigator& navigator, ScreenServices& services, NewWorldSettings& settings, bool experiments)

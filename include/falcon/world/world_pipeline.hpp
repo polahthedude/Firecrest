@@ -2,7 +2,7 @@
 
 // The game's own decoration and structures in the chunks the player sees (docs/decoration-pipeline.md, phase 5): each chunk is its
 // terrain (with the carvers and the structures' terrain adaptation) plus the writes of the feature runs of its 3 x 3 chunks, each
-// run made once on the plain terrain of its own 3 x 3. Thread-safe: the renderer's workers make chunks through it at once.
+// run made once on the terrain of its own 3 x 3 and what the runs beside it that come first put there (runSees). Thread-safe: the renderer's workers make chunks through it at once.
 
 #include "falcon/world/chunk.hpp"
 #include "falcon/world/features.hpp"
@@ -31,6 +31,7 @@ public:
     worldgen::BiomeId noiseBiome(int qx, int qy, int qz) override;
     int baseHeight(int x, int z, bool oceanFloor) override;
     bool baseSolid(int x, int y, int z, bool oceanFloor) override;
+    float finalDensity(int x, int y, int z) override;
 
 private:
     const std::uint8_t* columnAt(int x, int z);  // 0 air, 1 solid (the final density), 2 the sea (below the sea level)
@@ -41,14 +42,25 @@ private:
 // (see WorldPipeline::draft) Full light from the sky down to `surface` (the y above the top block, x + 16 * z), then a level less for each block down.
 [[nodiscard]] std::shared_ptr<const ChunkLight> draftLight(const std::array<std::int16_t, 256>& surface);
 
-// How the writes of the feature runs that reach a chunk go into it. Each run was made on plain terrain, so it did not see what the
-// others put there: a block the game only places into an empty cell (a plant, snow, a carpet) does not replace another run's block, and
+// Which of two chunks' feature runs comes first. The game runs them in the order the chunks load and each sees what is there; here the order is the place's
+// own, so that a world does not depend on the way it was walked: even x and z first, then odd x, then odd z, then both odd, each seeing the ones before it.
+// ponytail: an odd-x chunk and the odd-z one at its corner do not see each other (RunMerge settles those): it would take two rings more of terrain round a
+// chunk instead of one.
+[[nodiscard]] constexpr int runTurn(int cx, int cz) { return (cx & 1) | (cz & 1) << 1; }
+[[nodiscard]] constexpr bool runSees(int cx, int cz, int otherX, int otherZ) {
+    const int dx = otherX - cx, dz = otherZ - cz, turn = runTurn(cx, cz), other = runTurn(otherX, otherZ);
+    return dx >= -1 && dx <= 1 && dz >= -1 && dz <= 1 && other < turn && !(turn == 2 && other == 1);
+}
+
+// How the writes of the feature runs that reach a chunk go into it. Of two runs that did not see each other a block the game only places into an empty cell (a plant, snow, a carpet) does not replace another run's block, and
 // leaves do not replace another run's trunk.
 // ponytail: one run's plant still keeps the cell from a later run's plant, whichever the game would have made first.
 class RunMerge {
 public:
     static constexpr std::uint8_t kStructures = 255;  // the chunk's own structures, put back last: they always write
     RunMerge(const BlockRegistry& registry, const CollisionShapes& shapes) : registry_(registry), shapes_(shapes) {}
+    // The runs round the chunk see each other as runSees() says (else none does: a world made before 0.26.0).
+    void seeing(int chunkX, int chunkZ);
     // Run `run` (1..9) writes `block` at (x, y, z), where `there` is now; `writer` is the run that wrote the cell last (0: none, it is
     // the terrain's). False: left as it is.
     bool write(Block there, std::uint8_t& writer, Block block, std::uint8_t run, int x, int y, int z);
@@ -56,6 +68,7 @@ public:
 private:
     const BlockRegistry& registry_;
     const CollisionShapes& shapes_;
+    std::array<std::uint16_t, 10> sees_{};  // by run: the runs it saw, a bit each
     std::uint32_t refused_ = ~0u;  // the last refused write, packed: a double plant's upper half goes with its lower one
     std::uint32_t refusedBlock_ = 0;
 };
@@ -63,12 +76,13 @@ private:
 class WorldPipeline {
 public:
     // Loads the game's placed features and structures for `generator`'s dimension and takes over its density adjustment (the
-    // beardifier) and, with `overworldCarvers`, its chunk stage (the Overworld's carvers only: the ores are features now; the Nether
-    // keeps its own carver stage, the End has none). Null and `error` when the data cannot be read; the generator is then left as it
-    // was. `generator` must outlive the pipeline.
+    // beardifier) and its carver stage (its biomes' carvers; the ores are features). Null and `error` when the data cannot be read; the
+    // generator is then left as it was. `generator` must outlive the pipeline.
+    // `neighbours`: the runs see each other (runSees). False for the worlds made before 0.26.0: a world keeps only what was changed in it, so what the
+    // generator makes there must stay as it was.
     [[nodiscard]] static std::shared_ptr<WorldPipeline> create(worldgen::OverworldGenerator& generator, const BlockRegistry& registry,
                                                                const std::filesystem::path& dataDir, const std::filesystem::path& cacheDir,
-                                                               std::int64_t seed, std::string& error, bool overworldCarvers = true);
+                                                               std::int64_t seed, std::string& error, bool neighbours = true);
     ~WorldPipeline();
     WorldPipeline(const WorldPipeline&) = delete;
     WorldPipeline& operator=(const WorldPipeline&) = delete;

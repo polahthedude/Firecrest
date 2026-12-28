@@ -1,5 +1,7 @@
 #include "falcon/worldgen/json_tree.hpp"
 
+#include "falcon/assets/data_packs.hpp"
+
 #include <nlohmann/json.hpp>
 
 #include <charconv>
@@ -143,16 +145,34 @@ bool parseJson(std::string_view text, JsonValue& out, std::string& error) {
     return true;
 }
 
+std::string jsonText(const JsonValue& value) {
+    const auto quoted = [](const std::string& s) { return nlohmann::json(s).dump(); };
+    switch (value.kind) {
+        case JsonValue::Kind::Null: return "null";
+        case JsonValue::Kind::Bool: return value.boolean ? "true" : "false";
+        case JsonValue::Kind::Number: return value.text;
+        case JsonValue::Kind::String: return quoted(value.text);
+        case JsonValue::Kind::Array: {
+            std::string out = "[";
+            for (const JsonValue& v : value.items) out += (out.size() > 1 ? "," : "") + jsonText(v);
+            return out + "]";
+        }
+        case JsonValue::Kind::Object: {
+            std::string out = "{";
+            for (const auto& [key, v] : value.members) out += (out.size() > 1 ? "," : "") + quoted(key) + ":" + jsonText(v);
+            return out + "}";
+        }
+    }
+    return "null";
+}
+
 bool parseJsonFile(const std::filesystem::path& path, JsonValue& out, std::string& error) {
-    std::ifstream in(path, std::ios::binary | std::ios::ate);
-    if (!in) {
+    const std::optional<std::string> text = datapacks::read(path);  // (the world's data packs' file when one has it)
+    if (!text) {
         error = "cannot open " + path.string();
         return false;
     }
-    std::string text(static_cast<std::size_t>(in.tellg()), '\0');  // (sized at once: reading by doubling wanted twice the file in one block)
-    in.seekg(0);
-    in.read(text.data(), static_cast<std::streamsize>(text.size()));
-    if (!parseJson(text, out, error)) {
+    if (!parseJson(*text, out, error)) {
         error = path.string() + ": " + error;
         return false;
     }

@@ -21,7 +21,7 @@ namespace {
 // is doing (a modal box would also hang the run). Their errors go to stderr and the exit code.
 bool isAutomatedRun(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--capture") == 0 || std::strcmp(argv[i], "--background") == 0) return true;
+        if (std::strcmp(argv[i], "--capture") == 0 || std::strcmp(argv[i], "--compare-reference") == 0 || std::strcmp(argv[i], "--background") == 0) return true;
     }
     return false;
 }

@@ -1,12 +1,16 @@
 #include "falcon/game/command_data.hpp"
 
+#include "falcon/assets/data_packs.hpp"
+#include "falcon/assets/resource_source.hpp"
 #include "falcon/assets/snbt.hpp"
+#include "falcon/util/text_util.hpp"
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <sstream>
 
 namespace falcon {
 namespace {
@@ -20,74 +24,50 @@ json readJson(const fs::path& file) {
     return in ? json::parse(in, nullptr, false) : json(json::value_t::discarded);
 }
 
-// Every file under <pack>/data/<ns>/<kind>/ with that ending, as "ns:path".
-template <class F>
-void eachFile(const fs::path& pack, const char* kind, const char* ending, const F& visit) {
-    std::error_code ec;
-    for (const auto& ns : fs::directory_iterator(pack / "data", ec)) {
-        const fs::path root = ns.path() / kind;
-        std::error_code none;
-        for (const auto& f : fs::recursive_directory_iterator(root, none)) {
-            if (f.path().extension() != ending) continue;
-            std::string path = f.path().lexically_relative(root).generic_string();
-            path.resize(path.size() - std::char_traits<char>::length(ending));
-            visit(ns.path().filename().string() + ":" + path, f.path());
-        }
-    }
-}
 }  // namespace
 
 void DataPacks::read(const fs::path& folder, const std::set<std::string>& off, const std::vector<std::string>& order) {
-    folder_ = folder;
-    found_.clear(), on_.clear(), about_.clear(), functions_.clear(), tags_.clear();
-    std::error_code ec;
-    std::vector<std::string> packs;
-    for (const auto& entry : fs::directory_iterator(folder, ec)) {
-        std::error_code none;
-        if (fs::exists(entry.path() / "pack.mcmeta", none)) packs.push_back("file/" + entry.path().filename().string());
-    }
-    std::sort(packs.begin(), packs.end());
+    found_.clear(), on_.clear(), paths_.clear(), about_.clear(), functions_.clear(), tags_.clear();
+    std::vector<std::pair<std::string, fs::path>> packs;
+    for (const fs::path& path : datapacks::discover(folder)) packs.emplace_back("file/" + utf8FromPath(path.filename()), path);
     const auto place = [&](const std::string& p) { return std::find(order.begin(), order.end(), p) - order.begin(); };
-    std::stable_sort(packs.begin(), packs.end(), [&](const std::string& a, const std::string& b) { return place(a) < place(b); });
-    for (const std::string& pack : packs) {
-        found_.push_back(pack);
-        const fs::path root = folder / pack.substr(5);
-        const json meta = readJson(root / "pack.mcmeta");
-        std::string about;
-        if (meta.is_object() && meta.contains("pack") && meta["pack"].is_object()) {
-            const json text = meta["pack"].value("description", json());
-            about = text.is_string() ? text.get<std::string>() : text.is_object() ? text.value("text", std::string()) : std::string();
-        }
-        about_[pack] = about;
-        if (off.count(pack) != 0) continue;
-        on_.push_back(pack);
-        eachFile(root, "function", ".mcfunction", [&](const std::string& id, const fs::path& file) {
-            std::ifstream in(file, std::ios::binary);
-            std::vector<std::string> lines;
-            std::string line, joined;
-            while (std::getline(in, line)) {
-                while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) line.pop_back();
-                line.erase(0, std::min(line.find_first_not_of(" \t"), line.size()));
-                if (!line.empty() && line.back() == '\\') {
-                    joined += line.substr(0, line.size() - 1);
-                    continue;
-                }
-                joined += line;
-                if (!joined.empty() && joined[0] != '#') lines.push_back(joined[0] == '/' ? joined.substr(1) : joined);
-                joined.clear();
+    std::stable_sort(packs.begin(), packs.end(), [&](const auto& a, const auto& b) { return place(a.first) < place(b.first); });
+    for (const auto& [name, path] : packs) {
+        found_.push_back(name);
+        about_[name] = datapacks::inspect(path).description;
+        if (off.count(name) != 0) continue;
+        on_.push_back(name);
+        paths_.push_back(path);
+    }
+    set_ = datapacks::Set(paths_);
+    for (const auto& [id, texts] : set_.files("function", ".mcfunction")) {
+        std::istringstream in(texts.back());
+        std::vector<std::string> lines;
+        std::string line, joined;
+        while (std::getline(in, line)) {
+            while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) line.pop_back();
+            line.erase(0, std::min(line.find_first_not_of(" \t"), line.size()));
+            if (!line.empty() && line.back() == '\\') {
+                joined += line.substr(0, line.size() - 1);
+                continue;
             }
-            functions_[id] = std::move(lines);
-        });
-        eachFile(root, "tags/function", ".json", [&](const std::string& id, const fs::path& file) {
-            const json doc = readJson(file);
-            if (!doc.is_object()) return;
-            std::vector<std::string>& list = tags_[id];
+            joined += line;
+            if (!joined.empty() && joined[0] != '#') lines.push_back(joined[0] == '/' ? joined.substr(1) : joined);
+            joined.clear();
+        }
+        functions_[id] = std::move(lines);
+    }
+    for (const auto& [id, texts] : set_.files("tags/function", ".json")) {
+        std::vector<std::string>& list = tags_[id];
+        for (const std::string& text : texts) {
+            const json doc = json::parse(text, nullptr, false);
+            if (!doc.is_object()) continue;
             if (doc.value("replace", false)) list.clear();
             for (const json& v : doc.value("values", json::array())) {
                 const std::string name = v.is_string() ? v.get<std::string>() : v.is_object() ? v.value("id", std::string()) : std::string();
                 if (!name.empty()) list.push_back(name[0] == '#' ? "#" + full(name.substr(1)) : full(name));
             }
-        });
+        }
     }
 }
 
@@ -126,21 +106,88 @@ std::vector<std::string> DataPacks::functionNames() const {
     return out;
 }
 
-std::optional<fs::path> DataPacks::file(const std::string& kind, const std::string& id) const {
+std::optional<std::string> DataPacks::file(const std::string& kind, const std::string& id) const {
     const std::string name = full(id);
     const std::size_t colon = name.find(':');
     if (name.find("..") != std::string::npos) return std::nullopt;
-    for (auto pack = on_.rbegin(); pack != on_.rend(); ++pack) {
-        const fs::path at = folder_ / pack->substr(5) / "data" / name.substr(0, colon) / kind / (name.substr(colon + 1) + ".json");
-        std::error_code ec;
-        if (fs::exists(at, ec)) return at;
-    }
-    return std::nullopt;
+    return set_.read(name.substr(0, colon), kind + "/" + name.substr(colon + 1) + ".json");
 }
 
-std::map<std::string, fs::path> DataPacks::all(const std::string& kind) const {
-    std::map<std::string, fs::path> out;
-    for (const std::string& pack : on_) eachFile(folder_ / pack.substr(5), kind.c_str(), ".json", [&](const std::string& id, const fs::path& file) { out[id] = file; });
+std::vector<fs::path> worldDataPacks(const fs::path& worldDir, std::vector<std::string>* all) {
+    if (all != nullptr) all->clear();
+    if (datapacks::discover(worldDir / "datapacks").empty()) return {};  // (nearly every world: its save is not read for this)
+    CommandState state;
+    if (const auto bytes = readWholeFile(worldDir / "falcon_save.dat")) {
+        const auto root = parseNbt(*bytes);
+        const NbtTag* weather = root ? root->get("weather") : nullptr;
+        if (const NbtTag* commands = weather != nullptr ? weather->get("Commands") : nullptr) state.fromNbt(*commands);
+    }
+    DataPacks packs;
+    packs.read(worldDir / "datapacks", state.packsOff, state.packOrder);
+    if (all != nullptr) *all = packs.found();
+    return packs.paths();
+}
+
+std::vector<std::string> worldPackNotes(const fs::path& worldDir, const std::vector<fs::path>& packs, bool write) {
+    std::vector<std::string> notes;
+    std::string now;
+    for (const fs::path& pack : packs) {
+        const std::string name = utf8FromPath(pack.filename());
+        now += name + "\n";
+        if (const std::string problem = datapacks::inspect(pack).problem; !problem.empty()) notes.push_back("Data pack " + name + ": " + problem);
+        if (const std::string parts = datapacks::unread(pack); !parts.empty()) notes.push_back("Data pack " + name + " has parts this game does not use: " + parts);
+    }
+    const fs::path file = worldDir / "falcon_packs.txt";
+    const auto bytes = readWholeFile(file);
+    const std::string before = bytes ? std::string(bytes->begin(), bytes->end()) : std::string();
+    if (before == now) return notes;
+    if (bytes) {
+        notes.push_back("This world's data packs have changed since it was last opened. Its land is made from the packs it has now, so what was built may no longer meet the ground.");
+    }
+    if (write && (bytes || !now.empty())) std::ofstream(file, std::ios::binary | std::ios::trunc) << now;
+    return notes;
+}
+
+std::string decorateChat(const std::string& text, const std::function<std::string(const std::string&)>& words, const std::string& sender,
+                         const std::string& content, const std::string& target) {
+    const json doc = json::parse(text, nullptr, false);
+    if (!doc.is_object() || !doc.contains("chat") || !doc["chat"].is_object()) return {};
+    const json& chat = doc["chat"];
+    std::string key, out;
+    std::vector<std::string> with;
+    try {
+        key = chat.value("translation_key", std::string());
+        for (const json& p : chat.value("parameters", json::array())) with.push_back(p == "sender" ? sender : p == "target" ? target : content);
+        // ponytail: the named colours and the four letter styles; a "#rrggbb" colour has no section code and is left white.
+        if (const json style = chat.value("style", json::object()); style.is_object()) {
+            static constexpr const char* kColours[] = {"black", "dark_blue", "dark_green", "dark_aqua", "dark_red", "dark_purple", "gold", "gray",
+                                                       "dark_gray", "blue", "green", "aqua", "red", "light_purple", "yellow", "white"};
+            const std::string colour = style.value("color", std::string());
+            for (int i = 0; i < 16; ++i)
+                if (colour == kColours[i]) out += std::string("\xC2\xA7") + "0123456789abcdef"[i];
+            for (const auto& [name, code] : {std::pair{"bold", 'l'}, std::pair{"italic", 'o'}, std::pair{"underlined", 'n'}, std::pair{"strikethrough", 'm'}})
+                if (style.value(name, false)) out += std::string("\xC2\xA7") + code;
+        }
+    } catch (const std::exception&) {  // (a pack's own words: a wrong type must not end the game)
+        return {};
+    }
+    if (key.empty()) return {};
+    const std::string format = words(key);
+    std::size_t next = 0;
+    for (std::size_t i = 0; i < format.size(); ++i) {  // "%s" in turn, "%2$s" by number, "%%"
+        if (format[i] != '%' || i + 1 >= format.size()) {
+            out += format[i];
+        } else if (format[i + 1] == 's') {
+            if (next < with.size()) out += with[next++];
+            ++i;
+        } else if (i + 3 < format.size() && format[i + 2] == '$' && format[i + 3] == 's' && format[i + 1] >= '1' && format[i + 1] <= '9') {
+            if (const auto n = static_cast<std::size_t>(format[i + 1] - '1'); n < with.size()) out += with[n];
+            i += 3;
+        } else {
+            out += format[i];
+            if (format[i + 1] == '%') ++i;
+        }
+    }
     return out;
 }
 

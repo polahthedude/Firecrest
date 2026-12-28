@@ -9,7 +9,6 @@
 #include "falcon/assets/asset_locator.hpp"
 #include "falcon/world/block_registry.hpp"
 #include "falcon/world/world_pipeline.hpp"
-#include "falcon/worldgen/nether_carver.hpp"
 #include "falcon/worldgen/overworld_generator.hpp"
 #include "falcon/worldgen/underground.hpp"
 
@@ -85,8 +84,8 @@ int main(int argc, char** argv) {
             if (!generator) return std::fprintf(stderr, "%s: %s\n", kind, error.c_str()), 1;
             const falcon::worldgen::Underground underground(*registry, seed);
             if (std::string(kind) == "nether") {
-                auto carver = std::make_shared<const falcon::worldgen::NetherCarver>(seed);
-                generator->setCarver([carver](falcon::worldgen::CarveMask& mask, int x, int z) { carver->carve(mask, x, z); });
+                auto carver = std::make_shared<const falcon::worldgen::Underground>(*registry, seed, false);
+                carver->attach(*generator, carver);
             } else if (std::string(kind) != "end") {
                 underground.attach(*generator);
             }
@@ -111,9 +110,10 @@ int main(int argc, char** argv) {
             }
         }
     }
-    for (const std::int64_t seed : seeds) {
+    // ("finished": as worlds made before 0.26.0 have them; "neighbours": the features seeing what the chunks beside theirs hold)
+    for (const bool neighbours : {false, true}) for (const std::int64_t seed : seeds) {
         auto generator = falcon::worldgen::OverworldGenerator::create(root, *registry, seed, error);
-        const auto pipeline = generator ? falcon::WorldPipeline::create(*generator, *registry, root, cache, seed, error) : nullptr;
+        const auto pipeline = generator ? falcon::WorldPipeline::create(*generator, *registry, root, cache, seed, error, neighbours) : nullptr;
         if (!pipeline) return std::fprintf(stderr, "pipeline: %s\n", error.c_str()), 1;
         for (const auto& at : places) {
             const std::uint64_t h = overChunks(size, threads, at[0], at[1], [&](int x, int z) {
@@ -121,7 +121,7 @@ int main(int argc, char** argv) {
                 return hashChunk(x, z, *pipeline->generate(x, z, extras)) + hashExtras(extras) * 3;
             });
             chunks += size * size;
-            std::printf("%-12s seed %-18lld at %8d %8d  %016llx\n", "finished", static_cast<long long>(seed), at[0], at[1], static_cast<unsigned long long>(h));
+            std::printf("%-12s seed %-18lld at %8d %8d  %016llx\n", neighbours ? "neighbours" : "finished", static_cast<long long>(seed), at[0], at[1], static_cast<unsigned long long>(h));
             std::fflush(stdout);
         }
     }

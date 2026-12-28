@@ -37,6 +37,8 @@ struct JsonValue {
 };
 
 [[nodiscard]] bool parseJson(std::string_view text, JsonValue& out, std::string& error);
+// The tree as JSON text again (numbers as they were written): parseJson reads it back.
+[[nodiscard]] std::string jsonText(const JsonValue& value);
 [[nodiscard]] bool parseJsonFile(const std::filesystem::path& path, JsonValue& out, std::string& error);
 
 }  // namespace falcon::worldgen

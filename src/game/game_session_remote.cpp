@@ -320,14 +320,20 @@ bool GameSession::connectRemote(const std::string& host, int port, const std::st
     h.teleport = [this](double x, double y, double z, double dx, double dy, double dz, float yaw, float pitch, int relative) {
         // PositionMoveRotation.calculateAbsolute: a part that is relative is added to what the player has now.
         predictions_.teleported(remote_->blockSequence());
+        if (riding()) {  // (ClientPacketListener.handleMovePlayer: one who sits on something is not moved, only the answer goes out)
+            remoteTeleported_ = true;
+            return;
+        }
         const double nx = (relative & 1) ? player_.x + x : x, ny = (relative & 2) ? player_.y + y : y, nz = (relative & 4) ? player_.z + z : z;
         falcon::log::line("server moved the player %.2f blocks (to %.2f %.2f %.2f)\n", std::sqrt((nx - player_.x) * (nx - player_.x) + (ny - player_.y) * (ny - player_.y) + (nz - player_.z) * (nz - player_.z)), nx, ny, nz);
         player_.setPosition(nx, ny, nz);
         player_.xo = nx;
         player_.yo = ny;
         player_.zo = nz;
+        const float yawWas = player_.yaw, pitchWas = player_.pitch;
         if (!(relative & 8)) player_.yaw = player_.yawO = yaw; else player_.yaw += yaw;
         if (!(relative & 16)) player_.pitch = player_.pitchO = pitch; else player_.pitch = std::clamp(player_.pitch + pitch, -90.0f, 90.0f);
+        if (relative & 256) turnVelocity(player_.vx, player_.vy, player_.vz, pitchWas - player_.pitch, yawWas - player_.yaw);  // (Relative.ROTATE_DELTA)
         player_.vx = (relative & 32) ? player_.vx + dx : dx;
         player_.vy = (relative & 64) ? player_.vy + dy : dy;
         player_.vz = (relative & 128) ? player_.vz + dz : dz;
@@ -408,11 +414,23 @@ bool GameSession::connectRemote(const std::string& host, int port, const std::st
         if (credits) creditsRequested_ = true;
         else creditsSeen();
     };
-    h.abilities = [this](bool flying, bool mayFly, bool instabuild, bool invulnerable) {
+    h.abilities = [this](bool flying, bool mayFly, bool instabuild, bool invulnerable, float flyingSpeed) {
         (void)instabuild;
         (void)invulnerable;
         player_.canFly = mayFly;
         player_.flying = flying && mayFly;
+        player_.flySpeed = flyingSpeed;
+        lastFlyingSent_ = player_.flying;  // (the server's own word: not told back)
+    };
+    h.rotate = [this](float yaw, bool relativeYaw, float pitch, bool relativePitch) {
+        player_.yaw = player_.yawO = relativeYaw ? player_.yaw + yaw : yaw;
+        player_.pitch = player_.pitchO = std::clamp(relativePitch ? player_.pitch + pitch : pitch, -90.0f, 90.0f);
+    };
+    h.lookAt = [this](bool fromEyes, double x, double y, double z) {  // (Entity.lookAt)
+        const double dx = x - player_.x, dy = y - (fromEyes ? player_.eyeY() : player_.y), dz = z - player_.z;
+        constexpr double degrees = 180.0 / 3.14159265358979323846;
+        player_.yaw = player_.yawO = static_cast<float>(std::atan2(dz, dx) * degrees) - 90.0f;
+        player_.pitch = player_.pitchO = std::clamp(static_cast<float>(-std::atan2(dy, std::sqrt(dx * dx + dz * dz)) * degrees), -90.0f, 90.0f);
     };
     h.inventorySlot = [this](int slot, const ItemStack& stack) {
         if (slot < 0 || slot >= 41) return;
@@ -530,6 +548,61 @@ bool GameSession::connectRemote(const std::string& host, int port, const std::st
     return true;
 }
 
+bool GameSession::remoteBox(const net::RemotePlayer& p, Aabb& box) const {
+    if (remote_->isPlayerEntity(p)) {
+        box = {p.x - 0.3, p.y, p.z - 0.3, p.x + 0.3, p.y + (p.sneaking ? 1.5 : 1.8), p.z + 0.3};
+        return true;
+    }
+    const std::string* type = remote_->mobName(p.type);
+    const MobSpecies* species = type != nullptr ? mobSpecies(*type) : nullptr;
+    if (species == nullptr) return false;
+    static Mob body;  // (only its size is asked for; making one anew for every entity of every frame is dear)
+    body.species = species;
+    body.x = p.x, body.y = p.y, body.z = p.z;
+    body.growth = net::remoteBaby(*type, p) ? -1 : 0;
+    body.size = net::remoteSize(*type, p);
+    body.phantomSize = *type == "phantom" ? std::clamp(p.look(16), 0, 64) : 0;
+    body.puff = *type == "pufferfish" ? std::clamp(p.look(17), 0, 2) : 0;
+    const bool shulker = *type == "shulker";
+    body.attach = shulker ? p.look(16) : 0;
+    body.peek = shulker ? static_cast<float>(p.look(17)) * 0.01f : 0.0f;
+    body.fitSize();
+    box = body.box();
+    return true;
+}
+
+// What pushes the player on a server is worked out here, as the game does (LivingEntity.pushEntities, AbstractBoat.tick): the server only moves the others.
+// ponytail: the team rule of a mob in a team is not asked, only a player's.
+void GameSession::pushedByRemotes() {
+    if (info_.gameType == 3 || remote_->vehicle() >= 0 || sleeping() || player_.wasOnClimbable()) return;
+    const Aabb own = player_.boundingBox();
+    const net::TeamInfo* mine = remote_->teamOfPlayer(services_.playerName);
+    for (const auto& [id, p] : remote_->players()) {
+        if (std::abs(p.x - player_.x) > 4.0 || std::abs(p.z - player_.z) > 4.0) continue;
+        const bool player = remote_->isPlayerEntity(p);
+        const std::string* type = player ? nullptr : remote_->mobName(p.type);
+        if (!player && type == nullptr) continue;
+        const std::string_view kind = type != nullptr ? std::string_view(*type) : std::string_view();
+        const bool boat = kind.ends_with("_boat") || kind.ends_with("_raft");
+        if (kind == "bat" || kind == "parrot" || kind == "armor_stand" || kind == "vex" || kind == "ender_dragon" || kind.ends_with("minecart") || kind.ends_with("_cushion") || kind == "end_crystal" ||
+            kind == "evoker_fangs" || kind == "leash_knot") continue;
+        Aabb box{};
+        if (!remoteBox(p, box)) continue;
+        if (boat) box.minX -= 0.2, box.maxX += 0.2, box.minZ -= 0.2, box.maxZ += 0.2, box.minY += 0.01, box.maxY -= 0.01;
+        if (!box.intersects(own) || (boat && player_.y > p.y)) continue;
+        if (p.dying) continue;  // (LivingEntity.isPushable: the dead push nobody, nor do spectators)
+        if (player) {
+            const net::TabEntry* listed = remote_->tabEntry(p.id);
+            if (listed != nullptr && listed->gameMode == 3) continue;
+            const net::TeamInfo* theirs = listed != nullptr ? remote_->teamOfPlayer(listed->name) : nullptr;
+            if (!teamsPush(mine != nullptr ? mine->collisionRule : "always", theirs != nullptr ? theirs->collisionRule : "always", mine != nullptr && mine == theirs)) continue;
+        }
+        const std::array<double, 2> push = entityPush(player_.x - p.x, player_.z - p.z);
+        const double times = player ? 2.0 : 1.0;  // (each of two players pushes both)
+        player_.vx += push[0] * times, player_.vz += push[1] * times;
+    }
+}
+
 // Skins that finished downloading are put on the graphics card (here, where there is a context), and the account's own skin is noted (wearOwnSkin).
 // What a click hits (MultiPlayerGameMode.attack, the reference game.pick): the nearest of the players and mobs whose box the line from the eye meets within reach. A player's box is 0.6 wide
 // and 1.8 high (1.5 sneaking), a mob's is its type's; arrows in the air are not hit.
@@ -564,14 +637,15 @@ int GameSession::entityUnderCrosshair(const std::array<double, 3>& eye, const st
             } else if (type != nullptr && *type == "interaction") {
                 halfWidth = p.boxWidth / 2.0;
                 height = p.boxHeight;
-            } else if (type == nullptr || !MobRenderer::attackable(*type) || !MobRenderer::sizeOf(*type, w, h)) {
+            } else if (type == nullptr || !MobRenderer::attackable(*type)) {
                 continue;
             } else {
                 if (*type == "armor_stand" && (p.standFlags & 16) != 0) continue;  // (a marker has no box)
-                const int size = net::remoteSize(*type, p);
-                const double scale = size > 0 ? 0.52 * size / static_cast<double>(w) : static_cast<double>(net::remoteScale(*type, p));  // (a slime's box is 0.52 of its size)
-                halfWidth = static_cast<double>(w) / 2.0 * scale;
-                height = static_cast<double>(h) * scale;
+                Aabb box{};
+                if (remoteBox(p, box)) w = static_cast<float>(box.maxX - box.minX), h = static_cast<float>(box.maxY - box.minY);
+                else if (!MobRenderer::sizeOf(*type, w, h)) continue;
+                halfWidth = static_cast<double>(w) / 2.0;
+                height = static_cast<double>(h);
             }
         }
         const double px = p.xo + (p.x - p.xo) * partialTick_, py = p.yo + (p.y - p.yo) * partialTick_, pz = p.zo + (p.z - p.zo) * partialTick_;
@@ -842,6 +916,10 @@ void GameSession::sendRemoteTick(const PlayerInput& input, bool riding, const Bo
         remote_->sendHeldSlot(inventory_.selected);
         lastHeldSent_ = inventory_.selected;
     }
+    if (player_.flying != lastFlyingSent_) {  // (LocalPlayer.onUpdateAbilities: a double jump in a lobby that allows flight; unsaid, the server takes it for cheating)
+        remote_->sendFlying(player_.flying);
+        lastFlyingSent_ = player_.flying;
+    }
     if (player_.startedGliding) remote_->sendFallFlying();  // (LocalPlayer.aiStep: START_FALL_FLYING)
     syncCreativeSlots();
     if (riding) {  // ClientboundSetPassengers: the rider's position is the vehicle's; the server is told only how it looks round, and the vehicle's place when the rider steers it
@@ -867,6 +945,7 @@ void GameSession::sendRemoteTick(const PlayerInput& input, bool riding, const Bo
     remote_->sendMovement(state);
     remote_->sendTickEnd();
     remote_->tickPlayers();
+    pushedByRemotes();
 }
 
 bool GameSession::riding() const {
@@ -1469,7 +1548,6 @@ void GameSession::drawNameTags(GuiGraphics& g, int guiWidth, int guiHeight, cons
         sy = (1.0f - (cy / w * 0.5f + 0.5f)) * static_cast<float>(guiHeight);
         return true;
     };
-    const float t = static_cast<float>(partialTick_);
     const auto tag = [&](const std::string& text, double px, double top, double pz) {
         float sx, sy, w, rx, ry, rw;
         if (!project(px, top, pz, sx, sy, w)) return;
@@ -1504,22 +1582,37 @@ void GameSession::drawNameTags(GuiGraphics& g, int guiWidth, int guiHeight, cons
         }
         return;
     }
+    // The nearest first, so many of them at most, and drawn from the far end (a crowd and a lobby's hundred lines of writing: every one is a line of text a frame).
+    struct Named {
+        double distanceSq, x, top, z;
+        const net::RemotePlayer* who;
+    };
+    static std::vector<Named> named;  // (kept, not made anew each frame)
+    named.clear();
     for (const auto& [id, p] : remote_->players()) {
-        if (!remote_->isPlayerEntity(p) || !remote_->nameTagVisible(p.id)) continue;
+        const bool player = remote_->isPlayerEntity(p);
+        if (player ? (p.entityFlags & 32) != 0 || !remote_->nameTagVisible(p.id) : !p.nameShown || p.customName.empty()) continue;
         const double px = p.xo + (p.x - p.xo) * partialTick_, py = p.yo + (p.y - p.yo) * partialTick_, pz = p.zo + (p.z - p.zo) * partialTick_;
-        const double dx = px - cam.x, dy = py - cam.y, dz = pz - cam.z;
-        if (dx * dx + dy * dy + dz * dz > 64.0 * 64.0) continue;
-        const StyledText name = remote_->decoratedName(p.id);
-        if (name.empty()) continue;
+        const double dx = px - cam.x, dy = py - cam.y, dz = pz - cam.z, distanceSq = dx * dx + dy * dy + dz * dz;
+        if (distanceSq > 64.0 * 64.0) continue;
+        double height = player ? (p.sneaking ? 1.5 : 1.8) : (p.standFlags & 16) != 0 ? 0.0 : (p.standFlags & 1) != 0 ? 0.9875 : 1.975;  // (an armor stand's)
+        if (Aabb box{}; !player && remote_->mobName(p.type) != nullptr && *remote_->mobName(p.type) != "armor_stand" && remoteBox(p, box)) height = box.maxY - box.minY;
         float sx, sy, w;
-        const double top = py + (p.sneaking ? 1.5 : 1.8) + 0.5;
-        if (!project(px, top, pz, sx, sy, w)) continue;
+        if (!project(px, py + height + 0.5, pz, sx, sy, w) || sx < -100.0f || sx > static_cast<float>(guiWidth) + 100.0f || sy < -20.0f || sy > static_cast<float>(guiHeight) + 20.0f) continue;
+        named.push_back({distanceSq, px, py + height + 0.5, pz, &p});
+    }
+    const std::size_t most = std::min<std::size_t>(named.size(), lowMemory() ? 32 : 200);
+    std::partial_sort(named.begin(), named.begin() + static_cast<std::ptrdiff_t>(most), named.end(), [](const Named& a, const Named& b) { return a.distanceSq < b.distanceSq; });
+    for (std::size_t i = most; i-- > 0;) {
+        const Named& n = named[i];
+        const StyledText name = remote_->isPlayerEntity(*n.who) ? remote_->decoratedName(n.who->id) : n.who->customName;
+        if (name.empty()) continue;
+        float sx, sy, w, rx, ry, rw;
+        if (!project(n.x, n.top, n.z, sx, sy, w)) continue;
         // How many GUI pixels one pixel of the font is: 0.025 of a block at this distance.
         const double yawRad = static_cast<double>(cam.look.yaw) * 0.017453292519943295;
-        float rx, ry, rw;
-        if (!project(px - std::cos(yawRad) * 0.025, top, pz - std::sin(yawRad) * 0.025, rx, ry, rw)) continue;
+        if (!project(n.x - std::cos(yawRad) * 0.025, n.top, n.z - std::sin(yawRad) * 0.025, rx, ry, rw)) continue;
         const float scale = std::abs(rx - sx);
-        (void)t;
         if (scale < 0.05f) continue;
         const int width = styledWidth(g, name);
         g.pushPose();

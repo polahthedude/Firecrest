@@ -14,8 +14,8 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
-#include <cstdio>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -24,6 +24,8 @@
 #include <vector>
 
 namespace falcon {
+
+class IconFile;
 
 // One drawable part of an item's picture: a model file and the colours of its tint indices.
 struct IconPart {
@@ -247,23 +249,14 @@ private:
     bool stopping_ = false;
     std::thread worker_;
 
-    // Icons baked on the PC (ports/wii/tools/bake_icons.cpp), read from their file instead of made: FALCON_BAKED_ICONS names it (sd:/falcon/icons.bin
-    // on the Wii). The index is read the first time an icon is wanted, or with the atlas, before any thread asks; the file is one reader's at a time.
+    // Pictures read from a file instead of made (icon_cache.hpp): the game's own, baked on the PC (ports/wii/tools/bake_icons.cpp;
+    // FALCON_BAKED_ICONS names it, sd:/falcon/icons.bin on the Wii), or those made for the resource packs that are on. The first is
+    // opened the first time a picture is wanted, or with the atlas, before any thread asks.
     bool baked(const std::string& key, Image* out);  // (null out: only whether it is there at the icon size in use, which reads nothing)
     void readBakedIndex();
-    std::mutex bakedMutex_;
-    std::atomic<bool> bakedTried_{false};  // (the index is never changed after)
-    bool usePackIcons_ = false;  // (a resource pack may have pictures of its own: the baked ones are the game's)
-    std::FILE* bakedFile_ = nullptr;
-    int bakedSize_ = 0;
-    long bakedPixels_ = 0;  // where the pixels start in the file
-    struct Baked {
-        std::uint32_t offset = 0;
-        std::uint16_t length = 0;  // (0: not packed, a file of before 0.2.2)
-    };
-    std::unordered_map<std::string, Baked> bakedIndex_;
-    std::vector<unsigned char> bakedWindow_;  // the 32 KB of the file read last: ~40 pictures that lie side by side in the creative menu too
-    long bakedWindowAt_ = 0;
+    std::once_flag shippedOnce_;
+    std::shared_ptr<IconFile> shipped_;
+    bool usePackIcons_ = false;  // (a resource pack may have pictures of its own: the game's are not used then)
 };
 
 }  // namespace falcon

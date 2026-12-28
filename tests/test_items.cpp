@@ -42,6 +42,18 @@ void test_hotbar_highlight() {
     CHECK(formatTooltipNumber(7.0) == "7" && formatTooltipNumber(1.6) == "1.6" && formatTooltipNumber(1.2000000476837158) == "1.2" && formatTooltipNumber(0.0) == "0");
 }
 
+// The file the pictures of a set of resource packs are kept in: what it is called, and that a half-written one is not used.
+void test_icon_cache_key() {
+    const std::vector<std::string> packs = {"a.zip|10|1", "b|3|200|5"};
+    const std::string name = iconCacheName(packs, 32, "0.24.0/1");
+    CHECK(name.size() == 20 && name == iconCacheName(packs, 32, "0.24.0/1"));
+    CHECK(name != iconCacheName({packs[1], packs[0]}, 32, "0.24.0/1"));    // the order
+    CHECK(name != iconCacheName({"a.zip|11|1", packs[1]}, 32, "0.24.0/1"));  // a size
+    CHECK(name != iconCacheName({"a.zip|10|2", packs[1]}, 32, "0.24.0/1"));  // a date
+    CHECK(name != iconCacheName(packs, 48, "0.24.0/1") && name != iconCacheName(packs, 32, "0.25.0/1"));
+    CHECK(iconCacheName({"ab", "c"}, 32, "v") != iconCacheName({"a", "bc"}, 32, "v"));
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // The creative inventory
 
@@ -563,6 +575,42 @@ void test_item_icons_real(const std::filesystem::path& assetsRoot, const std::sh
 #endif
         std::filesystem::remove(file);
     }
+    // The file a set of packs gets: what is read back is what was drawn; cut off anywhere, or cancelled half way, it is not used.
+    {
+        const std::filesystem::path folder = std::filesystem::temp_directory_path() / "falcon_icon_cache_test";
+        std::filesystem::remove_all(folder);
+        const std::filesystem::path file = folder / "set.bin";
+        const std::vector<ItemStack> stacks = {S("stone"), S("leather_helmet"), S("stone"), S("diamond_pickaxe")};
+        std::atomic<int> done{0}, total{0};
+        std::atomic<bool> cancel{false};
+        const auto drawer = [&](int) -> ItemIcons& { return icons; };
+        CHECK(writeIconFile(file, 32, stacks, drawer, done, total, cancel).empty());
+        CHECK(done == 3 && total == 3);  // (the same item twice is one picture)
+        auto whole = IconFile::open(file);
+        CHECK(whole && whole->size() == 32 && whole->count() == 3 && whole->has("stone"));
+        Image read;
+        CHECK(whole && whole->read("leather_helmet", read) && read.rgba == icons.render(S("leather_helmet"), 32).rgba);
+        const auto bytes = std::filesystem::file_size(file);
+        for (const std::uintmax_t keep : {bytes - 1, bytes / 2, std::uintmax_t{20}, std::uintmax_t{0}}) {
+            const std::filesystem::path cut = folder / "cut.bin";
+            std::filesystem::copy_file(file, cut, std::filesystem::copy_options::overwrite_existing);
+            std::filesystem::resize_file(cut, keep);
+            CHECK(!IconFile::open(cut));
+        }
+        cancel = true;
+        CHECK(writeIconFile(folder / "other.bin", 32, stacks, drawer, done, total, cancel) == "cancelled");
+        CHECK(!std::filesystem::exists(folder / "other.bin"));
+        // A game that was stopped half way leaves only a .tmp, which goes; past the limit the oldest goes.
+        std::ofstream(folder / "left.bin.0.tmp") << "half";
+        std::filesystem::copy_file(file, folder / "older.bin");
+        std::filesystem::last_write_time(folder / "older.bin", std::filesystem::last_write_time(file) - std::chrono::hours(1));
+        std::filesystem::remove(folder / "cut.bin");
+        trimIconCache(folder, 1);
+        CHECK(std::filesystem::exists(file) && !std::filesystem::exists(folder / "older.bin") && !std::filesystem::exists(folder / "left.bin.0.tmp"));
+        whole.reset();  // (Windows removes no file that is open)
+        std::filesystem::remove_all(folder);
+    }
+
     // A picture of stone is a cube: opaque in the middle, transparent in a corner; a pickaxe is flat.
     const Image cube = icons.render(S("stone"), 48);
     const auto alphaAt = [&](const Image& img, int x, int y) { return img.rgba[(static_cast<std::size_t>(y) * static_cast<std::size_t>(img.width) + static_cast<std::size_t>(x)) * 4 + 3]; };
@@ -625,6 +673,7 @@ test_menu_click_hook();
     test_creative_scrolling();
     test_crafting_on_second_screen();
     test_creative_tab_parsing();
+    test_icon_cache_key();
     if (dataDir != nullptr) test_item_registry_and_recipes_real(*dataDir);
 }
 

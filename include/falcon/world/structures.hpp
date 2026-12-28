@@ -55,6 +55,8 @@ public:
     // ChunkGenerator.getBaseColumn: whether the plain terrain's block at y counts for that heightmap (oceanFloor: solid;
     // otherwise solid or fluid).
     [[nodiscard]] virtual bool baseSolid(int x, int y, int z, bool oceanFloor) = 0;
+    // The dimension's final density at a block, sampled by itself (corner_constraint).
+    [[nodiscard]] virtual float finalDensity(int x, int y, int z) = 0;
     // The dimension's height range (LevelHeightAccessor) and sea level.
     int minY = -64, maxY = 320, seaLevel = 63;
     // /place structure: every biome passes (Structure.GenerationContext.validBiome).

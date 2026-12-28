@@ -1,6 +1,17 @@
 // the scenarios of the fake server (imported by fakeserver.mjs): each sets players up and returns a function that moves them every tick (t counts ticks)
+// LpVec3.write: three numbers in 15 bits each, as fractions of the whole number above the biggest of them.
+function lpVec3(x, y, z) {
+  const scale = Math.max(1, Math.ceil(Math.max(Math.abs(x), Math.abs(y), Math.abs(z))));
+  const pack = (v) => BigInt(Math.round((v / scale * 0.5 + 0.5) * 32766));
+  const b = BigInt(scale & 3) | (scale > 3 ? 4n : 0n) | (pack(x) << 3n) | (pack(y) << 18n) | (pack(z) << 33n);
+  const out = [Number(b & 0xffn), Number((b >> 8n) & 0xffn)];
+  for (const s of [40n, 32n, 24n, 16n]) out.push(Number((b >> s) & 0xffn));
+  if (scale > 3) out.push(scale >> 2);  // ponytail: a scale up to 511
+  return out;
+}
+
 export function scenarios(h) {
-  const { P, idIn, itemId, componentId, addPlayer, spawn, equipment, entityData, frame, W, typeId, angle, players, chunkPacket, packPos, blockState } = h;
+  const { P, idIn, itemId, componentId, addPlayer, spawn, equipment, entityData, frame, W, typeId, angle, players, chunkPacket, packPos, blockState, S } = h;
   const table = {};
 
   // the viewer stands at the back, looking at where things happen
@@ -195,6 +206,95 @@ export function scenarios(h) {
         if (t === 2) server.time(sock, 1000, 6000);
         if (t % 100 === 60) server.event(sock, 0, 64, 4, 'chest', 1, 1), server.event(sock, 4, 64, 5, 'sticky_piston', 0, 1);
         if (t % 40 === 20) sock.write(frame(P.block_destruction, new W().varint(777).i64(packPos(1, 63, 1)).u8(6).buf()));
+      },
+    };
+  };
+
+  // A busy lobby: 80 walking players in armour, 300 armor stands (most invisible, many with a name or a head), a sidebar, a boss bar, particles and a ping every tick, chunks
+  // that stream, a jump pad's velocity and a teleport now and then. The client is turned as it walks (player_rotation), so holding W walks a circle. Every 5 s it says
+  // what the client did: ticks a second (client_tick_end), move packets, how long a pong took. FALCON_LOBBY="players,stands" changes the crowd.
+  table.lobby = (sock) => {
+    const [count, stands] = (process.env.FALCON_LOBBY || '80,300').split(',').map(Number);
+    let r = 1;
+    const rnd = () => (r = (r * 48271) % 2147483647) / 2147483647;
+    const armour = ['diamond', 'iron', 'golden', 'leather', 'netherite'];
+    const crowd = [];
+    for (let i = 0; i < count; i++) {
+      const p = addPlayer({ id: i + 1, name: 'P' + i, x: 0, y: 64, z: 0, yaw: 0, pitch: 0, head: 0 });
+      p.cx = (rnd() - 0.5) * 48; p.cz = (rnd() - 0.5) * 48; p.rad = 1 + rnd() * 6; p.speed = (0.1 + rnd() * 0.18) / p.rad; p.phase = rnd() * 6.28;
+      p.x = p.cx + p.rad; p.z = p.cz;
+      crowd.push(p);
+    }
+    const stand = (i) => 1000 + i;
+    const say = (i) => sock.write(frame(P.set_score, new W().str('row' + i).str('board').varint(i).bool(false).bool(true).varint(0).buf()));
+    const row = (i, t, method) => {
+      const w = new W().str('r' + i).i8(method).nbt(T('r' + i)).nbt(T('Line ' + i + ': ', 'yellow')).nbt(T(String(t + i), 'green')).varint(0).varint(0).bool(false).u8(0);
+      if (method === 0) w.varint(1).str('row' + i);
+      sock.write(frame(P.set_player_team, w.buf()));
+    };
+    const stats = { ticks: 0, moves: 0, pongs: 0, late: 0, worst: 0, inputs: 0, since: Date.now(), x: 0, y: 64, z: 0, maxStep: 0, teleports: 0, corrections: 0 };
+    const pings = new Map();
+    const teleport = (id, x, y, z, yaw, flags) => sock.write(frame(P.player_position, new W().varint(id).f64(x).f64(y).f64(z).f64(0).f64(0).f64(0).f32(yaw).f32(0).i32(flags).buf()));
+    const chunkGone = (cx, cz) => sock.write(frame(P.forget_level_chunk, new W().i64((BigInt(cz >>> 0) << 32n) | BigInt(cx >>> 0)).buf()));
+    return {
+      view: { x: 0.5, y: 64, z: 0.5, yaw: 0, pitch: 0 },
+      got: (id, body) => {
+        if (id === S.client_tick_end) stats.ticks++;
+        else if (id === S.pong) { const n = body.readInt32BE(0), at = pings.get(n); if (at) { const ms = Date.now() - at; stats.pongs++; stats.worst = Math.max(stats.worst, ms); pings.delete(n); } }
+        else if (id === S.player_input) stats.inputs++;
+        else if (id === S.move_player_pos || id === S.move_player_pos_rot) {
+          const x = body.readDoubleBE(0), y = body.readDoubleBE(8), z = body.readDoubleBE(16);
+          stats.moves++; stats.maxStep = Math.max(stats.maxStep, Math.hypot(x - stats.x, z - stats.z)); stats.x = x; stats.y = y; stats.z = z;
+        }
+      },
+      tick: (t) => {
+        if (t === 1) {
+          for (const p of crowd) {
+            spawn(sock, p);
+            equipment(sock, p, [[5, armour[p.id % 5] + '_helmet'], [4, armour[(p.id + 1) % 5] + '_chestplate'], [3, armour[(p.id + 2) % 5] + '_leggings'], [2, armour[(p.id + 3) % 5] + '_boots'], [0, p.id % 3 ? 'diamond_sword' : 'compass']]);
+          }
+          for (let i = 0; i < stands; i++) {
+            const x = (rnd() - 0.5) * 60, z = (rnd() - 0.5) * 60, y = 64 + (i % 7 ? 0 : 1.5);
+            sock.write(frame(P.add_entity, new W().varint(stand(i)).uuid(i & 255).varint(typeId('armor_stand')).f64(x).f64(y).f64(z).u8(0).i8(0).i8(angle(rnd() * 360)).i8(0).varint(0).buf()));
+            const meta = new W().varint(stand(i));
+            if (i % 5) meta.u8(0).varint(0).u8(0x20);                                             // invisible (four of five)
+            if (i % 2) meta.u8(2).varint(6).bool(true).nbt(T('Shop ' + i + ' - click to open', 'aqua')).u8(3).varint(8).bool(true);  // a name that hangs over it
+            if (i % 10 === 0) meta.u8(15).varint(0).u8(0x10);                                     // a marker
+            sock.write(frame(P.set_entity_data, meta.u8(0xff).buf()));
+            if (i % 8 === 3) sock.write(frame(P.set_equipment, new W().varint(stand(i)).u8(5).varint(1).varint(itemId('gold_block')).varint(0).varint(0).buf()));
+          }
+          sock.write(frame(P.set_objective, new W().str('board').i8(0).nbt(T('LOBBY', 'gold')).varint(0).bool(false).buf()));
+          sock.write(frame(P.set_display_objective, new W().varint(1).str('board').buf()));
+          for (let i = 0; i < 15; i++) row(i, 0, 0), say(i);
+          sock.write(frame(P.boss_event, new W().uuid(5).varint(0).nbt(T('Welcome', 'red')).f32(1).varint(2).varint(2).u8(0).buf()));
+        }
+        for (const p of crowd) {
+          p.phase += p.speed;
+          const nx = p.cx + p.rad * Math.cos(p.phase), nz = p.cz + p.rad * Math.sin(p.phase);
+          p.yaw = p.head = (Math.atan2(-(nx - p.x), nz - p.z) * 180) / Math.PI;
+          p.x = nx; p.z = nz;
+          if ((t + p.id * 7) % 60 === 0) sock.write(frame(P.animate, new W().varint(100 + p.id).u8(0).buf()));
+          if ((t + p.id * 13) % 100 === 0) entityData(sock, p, [[0, 0, p.id % 2 ? 0x02 : 0], [6, 20, p.id % 2 ? 5 : 0]]);
+        }
+        const at = new W().i32(t);
+        pings.set(t, Date.now());
+        sock.write(frame(P.ping, at.buf()));
+        row(t % 15, t, 2);
+        sock.write(frame(P.boss_event, new W().uuid(5).varint(2).f32((t % 100) / 100).buf()));
+        for (let i = 0; i < 4; i++) server.particles(sock, i % 2 ? 'end_rod' : 'cloud', none, (rnd() - 0.5) * 16, 65.5, (rnd() - 0.5) * 16, 0.3, 0.02, 4);
+        if (t % 1 === 0) sock.write(frame(P.player_rotation, new W().f32(3).bool(true).f32(0).bool(true).buf()));
+        if (t % 4 === 0) {  // chunks come and go at the edge, as they do round a player who walks
+          const k = (t / 4) % 17 - 8;
+          chunkGone(8, k); sock.write(frame(P.chunk_batch_start)); sock.write(chunkPacket(8, k)); sock.write(frame(P.chunk_batch_finished, new W().varint(1).buf()));
+        }
+        if (t % 100 === 50) sock.write(frame(P.set_entity_motion, new W().varint(200).raw(lpVec3(0, 0.9, 0)).buf()));  // a jump pad
+        if (t % 300 === 0) teleport(100 + t, 0.5, 64, 0.5, 0, 0);  // back to the middle
+        if (t % 20 === 0) sock.write(frame(P.keep_alive, new W().i64(t).buf()));
+        if (t % 100 === 0) {
+          const s = (Date.now() - stats.since) / 1000;
+          console.log(`lobby t=${t} ticks/s=${(stats.ticks / s).toFixed(1)} moves=${stats.moves} pongs=${stats.pongs} worst_pong_ms=${stats.worst} max_step=${stats.maxStep.toFixed(2)} at ${stats.x.toFixed(1)} ${stats.y.toFixed(1)} ${stats.z.toFixed(1)}`);
+          stats.ticks = stats.moves = stats.pongs = stats.worst = stats.maxStep = 0; stats.since = Date.now();
+        }
       },
     };
   };

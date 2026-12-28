@@ -1,3 +1,5 @@
+#include "falcon/world/chunk.hpp"
+#include "falcon/assets/data_packs.hpp"
 #include "falcon/worldgen/noise_router.hpp"
 #include "falcon/util/thread_local.hpp"
 
@@ -26,7 +28,7 @@ bool blockName(const JsonValue* v, std::string& out) {
         out = v->text;
         return true;
     }
-    if (const JsonValue* n = v ? v->find("Name") : nullptr) {
+    if (const JsonValue* n = v->find("id") != nullptr ? v->find("id") : v->find("Name")) {
         if (n->isString()) {
             out = n->text;
             return true;
@@ -40,7 +42,7 @@ bool blockName(const JsonValue* v, std::string& out) {
 std::unique_ptr<NoiseRouter> NoiseRouter::create(const std::filesystem::path& worldgenDir, std::int64_t seed, std::string& error,
                                                  std::string_view settingsName, const std::vector<std::string>& extraFunctions) {
     JsonValue js;
-    if (!parseJsonFile(worldgenDir / "noise_settings" / (stripNamespace(settingsName) + ".json"), js, error)) return nullptr;
+    if (!parseJsonFile(datapacks::in(worldgenDir / "noise_settings", stripNamespace(settingsName)), js, error)) return nullptr;
     if (!js.isObject()) {
         error = "noise settings: not an object";
         return nullptr;
@@ -61,10 +63,15 @@ std::unique_ptr<NoiseRouter> NoiseRouter::create(const std::filesystem::path& wo
         error = "noise settings: noise.min_y / noise.height must be positive multiples of 16";
         return nullptr;
     }
+    // A data pack's taller world is made up to where this one ends, the same blocks below that (the density is by position).
+    // ponytail: what is above y 320 or under -64 is not there; a taller world needs kWorldHeight to be a value, not a constant.
+    s.fullMinY = s.minY, s.fullHeight = s.height;
+    if (const int low = std::max(s.minY, kMinY), top = std::min(s.minY + s.height, kMaxY); low < top) s.minY = low, s.height = top - low;
     if (const JsonValue* sl = js.find("sea_level")) {
         std::int32_t v = 0;
         if (sl->toInt(v)) s.seaLevel = v;
     }
+    if (s.seaLevel > s.fullMinY && s.seaLevel <= s.minY) s.seaLevel = s.minY + 1;  // (a sea that was left off lies on the lowest layer, or its caves would open into the void)
     (void)blockName(js.find("default_block"), s.defaultBlock);
     (void)blockName(js.find("default_fluid"), s.defaultFluid);
     if (const JsonValue* lg = js.find("legacy_random_source")) s.legacyRandomSource = lg->kind == JsonValue::Kind::Bool && lg->boolean;
@@ -109,7 +116,14 @@ std::unique_ptr<NoiseRouter> NoiseRouter::create(const std::filesystem::path& wo
     }
     std::vector<std::pair<std::string, int>> extras;
     for (const std::string& ref : extraFunctions) {
-        const int id = builder.addRef(ref);
+        int id = -1;
+        if (!ref.empty() && (ref.front() == '{' || ref.front() == '-' || (ref.front() >= '0' && ref.front() <= '9'))) {  // (written out in the rule that uses it: a data pack's ore vein)
+            JsonValue inline_;
+            if (!parseJson(ref, inline_, error)) return nullptr;
+            id = builder.addJson(inline_);
+        } else {
+            id = builder.addRef(ref);
+        }
         if (id < 0) {
             error = ref + ": " + builder.error();
             return nullptr;

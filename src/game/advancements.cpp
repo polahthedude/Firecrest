@@ -1,3 +1,4 @@
+#include "falcon/assets/data_packs.hpp"
 #include "falcon/game/advancements.hpp"
 
 #include <nlohmann/json.hpp>
@@ -14,7 +15,7 @@ namespace {
 std::string withoutNamespace(const std::string& id) { return id.compare(0, 10, "minecraft:") == 0 ? id.substr(10) : id; }
 
 std::optional<nlohmann::json> readJson(const std::filesystem::path& file) {
-    std::ifstream in(file, std::ios::binary);
+    std::istringstream in = datapacks::open(file);
     if (!in) return std::nullopt;
     std::stringstream text;
     text << in.rdbuf();
@@ -292,63 +293,72 @@ std::shared_ptr<const AdvancementTree> AdvancementTree::load(const std::filesyst
     // (The data folder is the one that holds the namespace folder, or the one that holds data/.)
     const std::filesystem::path base = std::filesystem::is_directory(dataDir / "minecraft" / "advancement", ec) ? dataDir : dataDir / "data";
     const std::filesystem::path root = base / "minecraft" / "advancement";
+    // The game's five tabs, then what the world's data packs add anywhere else.
+    std::vector<std::pair<std::filesystem::path, const char*>> files;
     for (const char* tab : {"story", "nether", "end", "adventure", "husbandry"}) {
-        const std::filesystem::path folder = root / tab;
-        if (!std::filesystem::is_directory(folder, ec)) continue;
-        std::vector<std::filesystem::path> files;
-        for (const auto& entry : std::filesystem::recursive_directory_iterator(folder, ec)) {
-            if (entry.is_regular_file() && entry.path().extension() == ".json") files.push_back(entry.path());
+        for (const std::filesystem::path& file : datapacks::list(root / tab)) files.emplace_back(file, tab);
+    }
+    if (datapacks::active()) {
+        for (const std::filesystem::path& file : datapacks::list(root)) {
+            const std::string id = withoutNamespace(datapacks::idOf(root, file));
+            const std::string folder = id.substr(0, id.find('/'));
+            if (folder != "recipes" && folder != "story" && folder != "nether" && folder != "end" && folder != "adventure" && folder != "husbandry") files.emplace_back(file, "");
         }
-        std::sort(files.begin(), files.end());
-        for (const std::filesystem::path& file : files) {
-            const auto json = readJson(file);
-            if (!json || !json->contains("display") || !(*json)["display"].is_object()) continue;  // (the recipes have none)
-            AdvancementDef d;
-            d.id = file.lexically_relative(root).generic_string();  // (lexically: fs::relative asks the system for real paths, which the Wii's SD card cannot answer)
-            d.id = d.id.substr(0, d.id.size() - 5);
-            d.tab = tab;
-            if (json->contains("parent") && (*json)["parent"].is_string()) d.parent = withoutNamespace((*json)["parent"].get<std::string>());
-            const nlohmann::json& display = (*json)["display"];
-            if (display.contains("icon") && display["icon"].is_object() && display["icon"].contains("id")) d.icon = withoutNamespace(display["icon"]["id"].get<std::string>());
-            if (display.contains("frame") && display["frame"].is_string()) d.frame = display["frame"].get<std::string>();
-            if (display.contains("background") && display["background"].is_string()) d.background = withoutNamespace(display["background"].get<std::string>());
-            d.hidden = display.value("hidden", false);
-            if (json->contains("criteria") && (*json)["criteria"].is_object()) {
-                for (const auto& [name, criterion] : (*json)["criteria"].items()) {
-                    AdvancementDef::Criterion c;
-                    c.trigger = withoutNamespace(criterion.value("trigger", std::string()));
-                    if (criterion.contains("conditions") && criterion["conditions"].is_object()) {
-                        const nlohmann::json& conditions = criterion["conditions"];
-                        if (conditions.contains("items") && conditions["items"].is_array()) {
-                            for (const auto& predicate : conditions["items"]) {
-                                if (!predicate.is_object() || !predicate.contains("items")) continue;
-                                std::set<std::string> set;
-                                collectItemsOf(base, predicate["items"], set);
-                                if (!set.empty()) c.itemSets.push_back(std::move(set));
-                            }
-                        }
-                        if (conditions.contains("to") && conditions["to"].is_string()) c.dimension = withoutNamespace(conditions["to"].get<std::string>());
-                    }
-                    const bool own = c.trigger == "inventory_changed" || c.trigger == "changed_dimension";
-                    if (!own && criterion.contains("conditions") && !criterion["conditions"].empty()) c.condition = readCondition(base, criterion["conditions"], "", "");
-                    d.criteria[name] = std::move(c);
-                }
-            }
-            if (json->contains("requirements") && (*json)["requirements"].is_array()) {
-                for (const auto& group : (*json)["requirements"]) {
-                    std::vector<std::string> names;
-                    if (group.is_array()) {
-                        for (const auto& n : group) {
-                            if (n.is_string()) names.push_back(n.get<std::string>());
+    }
+    for (const auto& [file, tab] : files) {
+        const auto json = readJson(file);
+        if (!json || !json->contains("display") || !(*json)["display"].is_object()) continue;  // (the recipes have none)
+        AdvancementDef d;
+        d.id = withoutNamespace(datapacks::idOf(root, file));  // (by the text: fs::relative asks the system for real paths, which the Wii's SD card cannot answer)
+        d.tab = tab;
+        if (json->contains("parent") && (*json)["parent"].is_string()) d.parent = withoutNamespace((*json)["parent"].get<std::string>());
+        const nlohmann::json& display = (*json)["display"];
+        if (display.contains("icon") && display["icon"].is_object() && display["icon"].contains("id")) d.icon = withoutNamespace(display["icon"]["id"].get<std::string>());
+        if (display.contains("frame") && display["frame"].is_string()) d.frame = display["frame"].get<std::string>();
+        if (display.contains("background") && display["background"].is_string()) d.background = withoutNamespace(display["background"].get<std::string>());
+        d.hidden = display.value("hidden", false);
+        if (d.tab.empty()) {  // (a pack's own: no words in the game's language file)
+            const auto words = [&](const char* key) {
+                const nlohmann::json t = display.value(key, nlohmann::json());
+                return t.is_string() ? t.get<std::string>() : t.is_object() ? t.value("text", t.value("fallback", t.value("translate", std::string()))) : std::string();
+            };
+            d.title = words("title"), d.description = words("description");
+        }
+        if (json->contains("criteria") && (*json)["criteria"].is_object()) {
+            for (const auto& [name, criterion] : (*json)["criteria"].items()) {
+                AdvancementDef::Criterion c;
+                c.trigger = withoutNamespace(criterion.value("trigger", std::string()));
+                if (criterion.contains("conditions") && criterion["conditions"].is_object()) {
+                    const nlohmann::json& conditions = criterion["conditions"];
+                    if (conditions.contains("items") && conditions["items"].is_array()) {
+                        for (const auto& predicate : conditions["items"]) {
+                            if (!predicate.is_object() || !predicate.contains("items")) continue;
+                            std::set<std::string> set;
+                            collectItemsOf(base, predicate["items"], set);
+                            if (!set.empty()) c.itemSets.push_back(std::move(set));
                         }
                     }
-                    d.requirements.push_back(std::move(names));
+                    if (conditions.contains("to") && conditions["to"].is_string()) c.dimension = withoutNamespace(conditions["to"].get<std::string>());
                 }
-            } else {
-                for (const auto& [name, c] : d.criteria) d.requirements.push_back({name});  // (no list: every criterion is needed)
+                const bool own = c.trigger == "inventory_changed" || c.trigger == "changed_dimension";
+                if (!own && criterion.contains("conditions") && !criterion["conditions"].empty()) c.condition = readCondition(base, criterion["conditions"], "", "");
+                d.criteria[name] = std::move(c);
             }
-            tree->defs_.push_back(std::move(d));
         }
+        if (json->contains("requirements") && (*json)["requirements"].is_array()) {
+            for (const auto& group : (*json)["requirements"]) {
+                std::vector<std::string> names;
+                if (group.is_array()) {
+                    for (const auto& n : group) {
+                        if (n.is_string()) names.push_back(n.get<std::string>());
+                    }
+                }
+                d.requirements.push_back(std::move(names));
+            }
+        } else {
+            for (const auto& [name, c] : d.criteria) d.requirements.push_back({name});  // (no list: every criterion is needed)
+        }
+        tree->defs_.push_back(std::move(d));
     }
     tree->link();
     for (const int r : tree->roots_) {

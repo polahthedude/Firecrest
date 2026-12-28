@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -32,6 +33,16 @@ void setEnchantments(ItemStack& stack, const std::vector<std::pair<std::string, 
 [[nodiscard]] bool hasFoil(const ItemStack& s);
 // The armour trim of a stack as "pattern/material" ("coast/gold"); "" for none.
 [[nodiscard]] std::string armorTrim(const ItemStack& s);
+
+// trim_material/<id>.json and trim_pattern/<id>.json, the game's and the data packs'. Ids without "minecraft:".
+struct TrimPart {
+    std::string translate;               // its name's translation key
+    std::uint32_t color = 0xFFAAAAAAu;   // a material's text colour
+    std::string asset;                   // a material's palette ("ns:trim/quartz"), a pattern's picture ("ns:coast")
+};
+void loadTrims(const std::filesystem::path& dataDir);
+[[nodiscard]] std::optional<TrimPart> trimMaterial(const std::string& id);
+[[nodiscard]] std::optional<TrimPart> trimPattern(const std::string& id);
 // TextureTransform.setupGlintTexturing(scale) at `millis` (Util.getMillis) and glintSpeed: a model uv to a uv of the repeating glint picture
 // (scale 8 for GUI items over the items atlas, 0.5 for items in the world, 0.16 for worn armour over its layer's picture).
 [[nodiscard]] std::array<float, 2> glintUv(float u, float v, float scale, double millis, float speed);
@@ -69,11 +80,22 @@ public:
     [[nodiscard]] static int tableCost(worldgen::RandomSource& random, int slot, int bookshelves, const ItemStack& stack);
     // EnchantmentHelper.selectEnchantment over the table's enchantments, for `level` (the cost).
     [[nodiscard]] std::vector<Pick> select(worldgen::RandomSource& random, const ItemStack& stack, int level) const;
+    // A data pack's enchantment_provider/mob_spawn_equipment.json for one piece of a mob's gear (`special`: the local difficulty's
+    // multiplier); nullopt when no pack has one (the game's own stands: Mobs::enchantSpawnGear).
+    [[nodiscard]] std::optional<std::vector<Pick>> spawnGear(worldgen::RandomSource& random, const ItemStack& stack, float special) const;
     // EnchantmentMenu.getEnchantmentList: the random seeded with seed + slot; a book loses one of several at random. `clue` (when given and
     // the list is not empty): the one slotsChanged shows, drawn next from the same random.
     [[nodiscard]] std::vector<Pick> tableList(std::int32_t seed, const ItemStack& stack, int slot, int cost, int* clue = nullptr) const;
 
 private:
+    [[nodiscard]] std::vector<Pick> select(worldgen::RandomSource& random, const ItemStack& stack, int level, const std::vector<std::string>& pool) const;
+    struct Provider {
+        std::string type;               // "single", "by_cost" or "by_cost_with_difficulty"
+        std::vector<std::string> pool;  // the enchantments it picks from (single: the one)
+        int level = 1;                  // single
+        int minCost = 1, maxCost = 1;   // by_cost: the range; by_cost_with_difficulty: the least and the span
+    };
+    std::optional<Provider> spawnGear_;
     std::vector<EnchantmentDef> defs_;
     std::vector<std::string> table_;
 };

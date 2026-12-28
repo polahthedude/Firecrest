@@ -9,6 +9,8 @@
 #include "falcon/render/entity_model.hpp"
 #include "falcon/world/enchantments.hpp"
 
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -46,11 +48,27 @@ inline Texture2D loadGlint(const ResourceManager& resources, const char* name) {
 inline std::optional<Image> trimRecolored(const ResourceManager& resources, const std::string& pattern, std::string material, const std::string& armour) {
     if (material == armour && (armour == "iron" || armour == "gold" || armour == "diamond" || armour == "netherite" || armour == "copper")) material += "_darker";
     const auto read = [&](const std::string& path) {
-        const auto bytes = resources.readBytes(ResourceLocation("minecraft", "textures/" + path + ".png"));
+        const ResourceLocation from = ResourceLocation::parse(path);
+        const auto bytes = resources.readBytes(ResourceLocation(from.ns, "textures/" + from.path + ".png"));
         return bytes ? decodePng(*bytes) : std::nullopt;
     };
+    // A data pack's material names its palette, and the armour it is put on may name another (equipment's trim_overrides).
+    std::string palette = "minecraft:trim/" + material;
+    if (const auto own = trimMaterial(material.ends_with("_darker") ? material.substr(0, material.size() - 7) : material); own && !own->asset.empty() && !material.ends_with("_darker")) palette = own->asset;
+    if (material.find(':') != std::string::npos) {
+        const std::string worn = armour == "turtle" ? "turtle_scute" : armour;
+        if (const auto text = resources.readText(ResourceLocation("minecraft", "equipment/" + worn + ".json"))) {
+            const nlohmann::json j = nlohmann::json::parse(*text, nullptr, false);
+            for (const auto& o : j.is_object() ? j.value("trim_overrides", nlohmann::json::array()) : nlohmann::json::array()) {
+                if (o.is_object() && o.contains("when") && o["when"].value("material", std::string()) == material) palette = o.value("palette", palette);
+            }
+        }
+    }
+    const ResourceLocation at = ResourceLocation::parse(palette);
     auto image = read(pattern);
-    const auto from = read("palettes/trim_base"), to = read("palettes/trim/" + material);
+    const auto from = read("palettes/trim_base");
+    const auto colours = resources.readBytes(ResourceLocation(at.ns, "textures/palettes/" + at.path + ".png"));
+    const auto to = colours ? decodePng(*colours) : std::nullopt;
     if (!image || !from || !to || from->rgba.size() != to->rgba.size()) return std::nullopt;
     for (std::size_t i = 0; i + 3 < image->rgba.size(); i += 4) {
         for (std::size_t k = 0; k + 3 < from->rgba.size() && image->rgba[i + 3] != 0; k += 4) {
@@ -65,7 +83,10 @@ inline std::optional<Image> trimRecolored(const ResourceManager& resources, cons
 // The picture of an armour trim ("coast/gold") for a layer ("humanoid", "humanoid_leggings") on armour of a material.
 inline std::optional<Image> trimImage(const ResourceManager& resources, const std::string& layer, const std::string& trim, const std::string& armour) {
     const std::size_t cut = trim.find('/');
-    return trimRecolored(resources, "trims/entity/" + layer + "/" + trim.substr(0, cut), trim.substr(cut + 1), armour);
+    const std::string pattern = trim.substr(0, cut);
+    const auto own = trimPattern(pattern);
+    const ResourceLocation asset = ResourceLocation::parse(own && !own->asset.empty() ? own->asset : pattern);
+    return trimRecolored(resources, asset.ns + ":trims/entity/" + layer + "/" + asset.path, trim.substr(cut + 1), armour);
 }
 
 template <class Cache>
@@ -139,6 +160,8 @@ void main() {
 
 struct Vertex {
     float x, y, z, u, v, shade;
+    Vertex() {}  // (left as it is: collect grows a list and then writes all of it; the zeros in between showed in a crowd)
+    Vertex(float x_, float y_, float z_, float u_, float v_, float shade_) : x(x_), y(y_), z(z_), u(u_), v(v_), shade(shade_) {}
 };
 
 // The armour's glint (armorEntityGlint) over a worn layer's triangles: enchanted_glint_armor at the layer's own uvs (ARMOR_ENTITY_GLINT_TEXTURING,
@@ -167,7 +190,7 @@ inline void drawArmorGlint(std::vector<Vertex> list, const Texture2D& glint, gl:
 
 // The numbers models are posed with. The New 3DS's CPU works out a double's product in twice a float's time and its sine in many times that, and a
 // crowd took 5 ms of every frame (2026-12-25); places are relative to the camera, where a float is good to a thousandth of a pixel.
-#ifdef __3DS__
+#if defined(__3DS__) || defined(__wii__)
 using Real = float;
 #else
 using Real = double;
@@ -179,11 +202,14 @@ struct V3 {
     template <class X, class Y, class Z> constexpr V3(X x_, Y y_, Z z_) : x(static_cast<Real>(x_)), y(static_cast<Real>(y_)), z(static_cast<Real>(z_)) {}
 };
 struct Xf {
-    Real m[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    Real m[3][3];
     V3 t;
+    Xf() : m{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}} {}
+    struct Unset {};
+    explicit Xf(Unset) {}  // (all of m is written next)
 };
 inline Xf mul(const Xf& a, const Xf& b) {
-    Xf r;
+    Xf r{Xf::Unset{}};
     for (int i = 0; i < 3; ++i) {
         for (int j = 0; j < 3; ++j) r.m[i][j] = a.m[i][0] * b.m[0][j] + a.m[i][1] * b.m[1][j] + a.m[i][2] * b.m[2][j];
     }
@@ -238,13 +264,22 @@ inline Xf rotZ(Real a) {
     return f;
 }
 // ModelPart.translateAndRotate: the part's offset, then Quaternionf.rotationZYX(z, y, x) (x first), then its scale.
-// (A turn of 0 or a scale of 1 is left out: the same numbers, without the sines and products most parts would pay for nothing.)
+// (The three turns' product Rz * Ry * Rx written out: three matrices and their products for every part of a crowd were a tenth of its time. A turn of 0 costs no sines.)
 inline Xf partTransform(const EntityPart& p) {
-    Xf f = translation({p.offset[0] * 0.0625f, p.offset[1] * 0.0625f, p.offset[2] * 0.0625f});
-    if (p.rotation[2] != 0.0f) f = mul(f, rotZ(p.rotation[2]));
-    if (p.rotation[1] != 0.0f) f = mul(f, rotY(p.rotation[1]));
-    if (p.rotation[0] != 0.0f) f = mul(f, rotX(p.rotation[0]));
-    if (p.scale[0] != 1.0f || p.scale[1] != 1.0f || p.scale[2] != 1.0f) f = mul(f, scaling({p.scale[0], p.scale[1], p.scale[2]}));
+    const auto turn = [](float angle, Real& s, Real& c) {
+        s = 0, c = 1;
+        if (angle != 0.0f) s = std::sin(static_cast<Real>(angle)), c = std::cos(static_cast<Real>(angle));
+    };
+    Real sx, cx, sy, cy, sz, cz;
+    turn(p.rotation[0], sx, cx);
+    turn(p.rotation[1], sy, cy);
+    turn(p.rotation[2], sz, cz);
+    const Real kx = static_cast<Real>(p.scale[0]), ky = static_cast<Real>(p.scale[1]), kz = static_cast<Real>(p.scale[2]);
+    Xf f{Xf::Unset{}};
+    f.m[0][0] = cz * cy * kx, f.m[0][1] = (cz * sy * sx - sz * cx) * ky, f.m[0][2] = (cz * sy * cx + sz * sx) * kz;
+    f.m[1][0] = sz * cy * kx, f.m[1][1] = (sz * sy * sx + cz * cx) * ky, f.m[1][2] = (sz * sy * cx - cz * sx) * kz;
+    f.m[2][0] = -sy * kx, f.m[2][1] = cy * sx * ky, f.m[2][2] = cy * cx * kz;
+    f.t = {p.offset[0] * 0.0625f, p.offset[1] * 0.0625f, p.offset[2] * 0.0625f};
     return f;
 }
 
@@ -269,7 +304,8 @@ inline float rotlerp(float a, float from, float to) {
     if (f >= kPi) f -= 2.0f * kPi;
     return from + a * f;
 }
-inline void collect(const EntityPart& part, const Xf& parent, const Xf& toWorld, const std::array<bool, 7>& parts, std::vector<Vertex>& out) {
+// The triangles of a part and all in it, `parent` being where its parent stands in the world. Every face is 6 corners in the order 0 1 2, 0 2 3 (kFaces).
+inline void collect(const EntityPart& part, const Xf& parent, const std::array<bool, 7>& parts, std::vector<Vertex>& out) {
     using namespace std::string_view_literals;  // (compared by length first: a crowd's parts come here thousands of times a frame)
     const std::string_view name = part.name;
     if (!parts[1] && name == "jacket"sv) return;
@@ -278,8 +314,7 @@ inline void collect(const EntityPart& part, const Xf& parent, const Xf& toWorld,
     if (!parts[4] && name == "left_pants"sv) return;
     if (!parts[5] && name == "right_pants"sv) return;
     if (!parts[6] && name == "hat"sv) return;
-    const Xf here = mul(parent, partTransform(part));
-    const Xf full = mul(toWorld, here);
+    const Xf full = mul(parent, partTransform(part));
     constexpr Real k16th = static_cast<Real>(1.0 / 16.0);
     float m[3][3], t[3] = {static_cast<float>(full.t.x), static_cast<float>(full.t.y), static_cast<float>(full.t.z)};  // (from sixteenths of a block)
     for (int i = 0; i < 3; ++i)
@@ -308,7 +343,10 @@ inline void collect(const EntityPart& part, const Xf& parent, const Xf& toWorld,
         to[0] = v[0], to[1] = v[1], to[2] = v[2], to[3] = v[0], to[4] = v[2], to[5] = v[3];
         at += 6;
     }
-    for (const EntityPart& child : part.children) collect(child, here, toWorld, parts, out);
+    for (const EntityPart& child : part.children) collect(child, full, parts, out);
 }
+inline void collect(const EntityPart& part, const Xf& parent, const Xf& toWorld, const std::array<bool, 7>& parts, std::vector<Vertex>& out) { collect(part, mul(toWorld, parent), parts, out); }
+// Set to 1 by a renderer all of whose draws are such faces: the Wii then sends each as one quad of 4 corners (gx_gl.cpp). The shaders have no such uniform, so it does nothing elsewhere.
+inline constexpr char kFaces[] = "uFaces";
 
 }  // namespace falcon::entity_draw

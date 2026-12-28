@@ -1,3 +1,4 @@
+#include "falcon/assets/data_packs.hpp"
 #include "falcon/game/world_customize_screens.hpp"
 
 #include "falcon/ui/gui_graphics.hpp"
@@ -260,22 +261,18 @@ void NewWorldPacksScreen::addOptions() {
     std::vector<fs::path> packs = settings_.dataPacks;  // (Re-Create: the old world's own)
     std::error_code ec;
     const fs::path folder = services_.gameDir / "datapacks";
-    for (const auto& entry : fs::directory_iterator(folder, ec)) {
-        std::error_code none;
-        if (fs::exists(entry.path() / "pack.mcmeta", none) && std::find(packs.begin(), packs.end(), entry.path()) == packs.end()) packs.push_back(entry.path());
+    for (const fs::path& pack : datapacks::discover(folder)) {
+        if (std::find(packs.begin(), packs.end(), pack) == packs.end()) packs.push_back(pack);
     }
-    if (packs.empty()) addHeader("Put data packs (folders) in " + utf8FromPath(folder));
+    if (packs.empty()) addHeader("Put data packs (.zip or folders) in " + utf8FromPath(folder));
     for (const fs::path& pack : packs) {
         const bool on = std::find(settings_.dataPacks.begin(), settings_.dataPacks.end(), pack) != settings_.dataPacks.end();
         auto toggle = makeToggle(utf8FromPath(pack.filename()), on, kBigWidth, [this, pack](bool now) {
             std::erase(settings_.dataPacks, pack);
             if (now) settings_.dataPacks.push_back(pack);
         });
-        const nlohmann::json meta = readJson(pack / "pack.mcmeta");
-        if (meta.is_object() && meta.contains("pack") && meta["pack"].is_object()) {
-            const nlohmann::json about = meta["pack"].value("description", nlohmann::json());
-            toggle->tooltip = about.is_string() ? about.get<std::string>() : about.is_object() ? about.value("text", std::string()) : std::string();
-        }
+        const datapacks::PackInfo info = datapacks::inspect(pack);
+        toggle->tooltip = info.problem.empty() ? info.description : info.description + "\n" + info.problem;
         addBig(std::move(toggle));
     }
 }

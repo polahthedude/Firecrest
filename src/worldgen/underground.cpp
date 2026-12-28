@@ -2,6 +2,10 @@
 #include "falcon/worldgen/underground.hpp"
 #include "falcon/util/console.hpp"
 
+#include "falcon/assets/data_packs.hpp"
+#include "falcon/util/log.hpp"
+#include "falcon/worldgen/biome.hpp"
+#include "falcon/worldgen/json_tree.hpp"
 #include "falcon/worldgen/java_math.hpp"
 #include "falcon/worldgen/overworld_generator.hpp"
 #include "falcon/worldgen/random.hpp"
@@ -22,9 +26,6 @@ namespace {
 
 constexpr float kPi = 3.14159265358979f;
 constexpr int kSeaLevel = 63;
-// WorldCarver.carveEllipsoid's height: from one above the bottom (exclusive, so the lowest cell carved is y -62) to 7 below the top.
-constexpr int kCarveMinY = -64 + 1;
-constexpr int kCarveMaxY = -64 + 384 - 1 - 7;
 constexpr int kMaxY = 319;  // (the old ore blobs)
 constexpr int kTunnelRange = (4 * 2 - 1) * 16;  // CaveWorldCarver: the longest tunnel, 112 blocks
 
@@ -45,6 +46,135 @@ float wobble(RandomSource& r, float scale) {
     const float b = r.nextFloat();
     const float c = r.nextFloat();
     return (a - b) * c * scale;
+}
+
+// The number providers the carvers' files use (FloatProvider, IntProvider, HeightProvider), with the game's draws.
+struct FloatValue {
+    enum class Kind { Constant, Uniform, Trapezoid, ClampedNormal } kind = Kind::Constant;
+    float a = 0.0f, b = 0.0f, c = 0.0f, d = 0.0f;
+    [[nodiscard]] float sample(RandomSource& r) const {
+        switch (kind) {
+            case Kind::Constant: return a;
+            case Kind::Uniform: return r.nextFloat() * (b - a) + a;
+            case Kind::Trapezoid: {  // a..b, plateau c
+                const float range = b - a, side = (range - c) / 2.0f;
+                const float first = r.nextFloat() * (range - side);
+                return a + first + r.nextFloat() * side;
+            }
+            case Kind::ClampedNormal: {  // mean a, deviation b, c..d (MarsagliaPolarGaussian's first of two)
+                double u, v, q;
+                do {
+                    u = 2.0 * r.nextDouble() - 1.0;
+                    v = 2.0 * r.nextDouble() - 1.0;
+                    q = u * u + v * v;
+                } while (q >= 1.0 || q == 0.0);
+                return std::clamp(a + static_cast<float>(u * std::sqrt(-2.0 * std::log(q) / q)) * b, c, d);
+            }
+        }
+        return a;
+    }
+};
+
+float numberOf(const JsonValue& js, const char* key, float fallback) {
+    float f = fallback;
+    if (const JsonValue* v = js.find(key)) (void)v->toFloat(f);
+    return f;
+}
+std::string typeName(const JsonValue& js) {
+    const JsonValue* t = js.find("type");
+    if (t == nullptr) return {};
+    return t->text.rfind("minecraft:", 0) == 0 ? t->text.substr(10) : t->text;
+}
+
+FloatValue floatValue(const JsonValue* v, float fallback) {
+    FloatValue p;
+    p.a = fallback;
+    if (v == nullptr) return p;
+    if (v->isNumber()) {
+        (void)v->toFloat(p.a);
+        return p;
+    }
+    const std::string type = typeName(*v);
+    if (type == "uniform") {
+        p = {FloatValue::Kind::Uniform, numberOf(*v, "min_inclusive", 0), numberOf(*v, "max_exclusive", 0)};
+    } else if (type == "trapezoid") {
+        p = {FloatValue::Kind::Trapezoid, numberOf(*v, "min", 0), numberOf(*v, "max", 0), numberOf(*v, "plateau", 0)};
+    } else if (type == "clamped_normal") {
+        p = {FloatValue::Kind::ClampedNormal, numberOf(*v, "mean", 0), numberOf(*v, "deviation", 0), numberOf(*v, "min", 0), numberOf(*v, "max", 0)};
+    } else {
+        p.a = numberOf(*v, "value", fallback);
+    }
+    return p;
+}
+
+// count: an int, or uniform / biased_to_bottom / very_biased_to_bottom.
+struct CountValue {
+    int kind = 0, lo = 0, hi = 0;
+    [[nodiscard]] int sample(RandomSource& r) const {
+        if (kind == 0 || hi < lo) return lo;
+        const int n = hi - lo + 1;
+        if (kind == 1) return lo + r.nextInt(n);
+        if (kind == 2) return lo + r.nextInt(r.nextInt(n) + 1);
+        return lo + r.nextInt(r.nextInt(r.nextInt(n) + 1) + 1);
+    }
+};
+CountValue countValue(const JsonValue* v) {
+    CountValue p;
+    if (v == nullptr) return p;
+    if (v->isNumber()) {
+        (void)v->toInt(p.lo);
+        return p;
+    }
+    const std::string type = typeName(*v);
+    p.kind = type == "uniform" ? 1 : type == "biased_to_bottom" ? 2 : type == "very_biased_to_bottom" ? 3 : 0;
+    p.lo = static_cast<int>(numberOf(*v, p.kind == 0 ? "value" : "min_inclusive", 0));
+    p.hi = static_cast<int>(numberOf(*v, "max_inclusive", 0));
+    return p;
+}
+
+// HeightProvider, its anchors against the generator's own range.
+struct HeightValue {
+    int kind = 0;  // 0 constant, 1 uniform, 2 trapezoid, 3 biased to bottom, 4 very biased to bottom
+    int lo = 0, hi = 0, plateau = 0;  // (plateau: the biased ones' "inner")
+    [[nodiscard]] int sample(RandomSource& r) const {
+        const auto between = [&r](int a, int b) { return a >= b ? a : r.nextIntBetweenInclusive(a, b); };
+        if (kind == 0 || lo > hi) return lo;
+        if (kind >= 3) {
+            if (hi - lo - plateau + 1 <= 0) return lo;
+            if (kind == 3) {
+                const int first = r.nextInt(hi - lo - plateau + 1);
+                return r.nextInt(first + plateau) + lo;
+            }
+            const int first = between(lo + plateau, hi);
+            const int second = between(lo, first - 1);
+            return between(lo, second - 1 + plateau);
+        }
+        const int range = hi - lo;
+        if (kind == 1 || plateau >= range) return r.nextIntBetweenInclusive(lo, hi);
+        const int side = (range - plateau) / 2;
+        const int first = r.nextIntBetweenInclusive(0, range - side);
+        return lo + first + r.nextIntBetweenInclusive(0, side);
+    }
+};
+HeightValue heightValue(const JsonValue* v, int minY, int height) {
+    const auto anchor = [&](const JsonValue* a) {
+        if (a == nullptr) return 0;
+        if (a->find("above_bottom")) return minY + static_cast<int>(numberOf(*a, "above_bottom", 0));
+        if (a->find("below_top")) return minY + height - 1 - static_cast<int>(numberOf(*a, "below_top", 0));
+        return static_cast<int>(numberOf(*a, "absolute", 0));
+    };
+    HeightValue h;
+    if (v == nullptr) return h;
+    const std::string type = typeName(*v);
+    if (type.empty()) {
+        h.lo = anchor(v);
+        return h;
+    }
+    h.lo = anchor(v->find("min_inclusive"));
+    h.hi = anchor(v->find("max_inclusive"));
+    h.kind = type == "uniform" ? 1 : type == "trapezoid" ? 2 : type == "biased_to_bottom" ? 3 : type == "very_biased_to_bottom" ? 4 : 0;
+    h.plateau = static_cast<int>(h.kind == 2 ? numberOf(*v, "plateau", 0) : numberOf(*v, "inner", 1));
+    return h;
 }
 
 // A small generator for the ore veins: each vein has its own, so any chunk can work out any vein it needs without playing the others first.
@@ -69,6 +199,96 @@ std::uint64_t mix(std::uint64_t a, std::uint64_t b) {
 }
 
 }  // namespace
+
+struct Underground::Carver {
+    bool canyon = false;
+    float probability = 0.0f;
+    HeightValue y;
+    FloatValue thickness;
+    // cave
+    CountValue count;
+    FloatValue horizontal, vertical, startVertical, floorLevel, roomVertical;
+    bool weirdThickness = false;
+    // canyon
+    FloatValue rotation, distance, yScale, horizontalFactor;
+    int widthSmoothness = 1;
+    float verticalDefault = 1.0f, verticalCentre = 0.0f;
+};
+
+struct Underground::Config {
+    std::vector<Carver> carvers;
+    std::vector<std::vector<int>> lists;  // the carvers of a biome, as indices into carvers (-1: one that could not be read; it keeps its place)
+    std::vector<std::uint8_t> ofBiome;    // by biome id: an index into lists
+    int only = -1;                        // >= 0: every biome the world has uses this list, so none is looked up
+    const OverworldGenerator* generator = nullptr;
+    int minY = 0, height = 0;             // the generator's range
+};
+
+void Underground::load(const OverworldGenerator& generator) const {
+    auto config = std::make_shared<Config>();
+    config->generator = &generator;
+    config->minY = generator.router().settings().minY;
+    config->height = std::min(generator.router().settings().height, kHeight);
+    std::vector<std::string> names;
+    const auto carverOf = [&](const std::string& name) -> int {
+        const auto found = std::find(names.begin(), names.end(), name);
+        if (found != names.end()) return static_cast<int>(found - names.begin());
+        JsonValue js;
+        std::string error;
+        const std::string_view file = name.rfind("minecraft:", 0) == 0 ? std::string_view(name).substr(10) : std::string_view(name);
+        if (!parseJsonFile(datapacks::in(generator.worldgenDir() / "carver", file), js, error)) {
+            falcon::log::line("carver %s: %s\n", name.c_str(), error.c_str());
+            return -1;
+        }
+        Carver c;
+        const std::string type = typeName(js);
+        c.canyon = type == "canyon";
+        c.probability = type == "cave" || c.canyon ? numberOf(js, "probability", 0) : 0.0f;  // (a type this does not know cuts nothing)
+        c.y = heightValue(js.find("y"), generator.router().settings().fullMinY, generator.router().settings().fullHeight);
+        if (!c.canyon) {
+            c.count = countValue(js.find("count"));
+            c.thickness = floatValue(js.find("thickness"), 0);
+            const JsonValue* weird = js.find("weird_thickness_bias");
+            c.weirdThickness = weird != nullptr && weird->boolean;
+            c.horizontal = floatValue(js.find("horizontal_radius_multiplier"), 1);
+            c.vertical = floatValue(js.find("vertical_radius_multiplier"), 1);
+            c.startVertical = floatValue(js.find("start_vertical_radius_multiplier"), 1);
+            c.roomVertical = floatValue(js.find("room_vertical_radius_multiplier"), 1);
+            c.floorLevel = floatValue(js.find("floor_level"), 0);
+        } else {
+            c.rotation = floatValue(js.find("vertical_rotation"), 0);
+            const JsonValue empty;
+            const JsonValue* found2 = js.find("shape");
+            const JsonValue& shape = found2 != nullptr ? *found2 : empty;
+            c.distance = floatValue(shape.find("distance_factor"), 1);
+            c.thickness = floatValue(shape.find("thickness"), 0);
+            c.yScale = floatValue(shape.find("y_scale"), 1);
+            c.horizontalFactor = floatValue(shape.find("horizontal_radius_factor"), 1);
+            c.widthSmoothness = std::max(1, static_cast<int>(numberOf(shape, "width_smoothness", 1)));
+            c.verticalDefault = numberOf(shape, "vertical_radius_default_factor", 1);
+            c.verticalCentre = numberOf(shape, "vertical_radius_center_factor", 0);
+        }
+        names.push_back(name);
+        config->carvers.push_back(c);
+        return static_cast<int>(names.size()) - 1;
+    };
+    const BiomeRegistry& biomes = generator.biomes();
+    std::vector<std::vector<std::string>> named;
+    config->ofBiome.assign(biomes.size(), 0);
+    for (const BiomeId id : generator.biomeSource().possibleBiomes()) {
+        const std::vector<std::string>& list = biomes.info(id).carvers;
+        auto found = std::find(named.begin(), named.end(), list);
+        if (found == named.end()) {
+            named.push_back(list);
+            config->lists.emplace_back();
+            for (const std::string& name : list) config->lists.back().push_back(carverOf(name));
+            found = named.end() - 1;
+        }
+        config->ofBiome[id] = static_cast<std::uint8_t>(found - named.begin());
+    }
+    if (config->lists.size() == 1) config->only = 0;
+    config_ = std::move(config);
+}
 
 struct Underground::Context {
     std::vector<Block>& blocks;
@@ -101,12 +321,14 @@ struct Underground::SourcePlan {
         Shape room{};
         std::vector<Tunnel> tunnels;
     };
+    struct Canyon {
+        int distance = 0;
+        float thickness = 0.0f;
+        std::vector<Step> steps;
+        std::vector<float> widthFactors;  // (one a layer of the world)
+    };
     std::vector<Cave> caves;
-    bool hasCanyon = false;
-    int canyonDistance = 0;
-    float canyonThickness = 0.0f;
-    std::vector<Step> canyonSteps;
-    std::vector<float> canyonWidthFactors;  // (kHeight of them, only in a plan with a canyon: few have one)
+    std::vector<Canyon> canyons;  // (few plans have one)
 };
 
 // The plans of the chunks that were asked for lately, shared by the threads that make chunks. The oldest are dropped when a part is full; a dropped one is only made again.
@@ -171,8 +393,9 @@ std::shared_ptr<const Underground::SourcePlan> Underground::makePlan(int sourceX
     LegacyRandomSource random(0);
 
     // CaveWorldCarver.createTunnel: a random walk that carves an ellipsoid at most steps, and may split in two once.
-    std::function<void(Plan::Tunnel&, std::int64_t, double, double, double, double, double, float, float, float, int, int)> tunnel;
-    tunnel = [&](Plan::Tunnel& out, std::int64_t tunnelSeed, double x, double y, double z, double hMul, double vMul, float thickness, float yaw, float pitch, int step, int distance) {
+    std::function<void(Plan::Tunnel&, std::int64_t, double, double, double, double, double, float, float, float, int, int, double)> tunnel;
+    tunnel = [&](Plan::Tunnel& out, std::int64_t tunnelSeed, double x, double y, double z, double hMul, double vMul, float thickness, float yaw, float pitch, int step, int distance,
+                 double yScale) {
         out.distance = distance;
         out.thickness = thickness;
         LegacyRandomSource r(tunnelSeed);
@@ -181,7 +404,7 @@ std::shared_ptr<const Underground::SourcePlan> Underground::makePlan(int sourceX
         float f = 0.0f, g = 0.0f;
         for (int j = step; j < distance; ++j) {
             const double d = 1.5 + static_cast<double>(mthSin(static_cast<float>(j) * kPi / static_cast<float>(distance)) * thickness);
-            const double e = d;  // (the game's y scale is 1 for every tunnel here)
+            const double e = d * yScale;
             const float h = mthCos(pitch);
             x += static_cast<double>(mthCos(yaw) * h);
             y += static_cast<double>(mthSin(pitch));
@@ -200,8 +423,8 @@ std::shared_ptr<const Underground::SourcePlan> Underground::makePlan(int sourceX
                 const std::int64_t seedB = r.nextLong();
                 const float thicknessB = r.nextFloat() * 0.5f + 0.5f;
                 out.children.resize(2);
-                tunnel(out.children[0], seedA, x, y, z, hMul, vMul, thicknessA, yaw - kPi / 2.0f, pitch / 3.0f, j, distance);
-                tunnel(out.children[1], seedB, x, y, z, hMul, vMul, thicknessB, yaw + kPi / 2.0f, pitch / 3.0f, j, distance);
+                tunnel(out.children[0], seedA, x, y, z, hMul, vMul, thicknessA, yaw - kPi / 2.0f, pitch / 3.0f, j, distance, 1.0);
+                tunnel(out.children[1], seedB, x, y, z, hMul, vMul, thicknessB, yaw + kPi / 2.0f, pitch / 3.0f, j, distance, 1.0);
                 out.steps.shrink_to_fit();
                 return;
             }
@@ -211,90 +434,87 @@ std::shared_ptr<const Underground::SourcePlan> Underground::makePlan(int sourceX
         out.steps.shrink_to_fit();  // (the plans are kept: the room doubling left is a third of them)
     };
 
-    struct CaveSettings {
-        float probability;
-        int maxY;
-    };
-    // cave.json and cave_extra_underground.json, then canyon.json (below).
-    static constexpr CaveSettings kCaves[2] = {{0.15f, 180}, {0.07f, 47}};
-    for (int index = 0; index < 2; ++index) {
-        setLargeFeatureSeed(random, seed_ + index, sourceX, sourceZ);
-        if (!(random.nextFloat() <= kCaves[index].probability)) continue;
-        // count: very_biased_to_bottom 0..14 = nextInt(nextInt(nextInt(15) + 1) + 1)
-        const int count = random.nextInt(random.nextInt(random.nextInt(15) + 1) + 1);
-        for (int k = 0; k < count; ++k) {
-            Plan::Cave cave;
-            const double x = sourceX * 16 + random.nextInt(16);
-            const double y = static_cast<double>(kMinY + 8 + random.nextInt(kCaves[index].maxY - (kMinY + 8) + 1));
-            const double z = sourceZ * 16 + random.nextInt(16);
-            const double hMul = uniformFloat(random, 0.7f, 1.4f);
-            const double vMul = uniformFloat(random, 0.8f, 1.3f);
-            cave.floorLevel = uniformFloat(random, -1.0f, -0.4f);
-            int tunnels = 1;
-            if (random.nextInt(4) == 0) {  // a round room first, then a few more tunnels
-                const double roomVertical = uniformFloat(random, 0.1f, 0.9f);
-                const float roomRadius = 1.0f + random.nextFloat() * 6.0f;
-                const double d = 1.5 + static_cast<double>(mthSin(1.5707963705062866f) * roomRadius);
-                cave.hasRoom = true;
-                cave.room = {x + 1.0, y, z, d, d * roomVertical};
-                tunnels += random.nextInt(4);
-            }
-            cave.tunnels.resize(static_cast<std::size_t>(tunnels));
-            for (int p = 0; p < tunnels; ++p) {
-                const float yaw = random.nextFloat() * (kPi * 2.0f);
-                const float pitch = (random.nextFloat() - 0.5f) / 4.0f;
-                // getThickness: trapezoid(0, 3, plateau 1), and one tunnel in ten is much fatter (weird_thickness_bias)
-                const float t1 = random.nextFloat() * 2.0f;
-                float thickness = t1 + random.nextFloat();
-                if (random.nextInt(10) == 0) {
-                    const float a = random.nextFloat();
-                    const float b = random.nextFloat();
-                    thickness *= a * b * 3.0f + 1.0f;
+    // The carvers of the biome at this chunk's corner (NoiseBasedChunkGenerator.applyCarvers), each with a seed of its own by its place in the list.
+    const Config& config = *config_;
+    const int list = config.only >= 0 ? config.only : config.ofBiome[config.generator->biomeSource().noiseBiome(sourceX * 4, 0, sourceZ * 4)];
+    if (list >= static_cast<int>(config.lists.size())) return plan;
+    const std::vector<int>& carvers = config.lists[static_cast<std::size_t>(list)];
+    for (std::size_t index = 0; index < carvers.size(); ++index) {
+        if (carvers[index] < 0) continue;
+        const Carver& carver = config.carvers[static_cast<std::size_t>(carvers[index])];
+        setLargeFeatureSeed(random, seed_ + static_cast<std::int64_t>(index), sourceX, sourceZ);
+        if (!(random.nextFloat() <= carver.probability)) continue;
+        if (!carver.canyon) {
+            const int count = carver.count.sample(random);
+            for (int k = 0; k < count; ++k) {
+                Plan::Cave cave;
+                const double x = sourceX * 16 + random.nextInt(16);
+                const double y = static_cast<double>(carver.y.sample(random));
+                const double z = sourceZ * 16 + random.nextInt(16);
+                const double hMul = carver.horizontal.sample(random);
+                const double vMul = carver.vertical.sample(random);
+                const double startVertical = carver.startVertical.sample(random);
+                cave.floorLevel = carver.floorLevel.sample(random);
+                int tunnels = 1;
+                if (random.nextInt(4) == 0) {  // a round room first, then a few more tunnels
+                    const double roomVertical = carver.roomVertical.sample(random);
+                    const float roomRadius = 1.0f + random.nextFloat() * 6.0f;
+                    const double d = 1.5 + static_cast<double>(mthSin(1.5707963705062866f) * roomRadius);
+                    cave.hasRoom = true;
+                    cave.room = {x + 1.0, y, z, d, d * roomVertical};
+                    tunnels += random.nextInt(4);
                 }
-                const int distance = kTunnelRange - random.nextInt(kTunnelRange / 4);
-                const std::int64_t tunnelSeed = random.nextLong();
-                tunnel(cave.tunnels[static_cast<std::size_t>(p)], tunnelSeed, x, y, z, hMul, vMul, thickness, yaw, pitch, 0, distance);
+                cave.tunnels.resize(static_cast<std::size_t>(tunnels));
+                for (int p = 0; p < tunnels; ++p) {
+                    const float yaw = random.nextFloat() * (kPi * 2.0f);
+                    const float pitch = (random.nextFloat() - 0.5f) / 4.0f;
+                    float thickness = carver.thickness.sample(random);
+                    if (carver.weirdThickness && random.nextInt(10) == 0) {  // one tunnel in ten is much fatter
+                        const float a = random.nextFloat();
+                        const float b = random.nextFloat();
+                        thickness *= a * b * 3.0f + 1.0f;
+                    }
+                    const int distance = kTunnelRange - random.nextInt(kTunnelRange / 4);
+                    const std::int64_t tunnelSeed = random.nextLong();
+                    tunnel(cave.tunnels[static_cast<std::size_t>(p)], tunnelSeed, x, y, z, hMul, vMul, thickness, yaw, pitch, 0, distance, startVertical);
+                }
+                plan->caves.push_back(std::move(cave));
             }
-            plan->caves.push_back(std::move(cave));
+            continue;
         }
-    }
-
-    // CanyonWorldCarver (canyon.json): one long, tall, narrow cut with its walls of uneven width, rarely.
-    setLargeFeatureSeed(random, seed_ + 2, sourceX, sourceZ);
-    if (!(random.nextFloat() <= 0.01f)) return plan;
-    const double x = sourceX * 16 + random.nextInt(16);
-    const double y = static_cast<double>(10 + random.nextInt(67 - 10 + 1));
-    const double z = sourceZ * 16 + random.nextInt(16);
-    const float yaw = random.nextFloat() * (kPi * 2.0f);
-    const float pitch0 = uniformFloat(random, -0.125f, 0.125f);
-    const float t1 = random.nextFloat() * 4.0f;  // thickness: trapezoid(0, 6, plateau 2)
-    const float thickness = t1 + random.nextFloat() * 2.0f;
-    const int distance = static_cast<int>(static_cast<float>(kTunnelRange) * uniformFloat(random, 0.75f, 1.0f));
-    {
+        // CanyonWorldCarver: one long, tall, narrow cut with its walls of uneven width.
+        const double x = sourceX * 16 + random.nextInt(16);
+        const double y = static_cast<double>(carver.y.sample(random));
+        const double z = sourceZ * 16 + random.nextInt(16);
+        const float yaw = random.nextFloat() * (kPi * 2.0f);
+        const float pitch0 = carver.rotation.sample(random);
+        const double yScale = carver.yScale.sample(random);
+        const float thickness = carver.thickness.sample(random);
+        const int distance = static_cast<int>(static_cast<float>(kTunnelRange) * carver.distance.sample(random));
         const std::int64_t canyonSeed = random.nextLong();
         LegacyRandomSource r(canyonSeed);
-        // initWidthFactors: the squared width of each layer, changing every third layer or so
+        Plan::Canyon canyon;
+        // initWidthFactors: the squared width of each layer, changing every few layers
         float factor = 1.0f;
-        plan->canyonWidthFactors.resize(kHeight);
-        for (int i = 0; i < kHeight; ++i) {
-            if (i == 0 || r.nextInt(3) == 0) {
+        canyon.widthFactors.resize(static_cast<std::size_t>(config.height));
+        for (int i = 0; i < config.height; ++i) {
+            if (i == 0 || r.nextInt(carver.widthSmoothness) == 0) {
                 const float a = r.nextFloat();
                 factor = 1.0f + a * r.nextFloat();
             }
-            plan->canyonWidthFactors[static_cast<std::size_t>(i)] = factor * factor;
+            canyon.widthFactors[static_cast<std::size_t>(i)] = factor * factor;
         }
-        plan->hasCanyon = true;
-        plan->canyonDistance = distance;
-        plan->canyonThickness = thickness;
+        canyon.distance = distance;
+        canyon.thickness = thickness;
         float f = 0.0f, g = 0.0f, pitch = pitch0, yawNow = yaw;
         double px = x, py = y, pz = z;
         for (int step = 0; step < distance; ++step) {
             double hr = 1.5 + static_cast<double>(mthSin(static_cast<float>(step) * kPi / static_cast<float>(distance)) * thickness);
-            double vr = hr * 3.0;  // y_scale 3
-            hr *= static_cast<double>(uniformFloat(r, 0.75f, 1.0f));
-            // updateVerticalRadius: widest in the middle of the canyon
+            double vr = hr * yScale;
+            hr *= static_cast<double>(carver.horizontalFactor.sample(r));
+            // updateVerticalRadius: the middle of the canyon weighs apart from its ends
             const float mid = 1.0f - std::abs(0.5f - static_cast<float>(step) / static_cast<float>(distance)) * 2.0f;
-            vr = static_cast<double>(1.0f + 0.0f * mid) * vr * static_cast<double>(uniformFloat(r, 0.75f, 1.0f));
+            vr = static_cast<double>(carver.verticalDefault + carver.verticalCentre * mid) * vr * static_cast<double>(uniformFloat(r, 0.75f, 1.0f));
             const float h = mthCos(pitch);
             const float p = mthSin(pitch);
             px += static_cast<double>(mthCos(yawNow) * h);
@@ -308,9 +528,10 @@ std::shared_ptr<const Underground::SourcePlan> Underground::makePlan(int sourceX
             g += wobble(r, 2.0f);
             f += wobble(r, 4.0f);
             if (r.nextInt(4) == 0) continue;
-            plan->canyonSteps.push_back({{px, py, pz, hr, vr}, step});
+            canyon.steps.push_back({{px, py, pz, hr, vr}, step});
         }
-        plan->canyonSteps.shrink_to_fit();
+        canyon.steps.shrink_to_fit();
+        plan->canyons.push_back(std::move(canyon));
     }
     return plan;
 }
@@ -321,18 +542,20 @@ void Underground::carveEllipsoid(CarveMask& mask, int minX, int minZ, double x, 
     const int midX = minX + 8, midZ = minZ + 8;
     if (std::abs(x - midX) > 16.0 + hr * 2.0 || std::abs(z - midZ) > 16.0 + hr * 2.0) return;
     const int x0 = std::max(javaFloor(x - hr) - minX - 1, 0), x1 = std::min(javaFloor(x + hr) - minX, 15);
-    const int y0 = std::max(javaFloor(y - vr) - 1, kCarveMinY), y1 = std::min(javaFloor(y + vr) + 1, kCarveMaxY);
+    // From one above the bottom (exclusive, so the lowest cell carved is one higher again) to 7 below the top.
+    const int bottom = config_->minY + 1, top = config_->minY + config_->height - 1 - 7;
+    const int y0 = std::max(javaFloor(y - vr) - 1, bottom), y1 = std::min(javaFloor(y + vr) + 1, top);
     const int z0 = std::max(javaFloor(z - hr) - minZ - 1, 0), z1 = std::min(javaFloor(z + hr) - minZ, 15);
     if (y1 <= y0) return;
-    std::array<double, static_cast<std::size_t>(kCarveMaxY - kCarveMinY + 1)> layers;  // (each layer's dy once: a division and a conversion a cell are slow on the Wii)
-    for (int wy = y1; wy > y0; --wy) layers[static_cast<std::size_t>(wy - kCarveMinY)] = (wy - 0.5 - y) / vr;
+    std::array<double, static_cast<std::size_t>(kHeight)> layers;  // (each layer's dy once: a division and a conversion a cell are slow on the Wii)
+    for (int wy = y1; wy > y0; --wy) layers[static_cast<std::size_t>(wy - bottom)] = (wy - 0.5 - y) / vr;
     for (int lx = x0; lx <= x1; ++lx) {
         const double dx = (minX + lx + 0.5 - x) / hr;
         for (int lz = z0; lz <= z1; ++lz) {
             const double dz = (minZ + lz + 0.5 - z) / hr;
             if (dx * dx + dz * dz >= 1.0) continue;
             for (int wy = y1; wy > y0; --wy) {
-                if (skip(dx, layers[static_cast<std::size_t>(wy - kCarveMinY)], dz, wy)) continue;
+                if (skip(dx, layers[static_cast<std::size_t>(wy - bottom)], dz, wy)) continue;
                 mask.set(lx, wy, lz);
             }
         }
@@ -366,13 +589,15 @@ void Underground::carveFrom(CarveMask& mask, int minX, int minZ, int sourceX, in
         for (const SourcePlan::Tunnel& tunnel : cave.tunnels) run(tunnel);
     }
 
-    if (!plan->hasCanyon) return;
-    const std::vector<float>& widthFactors = plan->canyonWidthFactors;
-    for (const SourcePlan::Step& s : plan->canyonSteps) {
-        if (!canReach(s.x, s.z, s.j, plan->canyonDistance, plan->canyonThickness)) return;
-        carveEllipsoid(mask, minX, minZ, s.x, s.y, s.z, s.hr, s.vr, [&widthFactors](double dx, double dy, double dz, int wy) {
-            return (dx * dx + dz * dz) * static_cast<double>(widthFactors[static_cast<std::size_t>(wy - kMinY - 1)]) + dy * dy / 6.0 >= 1.0;
-        });
+    for (const SourcePlan::Canyon& canyon : plan->canyons) {
+        const std::vector<float>& widthFactors = canyon.widthFactors;
+        const int floor = config_->minY + 1;
+        for (const SourcePlan::Step& s : canyon.steps) {
+            if (!canReach(s.x, s.z, s.j, canyon.distance, canyon.thickness)) break;
+            carveEllipsoid(mask, minX, minZ, s.x, s.y, s.z, s.hr, s.vr, [&widthFactors, floor](double dx, double dy, double dz, int wy) {
+                return (dx * dx + dz * dz) * static_cast<double>(widthFactors[static_cast<std::size_t>(wy - floor)]) + dy * dy / 6.0 >= 1.0;
+            });
+        }
     }
 }
 
@@ -522,6 +747,11 @@ void Underground::carve(CarveMask& mask, int chunkX, int chunkZ) const {
 }
 
 void Underground::attach(OverworldGenerator& generator, std::shared_ptr<const Underground> keep) const {
+    load(generator);
+    if (config_->carvers.empty() && !withOres_) {  // (the End: no biome has any)
+        generator.setCarver(nullptr);
+        return generator.setChunkStage(nullptr);
+    }
     generator.setCarver([this, keep](CarveMask& mask, int chunkX, int chunkZ) { carve(mask, chunkX, chunkZ); });
     if (!withOres_) return generator.setChunkStage(nullptr);
     generator.setChunkStage([this, keep, &generator](std::vector<Block>& blocks, int chunkX, int chunkZ) {

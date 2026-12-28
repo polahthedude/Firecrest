@@ -262,6 +262,7 @@ struct CommandRunner {
                     }
                     ok = found && inRange(pair.substr(eq + 1), score);
                 }
+                if (!ok) return false;
                 continue;  // (scores takes no !)
             } else if (key == "advancements") {  // {id=true|false, id={criterion=true|false}}: only the player has any
                 if (!isPlayer) return false;
@@ -297,6 +298,7 @@ struct CommandRunner {
                     }
                     at = end < inner.size() && inner[end] == ',' ? end + 1 : end;
                 }
+                if (!ok) return false;
                 continue;  // (advancements takes no !)
             } else if (key == "predicate") {
                 const auto predicate = dataArgument("predicate", value);

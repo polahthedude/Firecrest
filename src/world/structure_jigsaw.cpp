@@ -1,6 +1,7 @@
 // Jigsaw structures (JigsawStructure, JigsawPlacement, the pool elements): villages, outposts, camps, trail ruins, ancient cities,
 // trial chambers (docs/horizon-parity-gaps.md §1.5). Horizon is a behaviour reference only (LGPL).
 
+#include "falcon/assets/data_packs.hpp"
 #include "structure_jigsaw.hpp"
 
 #include <cstdio>
@@ -62,6 +63,25 @@ std::vector<JigsawBlock> jigsawsOf(const StructureSystem::Impl& s, const Structu
     return out;
 }
 
+// CornerConstraint.test: every predicate's corner count within its range.
+bool cornersFit(const PoolElement& element, const BoundingBox& box, StructureContext& context) {
+    for (const PoolElement::Corners& k : element.corners) {
+        int found = 0;
+        for (const int y : {box.minY - k.padding, box.maxY + k.padding}) {
+            const bool top = y == box.maxY + k.padding && box.minY - k.padding != y;
+            if ((top ? 2 : 1) != (k.checked & (top ? 2 : 1))) continue;
+            for (const int x : {box.minX - k.padding, box.maxX + k.padding}) {
+                for (const int z : {box.minZ - k.padding, box.maxZ + k.padding}) {
+                    const float d = context.finalDensity(x, y, z);
+                    found += d >= k.min && d <= k.max ? 1 : 0;
+                }
+            }
+        }
+        if (found < k.required || found > k.atMost) return false;
+    }
+    return true;
+}
+
 std::shared_ptr<const PoolElement> elementOf(const StructureSystem::Impl& s, const JsonValue& v, int inheritedRigid) {
     auto e = std::make_shared<PoolElement>();
     const std::string type = v.find("element_type") ? stripNs(v.find("element_type")->text) : std::string();
@@ -86,6 +106,24 @@ std::shared_ptr<const PoolElement> elementOf(const StructureSystem::Impl& s, con
         static const bool lowMemory = std::getenv("FALCON_LOW_MEM") != nullptr;
         if (lowMemory) e->tmpl.reset();  // (a pool's templates are a village's few MB; planning needs only the size and the jigsaw blocks)
         e->processors = s.processors(v.find("processors"));
+        if (const JsonValue* list = v.find("corner_constraint"); list != nullptr && list->isArray()) {
+            for (const JsonValue& c : list->items) {
+                PoolElement::Corners k;
+                const JsonValue* range = c.find("acceptable_density");
+                const JsonValue* needed = c.find("required_corners");
+                if (range == nullptr || needed == nullptr) continue;
+                if (const JsonValue* x = range->find("min_inclusive")) (void)x->toFloat(k.min);
+                if (const JsonValue* x = range->find("max_inclusive")) (void)x->toFloat(k.max);
+                std::int32_t n = 0;
+                if (needed->toInt(n)) k.required = k.atMost = n;  // (InclusiveRange's codec: one number is both ends)
+                if (const JsonValue* x = needed->find("min_inclusive"); x != nullptr && x->toInt(n)) k.required = n;
+                if (const JsonValue* x = needed->find("max_inclusive"); x != nullptr && x->toInt(n)) k.atMost = n;
+                if (const JsonValue* x = c.find("padding"); x != nullptr && x->toInt(n)) k.padding = n;
+                if (const JsonValue* x = c.find("corners")) k.checked = x->text == "bottom" ? 1 : x->text == "top" ? 2 : 3;
+                // ponytail: density_function is taken to be the dimension's final_density, the only one the game's and these packs' pools name.
+                e->corners.push_back(k);
+            }
+        }
         if (const JsonValue* o = v.find("override_liquid_settings")) e->waterlogOverride = o->text == "apply_waterlogging" ? 1 : o->text == "ignore_waterlogging" ? 0 : -1;
     } else if (type == "feature_pool_element") {
         e->kind = PoolElement::Kind::Feature;
@@ -113,7 +151,7 @@ std::shared_ptr<const Pool> poolNamed(const StructureSystem::Impl& s, const std:
     JsonValue v;
     std::string err;
     const std::string path = name.substr(name.find(':') + 1);
-    if (worldgen::parseJsonFile(s.dataDir / "data" / name.substr(0, name.find(':')) / "worldgen" / "template_pool" / (path + ".json"), v, err)) {
+    if (worldgen::parseJsonFile(datapacks::in(s.dataDir / "data" / name.substr(0, name.find(':')) / "worldgen" / "template_pool", path), v, err)) {
         pool = std::make_shared<Pool>();
         if (const JsonValue* list = v.find("elements"); list && list->isArray()) {
             for (const JsonValue& entry : list->items) {
@@ -367,7 +405,7 @@ struct Layout {
                             const int size = std::max(expandTo + 1, targetBox.maxY - targetBox.minY);
                             targetBox.maxY = std::max(targetBox.maxY, targetBox.minY + size);
                         }
-                        if (!childFree->fits(targetBox)) continue;
+                        if (!cornersFit(*target, targetBox, context) || !childFree->fits(targetBox)) continue;
                         childFree->removed.push_back(targetBox);
                         const int targetGround = targetRigid ? srcGround - deltaY : 1;
                         int junctionY = 0;
@@ -490,6 +528,7 @@ bool jigsawStructure(const StructureSystem::Impl& s, const StructureSystem::Impl
     center->position[1] += dy;
     center->box = center->box.moved(0, dy, 0);
     if ((j.paddingBottom != 0 || j.paddingTop != 0) && (center->box.minY < context.minY + j.paddingBottom || center->box.maxY > context.maxY - 1 - j.paddingTop)) return false;
+    if (!cornersFit(*element, center->box, context)) return false;
     const int cy = bottom + local[1];
     stub = {cx, cy, cz};
     // (the structure's biome at the stub is checked before the rest is laid out: a start in another biome costs only its first piece)

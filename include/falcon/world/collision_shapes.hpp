@@ -79,6 +79,8 @@ public:
     void boxes(std::vector<Aabb>& out) const;
     // The smallest box around the filled cells, in block space (empty shape: all zero).
     [[nodiscard]] Aabb bounds() const;
+    // How far off its block's middle the shape may stand, chosen by the position (bamboo, dripstone: blockOffset); 0 for nearly all.
+    [[nodiscard]] double maxOffset() const { return offset_ / 1000.0; }
     // The same shape moved off its block by a fraction (a block a piston is sliding): collide and intersects follow it; it counts as large.
     [[nodiscard]] VoxelShape shifted(double x, double y, double z) const {
         VoxelShape s = *this;
@@ -98,6 +100,7 @@ private:
     std::size_t bitBase_ = 0;              // bit index of cell (0,0,0)
     int n_[3] = {0, 0, 0};
     std::uint8_t flags_ = kEmpty;
+    std::uint16_t offset_ = 0;
     double shift_[3] = {0.0, 0.0, 0.0};
 };
 
@@ -151,7 +154,7 @@ private:
         std::uint32_t bitBase = 0;    // bit index into bits_ of the first cell (cells are ordered (x * ny + y) * nz + z)
         std::uint8_t n[3] = {0, 0, 0};
         std::uint8_t flags = 1;
-        std::uint16_t reserved = 0;
+        std::uint16_t reserved = 0;  // VoxelShape::maxOffset in thousandths (set after loading)
     };
     struct Special {  // a block with a bounce or fall reduction
         std::uint16_t firstState = 0;

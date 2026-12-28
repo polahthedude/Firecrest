@@ -1,3 +1,4 @@
+#include "falcon/assets/data_packs.hpp"
 #include "falcon/assets/snbt.hpp"
 #include "falcon/game/game_session.hpp"
 
@@ -6,6 +7,7 @@
 #include "falcon/util/text_util.hpp"
 #include "falcon/util/log.hpp"
 
+#include <sstream>
 #include <nlohmann/json.hpp>
 
 #include <climits>
@@ -255,7 +257,7 @@ const std::vector<std::string>& GameSession::bannerPatternTag(const std::string&
     if (const auto it = bannerPatternTags_.find(tag); it != bannerPatternTags_.end()) return it->second;
     std::vector<std::string> out;
     bannerPatternTags_[tag];  // (a tag naming itself ends here)
-    std::ifstream in(dataRoot_ / "data" / "minecraft" / "tags" / "banner_pattern" / (tag + ".json"));
+    std::istringstream in = datapacks::open(dataRoot_ / "data" / "minecraft" / "tags" / "banner_pattern" / (tag + ".json"));
     const nlohmann::json doc = nlohmann::json::parse(in, nullptr, false);
     if (doc.is_object() && doc.contains("values") && doc["values"].is_array()) {
         for (const nlohmann::json& v : doc["values"]) {

@@ -27,6 +27,7 @@ struct LevelInfo {
     // Whether Falcon made this world (Create New World leaves its own note in level.dat). A world made by
     // the reference game has real terrain in region files that Falcon cannot read: it can only show a generated stand-in.
     bool madeByFalcon = false;
+    bool neighbours = false;  // made since 0.26.0: a chunk's features see what the ones beside it put there (WorldPipeline::create)
     bool bonusChest = false;  // WorldGenSettings.bonus_chest: a chest of starting things by the spawn when the world is first played
     bool remote = false;  // not a world of this computer: the session plays on a server (nothing is generated or saved)
 };

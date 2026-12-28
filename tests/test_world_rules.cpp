@@ -804,7 +804,7 @@ void test_rails_real(const BlockRegistry& blocks) {
     in.spawnMobs = in.spawnMonsters = false;
     for (int t = 0; t < 100; ++t) mobs.tick(in);
     const Mob* c = mobs.find(id);
-    CHECK(c != nullptr && c->x > 5.0 && c->x < 10.0 && std::abs(c->z - 12.5) < 0.01 && std::abs(c->y - 61.0) < 0.01);
+    CHECK(c != nullptr && c->x > 5.0 && c->x < 10.0 && std::abs(c->z - 12.5) < 0.01 && std::abs(c->y - 61.0625) < 0.01);
     // A furnace minecart given coal by a player to its west sets off east by itself, and keeps going on its fuel.
     Mob* furnace = mobs.spawn("furnace_minecart", 2.5, 61.0625, 12.5, true);
     CHECK(furnace != nullptr);
@@ -815,6 +815,73 @@ void test_rails_real(const BlockRegistry& blocks) {
     for (int t = 0; t < 40; ++t) mobs.tick(in);
     const Mob* f = mobs.find(fid);
     CHECK(f != nullptr && f->x > 6.0 && f->vx > 0.1 && f->cartFuel == 3560);
+    // Carts on a rail and what they meet, tick by tick as in the game (26.4.1, 2026-12-28): a pig is picked up, a golem is shoved and stops the
+    // cart, a cart with goods stops at what stands there, two carts share their speed.
+    struct Seen {
+        int tick, who;
+        double x, y, z;
+    };
+    struct Meeting {
+        const char *name, *first, *second;
+        double vx, x, y, z;
+        std::vector<Seen> seen;
+    };
+    const Meeting meetings[] = {
+        {"cart at pig", "minecart", "pig", 0.3, 3.5, 0.0625, 0.5,
+         {{5, 0, 1.88470, 0.06250, 0.50000}, {5, 1, 3.50000, 0.00000, 0.50000}, {8, 0, 2.53322, 0.06250, 0.50000}, {8, 1, 2.53322, 0.25000, 0.50000}, {12, 0, 3.20447, 0.06250, 0.50000}, {12, 1, 3.20447, 0.25000, 0.50000}}},
+        {"cart at golem", "minecart", "iron_golem", 0.3, 3.5, 0.0625, 0.5,
+         {{5, 0, 1.88470, 0.06250, 0.50000}, {5, 1, 3.50000, 0.00000, 0.50000}, {8, 0, 2.43730, 0.06250, 0.50000}, {8, 1, 3.66951, 0.00000, 0.50000}, {12, 0, 2.43730, 0.06250, 0.50000}, {12, 1, 3.71575, 0.00000, 0.50000}}},
+        {"pig in cart", "minecart", "pig", 0.0, 0.8, 0.0625, 0.6,
+         {{3, 0, 0.35296, 0.06250, 0.50000}, {3, 1, 0.83466, 0.00000, 0.61100}, {5, 0, 0.10815, 0.06250, 0.50000}, {5, 1, 0.10815, 0.25000, 0.50000}, {8, 0, -0.19744, 0.06250, 0.50000}, {8, 1, -0.19744, 0.25000, 0.50000}}},
+        {"golem in cart", "minecart", "iron_golem", 0.0, 0.8, 0.0625, 0.6,
+         {{3, 0, 0.35296, 0.06250, 0.50000}, {3, 1, 0.83466, 0.00000, 0.61100}, {5, 0, -0.01527, 0.06250, 0.50000}, {5, 1, 0.99391, 0.00000, 0.64090}, {8, 0, -1.01685, 0.06250, 0.50000}, {8, 1, 1.20430, 0.00000, 0.67018}}},
+        {"chest cart at pig", "chest_minecart", "pig", 0.3, 3.5, 0.0625, 0.5,
+         {{5, 0, 1.98507, 0.06250, 0.50000}, {5, 1, 3.50000, 0.00000, 0.50000}, {8, 0, 2.56000, 0.06250, 0.50000}, {8, 1, 3.50000, 0.00000, 0.50000}, {12, 0, 2.56000, 0.06250, 0.50000}, {12, 1, 3.50000, 0.00000, 0.50000}}},
+        {"chest at cart", "chest_minecart", "minecart", 0.3, 3.5, 0.0625, 0.5,
+         {{5, 0, 1.98507, 0.06250, 0.50000}, {5, 1, 3.50000, 0.06250, 0.50000}, {7, 0, 2.52000, 0.06250, 0.50000}, {7, 1, 3.55000, 0.06250, 0.50000}, {8, 0, 2.46046, 0.06250, 0.50000}, {8, 1, 3.60627, 0.06250, 0.50000}, {12, 0, 2.23106, 0.06250, 0.50000}, {12, 1, 3.80232, 0.06250, 0.50000}}},
+        {"furnace at cart", "furnace_minecart", "chest_minecart", 0.3, 3.5, 0.0625, 0.5,
+         {{5, 0, 1.50000, 0.06250, 0.50000}, {5, 1, 3.50000, 0.06250, 0.50000}, {8, 0, 2.09571, 0.06250, 0.50000}, {8, 1, 3.50000, 0.06250, 0.50000}, {12, 0, 2.74623, 0.06250, 0.50000}, {12, 1, 4.17540, 0.06250, 0.50000}}},
+    };
+    Level line;  // (x from 13 to 23 has the rail, as x -3 to 7 there)
+    for (int cx = 0; cx < 3; ++cx) line.putChunk({cx, 0}, std::make_shared<Chunk>());
+    for (int x = 0; x < 48; ++x) {
+        for (int z = 0; z < 16; ++z) line.setBlock(x, 60, z, stone);
+    }
+    for (int x = 13; x <= 23; ++x) line.setBlock(x, 61, 8, rail);
+    for (int x = 13; x <= 23; ++x) rails::placed([&](int bx, int by, int bz) { return line.block(bx, by, bz); }, blocks, x, 61, 8, [&](int bx, int by, int bz, Block b) { line.setBlock(bx, by, bz, b); });
+    const bool print = std::getenv("FALCON_PUSH_TRACE") != nullptr;
+    for (const Meeting& w : meetings) {
+        Mobs two(MobsHost{}, 11);
+        MobTick at2 = in;
+        at2.level = &line;
+        at2.player = {200.5, 61.0, 200.5};
+        at2.renderDistance = 32;
+        int ids[2] = {0, 0};
+        for (int i = 0; i < 2; ++i) {
+            Mob* m = i == 0 ? two.spawn(w.first, 16.5, 61.0625, 8.5, true) : two.spawn(w.second, 16.0 + w.x, 61.0 + w.y, 8.0 + w.z, true);
+            CHECK(m != nullptr);
+            if (m == nullptr) return;
+            m->yaw = m->yawo = 0.0f;
+            m->growth = 0;
+            m->fitSize();
+            m->celebrating = 1000000;  // (it stands and does nothing of its own)
+            if (i == 0) m->vx = w.vx;
+            ids[i] = m->id;
+        }
+        for (int t = 1; t <= 12; ++t) {
+            two.tick(at2);
+            const Mob* m[2] = {two.find(ids[0]), two.find(ids[1])};
+            CHECK(m[0] != nullptr && m[1] != nullptr);
+            if (m[0] == nullptr || m[1] == nullptr) break;
+            if (print) std::printf("T%d|rail %s|%.5f %.5f %.5f v %.5f|%.5f %.5f %.5f v %.5f%s\n", t, w.name, m[0]->x - 16.0, m[0]->y - 61.0, m[0]->z - 8.0, m[0]->vx, m[1]->x - 16.0, m[1]->y - 61.0, m[1]->z - 8.0, m[1]->vx, m[1]->vehicle != 0 ? " riding" : "");
+            for (const Seen& s : w.seen) {
+                if (s.tick != t) continue;
+                const bool right = std::abs(m[s.who]->x - 16.0 - s.x) < 2.0e-3 && std::abs(m[s.who]->y - 61.0 - s.y) < 2.0e-3 && std::abs(m[s.who]->z - 8.0 - s.z) < 2.0e-3;
+                if (!right) std::printf("rail %s, tick %d, %d: %.5f %.5f %.5f, not %.5f %.5f %.5f\n", w.name, t, s.who, m[s.who]->x - 16.0, m[s.who]->y - 61.0, m[s.who]->z - 8.0, s.x, s.y, s.z);
+                CHECK(right);
+            }
+        }
+    }
 }
 
 // LivingEntity.pushEntities: two cows in one spot drift apart; a collision rule that forbids it keeps them together.
@@ -1933,6 +2000,7 @@ void test_mob_gaps(const BlockRegistry& blocks) {
     std::printf("  axolotl: %d fish left, hunts again in %d\n", fish, sea.find(ia)->huntWait);
     CHECK(fish == 0 && sea.find(ia)->huntWait > 2300 && helped == 0);
     int dead = 0;
+    for (int t = 0; t < 200 && !sea.find(ia)->inWater; ++t) sea.tick(in);  // (it plays dead in water only, and may have leapt out after the fish)
     for (int i = 0; i < 60 && dead == 0; ++i) {
         sea.find(ia)->health = 14.0f;
         sea.find(ia)->invulnerable = 0;

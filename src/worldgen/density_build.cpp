@@ -8,6 +8,7 @@
 // transparent; blend_alpha = 1.0, blend_offset = 0.0 and an absent beardifier = 0.0 (a world without old chunks or
 // structures). Structurally identical nodes are shared, so a function that several others use is computed once.
 
+#include "falcon/assets/data_packs.hpp"
 #include "falcon/worldgen/java_math.hpp"
 #include "density_internal.hpp"
 
@@ -34,7 +35,7 @@ std::string_view stripNs(std::string_view s) {
 bool expensive(Op op) {
     switch (op) {
         case Op::Noise: case Op::ShiftA: case Op::ShiftB: case Op::Shift: case Op::BlendedNoise: case Op::Spline:
-        case Op::FindTopSurface: case Op::Interpolated:
+        case Op::FindTopSurface: case Op::Interpolated: case Op::Warp:
             return true;
         default:
             return false;
@@ -125,6 +126,14 @@ struct DensityGraphBuilder::Impl {
         Node n;
         n.op = op;
         n.a = a;
+        return add(n);
+    }
+
+    int reciprocal(int a) {
+        Node n;
+        n.op = Op::DivCL;
+        n.a = a;
+        n.f0 = 1.0f;
         return add(n);
     }
 
@@ -261,7 +270,6 @@ int DensityGraphBuilder::Impl::splineMulti(const JsonValue& v, std::vector<int>&
         const JsonValue* value = p.find("value");
         if (!value) return fail("spline point: 'value' missing");
         if (!splineValue(*value, sp, coords)) return -1;
-        if (!local.empty() && !(local.back().location < sp.location)) return fail("spline: points must be sorted by location");
         local.push_back(sp);
     }
     const int first = static_cast<int>(data->points.size());
@@ -271,7 +279,6 @@ int DensityGraphBuilder::Impl::splineMulti(const JsonValue& v, std::vector<int>&
 }
 
 int DensityGraphBuilder::Impl::fromRef(std::string_view ref) {
-    if (ref.substr(0, kNs.size()) != kNs && ref.find(':') != std::string_view::npos) return fail("density function '" + std::string(ref) + "': only the minecraft namespace is supported");
     const std::string name(stripNs(ref));
     const auto cached = refCache.find(name);
     if (cached != refCache.end()) return cached->second;
@@ -279,7 +286,7 @@ int DensityGraphBuilder::Impl::fromRef(std::string_view ref) {
     JsonValue json;
     std::string err;
     int id = -1;
-    if (!parseJsonFile(dfDir / (name + ".json"), json, err)) {
+    if (!parseJsonFile(datapacks::in(dfDir, name), json, err)) {
         fail(err);
     } else {
         id = fromValue(json);
@@ -323,16 +330,61 @@ int DensityGraphBuilder::Impl::fromObject(const JsonValue& j, std::string_view t
         return binary(op, l, r);
     }
     if (type == "abs" || type == "square" || type == "cube" || type == "half_negative" || type == "quarter_negative" || type == "squeeze" ||
-        type == "negate") {
+        type == "negate" || type == "sqrt" || type == "log" || type == "sign") {
         const int a = child(j, "input", w);
         if (a < 0) return -1;
         const Op op = type == "abs" ? Op::Abs : type == "square" ? Op::Square : type == "cube" ? Op::Cube : type == "half_negative" ? Op::HalfNegative
-                      : type == "quarter_negative" ? Op::QuarterNegative : type == "squeeze" ? Op::Squeeze : Op::Negate;
+                      : type == "quarter_negative" ? Op::QuarterNegative : type == "squeeze" ? Op::Squeeze
+                      : type == "sqrt" ? Op::Sqrt : type == "log" ? Op::Log : type == "sign" ? Op::Sign : Op::Negate;
         return unary(op, a);
+    }
+    if (type == "reciprocal") {
+        const int a = child(j, "input", w);
+        return a < 0 ? -1 : reciprocal(a);
+    }
+    if (type == "pow") {
+        const int a = child(j, "base", w);
+        if (a < 0) return -1;
+        const int b = child(j, "exponent", w);
+        if (b < 0) return -1;
+        // PowFunction.compileConstExponent: these are worked out without a power
+        const float most = !isConst(a) && isConst(b) ? std::fabs(constValue(b)) : 0.0f;
+        if (most == 0.5f || most == 1.0f || most == 2.0f || most == 3.0f) {
+            const int x = most == 0.5f ? unary(Op::Sqrt, a) : most == 1.0f ? a : unary(most == 2.0f ? Op::Square : Op::Cube, a);
+            return constValue(b) >= 0.0f ? x : reciprocal(x);
+        }
+        Node n;
+        n.op = Op::Pow;
+        n.a = a;
+        n.b = b;
+        return add(n);
+    }
+    if (type == "floor" || type == "round" || type == "ceil" || type == "truncate") {
+        Node n;
+        n.op = Op::Round;
+        n.a = child(j, "input", w);
+        if (n.a < 0) return -1;
+        n.b = j.find("multiple") ? child(j, "multiple", w) : constant(1.0f);
+        if (n.b < 0) return -1;
+        n.i0 = type == "floor" ? 0 : type == "round" ? 1 : type == "ceil" ? 2 : 3;
+        return add(n);
+    }
+    if (type == "domain_warp") {
+        Node n;
+        n.op = Op::Warp;
+        n.i0 = child(j, "input", w);
+        if (n.i0 < 0) return -1;
+        n.a = j.find("offset_x") ? child(j, "offset_x", w) : constant(0.0f);
+        if (n.a < 0) return -1;
+        n.b = j.find("offset_y") ? child(j, "offset_y", w) : constant(0.0f);
+        if (n.b < 0) return -1;
+        n.c = j.find("offset_z") ? child(j, "offset_z", w) : constant(0.0f);
+        if (n.c < 0) return -1;
+        return add(n);
     }
     if (type == "constant") {
         float f = 0.0f;
-        return floatField(j, "argument", f, w) ? constant(f) : -1;
+        return floatField(j, j.find("value") ? "value" : "argument", f, w) ? constant(f) : -1;  // (26.4 writes "value")
     }
     if (type == "cache" || type == "blend_density") return child(j, "input", w);
     if (type == "blend_alpha") return constant(1.0f);
@@ -447,7 +499,9 @@ int DensityGraphBuilder::Impl::fromObject(const JsonValue& j, std::string_view t
             return -1;
         }
         if (const JsonValue* tiling = j.find("tiling")) {
-            if (!tiling->isString() || stripNs(tiling->text) != "clamp_to_edge") return fail("gradient: only the clamp_to_edge tiling is supported");
+            const std::string_view kind = tiling->isString() ? std::string_view(tiling->text) : std::string_view();
+            if (kind != "clamp_to_edge" && kind != "repeat" && kind != "mirrored_repeat") return fail("gradient: bad 'tiling'");
+            n.d0 = kind == "repeat" ? 1.0 : kind == "mirrored_repeat" ? 2.0 : 0.0;
         }
         if (from == to) return fail("gradient: from_coordinate equals to_coordinate");
         n.i1 = from;
@@ -615,7 +669,7 @@ void planVisit(const GraphData& g, RootPlan& plan, std::vector<char>& seen, int 
     seen[static_cast<std::size_t>(id)] = 1;
     const Node& n = g.nodes[static_cast<std::size_t>(id)];
     if (n.op == Op::Constant) return;
-    if (!isElementwise(n)) {
+    if (!isElementwise(n) && !(plan.wide && splitsWide(n))) {
         plan.region.push_back(id);
         if (n.op == Op::Interpolated) plan.interps.push_back(id);
         return;
@@ -669,6 +723,21 @@ std::unique_ptr<DensityGraph> DensityGraphBuilder::build() {
         g.costs[i] = cost;
     }
     for (RootPlan& plan : g.plans) describeCells(g, plan);
+    // (a data pack's, as a rule: the game's own ask for one noise a block at the most, or can be made by cells)
+    for (const RootPlan& plan : g.plans) {
+        RootPlan wide;
+        wide.root = plan.root, wide.wide = true;
+        std::vector<char> seen(g.nodes.size(), 0);
+        planVisit(g, wide, seen, plan.root);
+        const auto noises = std::count_if(wide.region.begin(), wide.region.end(), [&](int id) {
+            const Node& n = g.nodes[static_cast<std::size_t>(id)];
+            return n.op == Op::Noise && n.i1 == 0 && (n.axes & kAxisY) != 0;
+        });
+        if (plan.cells || noises < 2) wide = RootPlan{};
+        wide.slotOf.assign(wide.root < 0 ? 0 : g.nodes.size(), -1);
+        for (const int id : wide.region) wide.slotOf[static_cast<std::size_t>(id)] = wide.slotCount++;
+        g.widePlans.push_back(std::move(wide));
+    }
 
     g.id = g_nextGraphId.fetch_add(1);
     auto graph = std::unique_ptr<DensityGraph>(new DensityGraph());

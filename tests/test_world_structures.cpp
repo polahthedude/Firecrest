@@ -3,7 +3,9 @@
 #include "falcon/world/block_support.hpp"
 #include "falcon/world/block_registry.hpp"
 #include "falcon/world/chunk.hpp"
+#include "falcon/world/old_names.hpp"
 #include "falcon/world/structures.hpp"
+#include "falcon/assets/snbt.hpp"
 #include "falcon/world/world_pipeline.hpp"
 #include "falcon/worldgen/overworld_generator.hpp"
 
@@ -41,7 +43,43 @@ int testStructureLoot(const std::filesystem::path& dataDir, const std::filesyste
             for (int i = 0; same && i < 256; ++i) same = draft->at(i & 15, y, i >> 4) == terrain->at(i & 15, y, i >> 4);
         }
         check(same && draft->biomes && draft->light, "is not the terrain", "draft");
-        check(pipeline->draft(44, 40) == nullptr, "made a terrain nobody has", "draft");
+        check(pipeline->draft(46, 40) == nullptr, "made a terrain nobody has", "draft");
+    }
+    {   // the runs see what the ones before them put there, and a chunk is the same whichever way the world was walked; a world from before that has its own
+        int differ = 0, older = 0, across = 0;
+        const auto there = WorldPipeline::create(*generator, blocks, dataDir, cacheDir, 12345, error);
+        const auto back = WorldPipeline::create(*generator, blocks, dataDir, cacheDir, 12345, error);
+        const auto old = WorldPipeline::create(*generator, blocks, dataDir, cacheDir, 12345, error, false);
+        std::map<std::pair<int, int>, std::shared_ptr<Chunk>> made;
+        worldgen::ChunkExtras extras;
+        constexpr int kSide = 7;
+        for (int i = 0; i < kSide * kSide; ++i) made[{i % kSide - 3, i / kSide - 3}] = there->generate(i % kSide - 3, i / kSide - 3, extras);
+        for (int i = kSide * kSide - 1; i >= 0; --i) {
+            const int cx = i / kSide - 3, cz = i % kSide - 3;
+            const auto again = back->generate(cx, cz, extras), before = old->generate(cx, cz, extras);
+            for (int y = kMinY; y < kMaxY; ++y) {
+                for (int k = 0; k < 256; ++k) {
+                    const Block b = made[{cx, cz}]->at(k & 15, y, k >> 4);
+                    differ += again->at(k & 15, y, k >> 4) != b, older += before->at(k & 15, y, k >> 4) != b;
+                }
+            }
+        }
+        for (int cx = -4; cx < 4; ++cx) {
+            for (int cz = -4; cz < 4; ++cz) {
+                int seen = 0;
+                for (int i = 0; i < 9; ++i) {
+                    const int x = cx + i % 3 - 1, z = cz + i / 3 - 1;
+                    if (i == 4) continue;
+                    if (runSees(cx, cz, x, z) && runSees(x, z, cx, cz)) ++across;  // (two that wait for each other)
+                    seen += runSees(cx, cz, x, z) || runSees(x, z, cx, cz) ? 1 : 0;
+                }
+                across += seen != (runTurn(cx, cz) == 1 || runTurn(cx, cz) == 2 ? 4 : 8);
+            }
+        }
+        std::printf("  features seeing their neighbours: %d blocks differ by the way walked, %d from an older world's\n", differ, older);
+        check(differ == 0, "a chunk depends on the way", "neighbours");
+        check(older > 0, "the same as in an older world", "neighbours");
+        check(across == 0, "the order of the runs", "neighbours");
     }
     // (the tag an eye of ender looks for first: from the middle of the world, where every ring is farther than a structure start is looked up)
     for (const char* name : {"#minecraft:eye_of_ender_located", "#minecraft:village", "minecraft:shipwreck", "minecraft:buried_treasure", "minecraft:trail_ruins"}) {
@@ -83,6 +121,8 @@ int testStructureLoot(const std::filesystem::path& dataDir, const std::filesyste
     }
     // Only the rings' nearest draws have their biomes searched: the same stronghold as the nearest of all 128.
     GeneratorStructureContext context(*generator);
+    // (the hashes below are of runs that do not see each other, a world's from before 0.26.0; falcon_worldgen_digest has both)
+    const auto plain = WorldPipeline::create(*generator, blocks, dataDir, cacheDir, 12345, error, false);
     {  // Finished chunks (terrain, features, structures), hashed: speedups must not change them. If a change is meant to change the world, check it
        // some other way, then put the new hash here.
         std::uint64_t h = 1469598103934665603ull;
@@ -91,7 +131,7 @@ int testStructureLoot(const std::filesystem::path& dataDir, const std::filesyste
         for (int cz = 40; cz < 50; ++cz) {
             for (int cx = -30; cx < -20; ++cx) {
                 worldgen::ChunkExtras extras;
-                const auto chunk = pipeline->generate(cx, cz, extras);
+                const auto chunk = plain->generate(cx, cz, extras);
                 const auto is = [&](int i, int y, const char* end) { return blocks.type(chunk->at(i & 15, y, i >> 4)).name.ends_with(end); };
                 for (int y = kMinY; y < kMaxY; ++y)
                     for (int i = 0; i < 256; ++i) {
@@ -105,6 +145,21 @@ int testStructureLoot(const std::filesystem::path& dataDir, const std::filesyste
         std::printf("  100 finished chunks hash to %016llx, %d budding amethyst, %d trunks cut by leaves\n", static_cast<unsigned long long>(h), amethyst, cut);
         check(amethyst > 0 && h == 0x9cee3243682a9a0bull, "the blocks are not as before", "100 finished chunks");
     }
+    {  // structure files of older versions: their blocks, signs, banners and items by today's names
+        check(currentBlockText("chain[axis=y]") == "iron_chain[axis=y]" && currentBlockText("grass") == "short_grass" && currentBlockText("grass_block[snowy=false]") == "grass_block[snowy=false]" &&
+                  currentBlockText("cauldron[level=3]") == "water_cauldron[level=3]" && currentBlockText("cauldron[level=0]") == "cauldron[level=0]",
+              "an old block has not today's name", "old block names");
+        NbtTag old = *parseSnbt("{Text1:'{\"text\":\"Hi\"}',Text2:'',Color:\"red\",Patterns:[{Pattern:\"mr\",Color:9}],Items:[{Slot:0b,id:\"minecraft:stick\",Count:3b}]}");
+        upgradeBlockEntity(old);
+        const NbtTag* front = old.get("front_text");
+        check(front != nullptr && front->get("messages")->items.size() == 4 && front->getString("color") == "red" && old.get("Text1") == nullptr &&
+                  old.get("patterns")->items.at(0).getString("pattern") == "minecraft:rhombus" && old.get("patterns")->items.at(0).getString("color") == "cyan" &&
+                  old.get("Items")->items.at(0).getInt("count") == 3,
+              "an old sign, banner or chest is not read", "old block entities");
+        const NbtTag merged = mergedNbt(*parseSnbt("{a:{b:1,c:2},d:3}"), *parseSnbt("{\"a\":{\"b\":4},\"e\":{\"id\":\"minecraft:husk\"}}"));
+        check(merged.get("a")->getInt("b") == 4 && merged.get("a")->getInt("c") == 2 && merged.getInt("d") == 3 && merged.get("e")->getString("id") == "minecraft:husk",
+              "a structure rule's data is not put over the file's", "block entity data over another");
+    }
     // Two mineshafts over one chunk: the order the game saved them in (seed 12345, chunks 206,-138 and -3,12 and 66,48).
     check(startOrder({{201, -138}, {204, -139}}) == std::vector<std::size_t>{0, 1} && startOrder({{204, -139}, {201, -138}}) == std::vector<std::size_t>{1, 0} &&
               startOrder({{-3, 10}, {-1, 14}}) == std::vector<std::size_t>{1, 0} && startOrder({{65, 49}, {69, 47}}) == std::vector<std::size_t>{0, 1},
@@ -113,7 +168,7 @@ int testStructureLoot(const std::filesystem::path& dataDir, const std::filesyste
        // that cross, clay pools and moss. A new hash needs that comparison again (Falcon --compare-reference).
         std::uint64_t h = 1469598103934665603ull;
         for (const auto& [cx, cz] : {std::pair{-97, 25}, std::pair{-88, 22}, std::pair{66, 48}, std::pair{206, -138}, std::pair{-9, 12}, std::pair{3, 6}}) {
-            const auto chunk = pipeline->featuresAlone(cx, cz);
+            const auto chunk = plain->featuresAlone(cx, cz);
             for (int y = kMinY; y < kMaxY; ++y)
                 for (int i = 0; i < 256; ++i) h = (h ^ static_cast<std::uint64_t>(chunk->at(i & 15, y, i >> 4))) * 1099511628211ull;
         }
@@ -121,7 +176,7 @@ int testStructureLoot(const std::filesystem::path& dataDir, const std::filesyste
         check(h == 0xb05e750b0fccc927ull, "the blocks are not the game's", "6 chunks with their features alone");
         h = 1469598103934665603ull;  // the Ice Caves, the same way: crevasses, icicles, crystals, ores
         for (const auto& [cx, cz] : {std::pair{42, 42}, std::pair{45, 45}, std::pair{48, 48}}) {
-            const auto chunk = pipeline->featuresAlone(cx, cz);
+            const auto chunk = plain->featuresAlone(cx, cz);
             for (int y = kMinY; y < kMaxY; ++y)
                 for (int i = 0; i < 256; ++i) h = (h ^ static_cast<std::uint64_t>(chunk->at(i & 15, y, i >> 4))) * 1099511628211ull;
         }
@@ -129,7 +184,7 @@ int testStructureLoot(const std::filesystem::path& dataDir, const std::filesyste
         check(h == 0x3186502977e3d087ull, "the blocks are not the game's", "3 Ice Caves chunks");
         h = 1469598103934665603ull;  // the pale garden and a grove beside it, the same way: moss carpets up the trunks, emeralds
         for (const auto& [cx, cz] : {std::pair{6, -38}, std::pair{12, -38}, std::pair{12, -29}, std::pair{24, -26}}) {
-            const auto chunk = pipeline->featuresAlone(cx, cz);
+            const auto chunk = plain->featuresAlone(cx, cz);
             for (int y = kMinY; y < kMaxY; ++y)
                 for (int i = 0; i < 256; ++i) h = (h ^ static_cast<std::uint64_t>(chunk->at(i & 15, y, i >> 4))) * 1099511628211ull;
         }
@@ -141,7 +196,7 @@ int testStructureLoot(const std::filesystem::path& dataDir, const std::filesyste
         for (int cz = (hut->z >> 4) - 1; cz <= (hut->z >> 4) + 1; ++cz) {
             for (int cx = (hut->x >> 4) - 1; cx <= (hut->x >> 4) + 1; ++cx) {
                 worldgen::ChunkExtras extras;
-                (void)pipeline->generate(cx, cz, extras);
+                (void)plain->generate(cx, cz, extras);
                 for (const auto& l : extras.loot) {
                     if (l.entity) who.insert(l.entity->getString("id"));
                 }
@@ -155,7 +210,7 @@ int testStructureLoot(const std::filesystem::path& dataDir, const std::filesyste
         for (int cz = (city->z >> 4) - 3; cz <= (city->z >> 4) + 3; ++cz) {
             for (int cx = (city->x >> 4) - 3; cx <= (city->x >> 4) + 3; ++cx) {
                 worldgen::ChunkExtras extras;
-                const auto chunk = pipeline->generate(cx, cz, extras);
+                const auto chunk = plain->generate(cx, cz, extras);
                 for (int y = kMinY; y < 0; ++y) {
                     for (int i = 0; i < 256; ++i) {
                         const Block b = chunk->at(i & 15, y, i >> 4);

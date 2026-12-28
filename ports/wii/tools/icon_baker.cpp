@@ -3,6 +3,7 @@
 #include "falcon/assets/resource_manager.hpp"
 #include "falcon/game/creative_tabs.hpp"
 #include "falcon/render/block_models.hpp"
+#include "falcon/render/icon_cache.hpp"
 #include "falcon/render/item_icons.hpp"
 #include "falcon/world/block_registry.hpp"
 #include "falcon/world/item_registry.hpp"
@@ -19,7 +20,8 @@ void put32(std::vector<unsigned char>& out, std::uint32_t v) {
 }
 }  // namespace
 
-BakedIcons bakeIcons(const std::filesystem::path& root, const std::filesystem::path& cache, const std::map<std::string, Image>& extra) {
+BakedIcons bakeIcons(const std::filesystem::path& root, const std::filesystem::path& cache, const std::map<std::string, Image>& extra,
+                     const ResourceManager::PackList& packs) {
     constexpr int kSize = 32;  // (ItemIcons::kMaxSize on the Wii: 16 * its GUI scale of 2)
     BakedIcons result;
     std::string error;
@@ -40,17 +42,12 @@ BakedIcons bakeIcons(const std::filesystem::path& root, const std::filesystem::p
         result.error = "creative tabs: " + error;
         return result;
     }
-    ResourceManager resources(root / "assets");
+    ResourceManager resources(root / "assets", packs);
     resources.setDataRoot(root);  // (entity-models.json: chests, beds, signs are drawn from the game's entity models)
     BlockModels models(resources, *blocks);
     ItemIcons icons(models);
 
-    std::vector<ItemStack> stacks;
-    for (const CreativeTab& tab : tabs->tabs()) stacks.push_back(tab.icon);
-    for (const CreativeTab& tab : tabs->tabs()) {
-        for (const CreativeEntry& e : tab.entries) stacks.push_back(e.stack);
-    }
-    for (std::size_t id = 1; id < items->size(); ++id) stacks.emplace_back(static_cast<Item>(id));
+    const std::vector<ItemStack> stacks = iconStacks(*tabs, *items);  // (the game's own list, for a set of packs)
     struct Packed {
         std::uint32_t offset;
         std::uint16_t length;

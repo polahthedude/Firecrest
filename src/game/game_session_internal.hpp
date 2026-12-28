@@ -26,7 +26,6 @@ inline constexpr double kLoadTimeoutSeconds = 300.0;  // (a Wii makes the spawn 
 inline constexpr double kLoadTimeoutSeconds = 30.0;  // the game's client wait timeout (LevelLoadTracker.CLIENT_WAIT_TIMEOUT_MS)
 #endif
 inline constexpr double kTickSeconds = 0.05;  // the game runs at 20 ticks a second
-inline constexpr int kMaxRemoteTicksPerFrame = 2;  // the same on a server, where a burst of ticks is what an anti-cheat flags as a fast client
 inline constexpr int kMaxTicksPerFrame = 10;  // after a stall the game catches up by at most this many ticks and drops the rest
 
 inline std::string format(const char* pattern, ...) {

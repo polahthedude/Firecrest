@@ -401,6 +401,12 @@ bool roomFor(std::size_t vertices, std::size_t hole) {
     return both;
 }
 
+void WorldRenderer::reloadSkyPictures() {
+    celestial_ = makeCelestialAtlas(models_.resources());
+    endSky_ = makeEndSkyTexture(models_.resources(), "textures/environment/end_sky.png");
+    endFlash_ = makeEndSkyTexture(models_.resources(), "textures/environment/celestial/end_flash.png");
+}
+
 WorldRenderer::WorldRenderer(BlockModels& models, std::int64_t seed, TerrainStyle style, unsigned workerThreads,
                              std::shared_ptr<const worldgen::OverworldGenerator> overworld, const FlatSettings* flat, std::shared_ptr<const BiomeGrid> flatBiomes)
     : models_(models),
@@ -452,9 +458,7 @@ WorldRenderer::WorldRenderer(BlockModels& models, std::int64_t seed, TerrainStyl
     skyFlashZ_ = sky_.uniform("uFlashZ");
     skyFlash_ = sky_.uniform("uFlash");
     skyEndFlash_ = sky_.uniform("uEndFlash");
-    celestial_ = makeCelestialAtlas(models.resources());
-    endSky_ = makeEndSkyTexture(models.resources(), "textures/environment/end_sky.png");
-    endFlash_ = makeEndSkyTexture(models.resources(), "textures/environment/celestial/end_flash.png");
+    reloadSkyPictures();
     lineViewProj_ = lines_.uniform("uViewProj");
     crackViewProj_ = cracks_.uniform("uViewProj");
     crackTex_ = cracks_.uniform("uTex");
@@ -2049,6 +2053,16 @@ void WorldRenderer::unpackNearChunks() {
     {
         const std::lock_guard<std::mutex> lock(resultsMutex_);
         done.swap(unpackedChunks_);
+    }
+    // The chunk the player stands in is unpacked at once, as the game does: without it the player sinks and walks through walls, and a server
+    // that checks the moves pulls them back. (A worker may be a while: it has every other chunk and the meshes to do.)
+    if (const auto it = packedChunks_.find({playerChunkX_, playerChunkZ_}); it != packedChunks_.end() && level_.chunk(it->first) == nullptr) {
+        const AllocMayFail mayFail;
+        try {
+            done.insert(done.begin(), UnpackedChunk{it->first, it->second.serial, (*it->second.unpack)(), false});
+        } catch (const std::bad_alloc&) {
+            pauseRetries();
+        }
     }
     for (UnpackedChunk& u : done) {
         const auto it = packedChunks_.find(u.pos);

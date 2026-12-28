@@ -20,7 +20,7 @@ enum class BoatStatus : std::uint8_t { InWater, UnderWater, UnderFlowingWater, O
 
 // A boat (or raft) driven by the player on this machine, with the game's own motion: AbstractBoat.tick as the driver's client runs it (the status from the water and ground round
 // it, floatBoat, controlBoat and the move). The server does not move a boat that a player rides: it checks what this says.
-// Not in this port: the damage of a hard landing (which only the server deals), and other entities that push.
+// Not in this port: the damage of a hard landing (which only the server deals). Who pushes it is up to Mobs.
 class BoatBody {
 public:
     static constexpr double kWidth = 1.375;
@@ -42,7 +42,8 @@ public:
     bool playerRides = false;  // (a player in it: it is thrown higher)
 
     // One game tick with the keys the rider holds.
-    void tick(const Level& level, const BoatInput& input);
+    // `solids`: the boxes of the entities that stand in its way.
+    void tick(const Level& level, const BoatInput& input, const std::vector<Aabb>* solids = nullptr);
     [[nodiscard]] Aabb boundingBox() const;
     [[nodiscard]] BoatStatus status() const { return status_; }
 
@@ -58,7 +59,7 @@ private:
     [[nodiscard]] float groundFriction(const Level& level) const;
     void floatBoat(const Level& level);
     void controlBoat(const BoatInput& input);
-    void move(const Level& level);
+    void move(const Level& level, const std::vector<Aabb>* solids);
     void tickBubbles(const Level& level);
 
     BoatStatus status_ = BoatStatus::InAir;

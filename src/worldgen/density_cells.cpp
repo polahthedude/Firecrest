@@ -293,6 +293,9 @@ private:
             case Op::HalfNegative: return one([](float x) { return x > 0.0f ? x : x * 0.5f; });
             case Op::QuarterNegative: return one([](float x) { return x > 0.0f ? x : x * 0.25f; });
             case Op::Negate: return one([](float x) { return -x; });
+            case Op::Sqrt: case Op::Log: case Op::Sign: return one([&n](float x) { return unaryValue(n.op, x); });
+            case Op::Pow: return two(powValue);
+            case Op::Round: return two([&n](float x, float multiple) { return roundValue(n.i0, x, multiple); });
             case Op::Squeeze:
                 return one([](float x) {
                     const float c = clampf(x, -1.0f, 1.0f);
@@ -332,8 +335,7 @@ private:
                 return;
             case Op::Gradient:  // (up the height: the others do not come here)
                 each(s, need, [&](int r) {
-                    const int c = std::clamp(bottom_ + r * step_, n.i2, n.i3);
-                    v[r] = n.f0 + static_cast<float>(c - n.i1) * n.f1;
+                    v[r] = gradientAt(n, bottom_ + r * step_);
                 });
                 return;
             case Op::Noise: {

@@ -689,9 +689,16 @@ void RemoteMenu::updateStation() {
                 result = base.copyWithCount(1);
                 result.item = r.result;
             } else {
-                const std::string& material = add.type().trimMaterial;
+                std::string material = add.type().trimMaterial;
+                for (const auto& [name, entry] : componentEntries(add.components)) {  // (a data pack's material: the stack's own component)
+                    if (name != "provides_trim_material" && name != "minecraft:provides_trim_material") continue;
+                    const std::size_t open = entry.find_first_of("\"'"), close = open == std::string::npos ? open : entry.find(entry[open], open + 1);
+                    if (close != std::string::npos) material = entry.substr(open + 1, close - open - 1);
+                }
+                if (material.starts_with("minecraft:")) material.erase(0, 10);
                 if (material.empty()) continue;
-                const std::string trim = "{material:\"minecraft:" + material + "\",pattern:\"minecraft:" + r.pattern + "\"}";
+                const auto id = [](const std::string& name) { return name.find(':') == std::string::npos ? "minecraft:" + name : name; };
+                const std::string trim = "{material:\"" + id(material) + "\",pattern:\"" + id(r.pattern) + "\"}";
                 bool same = false;
                 for (const auto& [name, entry] : componentEntries(base.components)) same = same || (name == "trim" && entry.find(trim) != std::string::npos);
                 if (same) continue;  // SmithingTrimRecipe.applyTrim: the same trim again makes nothing

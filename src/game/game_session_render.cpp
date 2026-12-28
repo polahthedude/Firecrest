@@ -241,7 +241,6 @@ void GameSession::renderLocalMobs(const std::array<double, 3>& camPos) {
                 if (m.tongue > 0) pose.animation2 = &kFrogTongue, pose.animation2Seconds = static_cast<float>((10 - m.tongue + partialTick_) / 20.0);
                 if (m.inWater) walk(kFrogSwim, 1.0f, 2.5f);
                 else walk(kFrogWalk, 1.5f, 2.5f);
-                if (m.variant == "warm" || m.variant == "cold" || m.variant == "temperate") pose.texture = "frog/frog_" + m.variant;
             } else if (k == "happy_ghast") {
                 if (!m.body.isEmpty()) pose.body = m.body.type().name;
                 for (const Mob& o : mobSim_->mobs()) pose.ropes |= o.leash == 3 && o.leashHolder == m.id;
@@ -288,7 +287,7 @@ void GameSession::renderLocalMobs(const std::array<double, 3>& camPos) {
                 pose.texture = "axolotl/axolotl_" + m.variant;
             }
         }
-        if (const std::string kind = m.species->id; kind == "pig" || kind == "cow" || kind == "chicken" || kind == "wolf" || kind == "cat") {  // (the variant's pictures)
+        if (const std::string kind = m.species->id; kind == "pig" || kind == "cow" || kind == "chicken" || kind == "wolf" || kind == "cat" || kind == "frog") {  // (the variant's pictures)
             for (const MobVariant& v : mobVariants(kind)) {
                 if (v.name != m.variant) continue;
                 pose.texture = kind == "wolf" && m.tamed && !v.tame.empty() ? v.tame : kind == "wolf" && m.angry > 0 && !v.angry.empty() ? v.angry : v.wild;
@@ -389,7 +388,7 @@ void GameSession::renderLocalMobs(const std::array<double, 3>& camPos) {
                 const std::string_view facing = registry_->get(renderer_.level().block((*m.home)[0], (*m.home)[1], (*m.home)[2]), "facing");
                 const int sx = facing == "east" ? 1 : facing == "west" ? -1 : 0, sz = facing == "south" ? 1 : facing == "north" ? -1 : 0;
                 pose.sleepYaw = facing == "south" ? 90.0f : facing == "north" ? 270.0f : facing == "east" ? 180.0f : 0.0f;
-                const double shift = static_cast<double>(m.height) * 0.85 - 0.1;
+                const double shift = static_cast<double>(m.growth < 0 ? m.species->young.eye : m.species->grown.eye) - 0.1;
                 pose.position[0] -= sx * shift;
                 pose.position[2] -= sz * shift;
             }

@@ -467,6 +467,51 @@ void testRouter(const std::filesystem::path& worldgen) {
         CHECK(cellBlocks > 0);
     }
 
+    // A function that asks for many noises at every block, as data packs write them (runWide): the same numbers as the plain way, and the same signs where only those are wanted.
+    {
+        const auto noise = [](const char* name, double xz, double y) {
+            return "{\"type\":\"minecraft:noise\",\"noise\":\"minecraft:" + std::string(name) + "\",\"xz_scale\":" + std::to_string(xz) + ",\"y_scale\":" + std::to_string(y) + "}";
+        };
+        const auto two = [](const char* type, const std::string& l, const std::string& r) { return std::string("{\"type\":\"minecraft:") + type + "\",\"left\":" + l + ",\"right\":" + r + "}"; };
+        const auto one = [](const char* type, const std::string& in) { return std::string("{\"type\":\"minecraft:") + type + "\",\"input\":" + in + "}"; };
+        const std::string down = R"({"type":"minecraft:gradient","axis":"y","from_coordinate":40,"to_coordinate":120,"from_value":1.0,"to_value":-1.5})";
+        const std::string upscaled = R"({"type":"minecraft:upscale","input":)" + noise("cave_layer", 1, 1) + R"(,"x":{"cell_size":4,"mode":"interpolate_linear"},"y":{"cell_size":4,"mode":"interpolate_linear"},"z":{"cell_size":4,"mode":"interpolate_linear"}})";
+        const std::string a = two("add", down, two("add", noise("cave_cheese", 1, 0.4), two("mul", noise("gravel", 0.2, 0.2), "-0.7")));
+        const std::string b = one("squeeze", two("min", two("sub", "0.1", noise("pillar", 2.1, 0.1)), two("mul", noise("cave_entrance", 1, 1), two("add", upscaled, noise("netherrack", 0.4, 0.05)))));
+        const std::string c = R"({"type":"minecraft:clamp","min":-0.4,"max":0.5,"input":)" + one("half_negative", one("abs", noise("aquifer_barrier", 0.2, 0.3))) + "}";
+        JsonValue json;
+        std::string error;
+        CHECK(parseJson(two("add", one("squeeze", two("max", a, b)), two("add", c, "-0.2")), json, error));
+        DensityGraphBuilder builder(std::make_shared<RandomState>(12345, worldgen));
+        const int id = builder.addJson(json);
+        const auto graph = builder.build();
+        CHECK(id >= 0 && graph != nullptr);
+        if (graph != nullptr) {
+            const DensityFunction f = graph->function(id);
+            std::vector<float> plain(16 * 384 * 16), some(plain.size());
+            int wrong = 0, left = 0;
+            for (int n = 0; n < 12; ++n) {
+                DensityVolume v;
+                v.sizeX = 16, v.sizeY = 384, v.sizeZ = 16, v.minX = (n * n * 131 - 4000) * 16, v.minY = -64, v.minZ = (n % 2 ? n : n * -977) * 16;
+                f.fillVolumePlainly(v, plain.data());
+                f.fillVolume(v, some.data());
+                for (std::size_t i = 0; i < plain.size(); ++i) wrong += bitsOf(some[i]) != bitsOf(plain[i]) ? 1 : 0;
+                const DensityWant want{20 + n * 9, true, n * 10, n * 10 + 7, nullptr};
+                f.fillVolume(v, some.data(), want);
+                for (std::size_t i = 0; i < plain.size(); ++i) {
+                    const int y = static_cast<int>(i % 384) - 64;  // (a column is one after the other)
+                    const bool number = (y >= want.exactFrom && y <= want.exactTo) || (plain[i] <= 0.0f && y < want.emptyFrom);
+                    const bool same = bitsOf(some[i]) == bitsOf(plain[i]);
+                    wrong += same || (!number && (some[i] > 0.0f) == (plain[i] > 0.0f)) ? 0 : 1;
+                    left += same ? 0 : 1;
+                }
+            }
+            checkInt("many noises a block: wrong blocks", wrong, 0);
+            std::printf("  many noises a block: %.0f%% of the blocks settled before the last noise\n", 100.0 * left / (12.0 * static_cast<double>(plain.size())));
+            CHECK(left > 0);
+        }
+    }
+
     // Many threads share one router: same checksums, no interference.
     {
         std::atomic<int> bad{0};

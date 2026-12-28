@@ -1,6 +1,13 @@
 // Client tests: audio, zip, save.
 #include "test_support.hpp"
 
+#include "falcon/assets/data_packs.hpp"
+#include "falcon/world/new_world.hpp"
+#include "falcon/world/dimensions.hpp"
+#include "falcon/world/enchantments.hpp"
+#include "falcon/worldgen/random.hpp"
+#include "falcon/game/command_data.hpp"
+
 #include "falcon/text/text_layout.hpp"
 #include "falcon/game/how_to_play_screen.hpp"
 #include "falcon/ui/keyboard_screen.hpp"
@@ -321,6 +328,113 @@ void test_recipe_toast() {
     CHECK(toast.update(9900.0, 1.0) == 0 && !toast.active());  // gone after the 600 ms slide
 }
 
+// A data pack's files over the game's: a .zip over a folder, an overlay, a filter, tags put together, names of another namespace.
+void test_data_packs() {
+    namespace fs = std::filesystem;
+    namespace dp = falcon::datapacks;
+    const fs::path base = fs::temp_directory_path() / "falcon_test_packs";
+    fs::remove_all(base);
+    const auto write = [&](const std::string& path, const std::string& text) {
+        fs::create_directories((base / path).parent_path());
+        std::ofstream(base / path, std::ios::binary) << text;
+    };
+    const fs::path game = base / "game" / "data" / "minecraft";
+    write("game/data/minecraft/worldgen/noise/a.json", "game a");
+    write("game/data/minecraft/worldgen/noise/b.json", "game b");
+    write("game/data/minecraft/tags/block/t.json", R"({"values":["stone"]})");
+    write("one/pack.mcmeta", R"({"pack":{"description":"One","min_format":129,"max_format":129},"filter":{"block":[{"path":"worldgen/noise/b.*"}]}})");
+    write("one/data/minecraft/tags/block/t.json", R"({"values":["dirt"]})");
+    write("one/data/x/worldgen/noise/deep/c.json", "one c");
+    writeBytes(base / "two.zip", makeZip({{"pack.mcmeta", R"({"pack":{"description":"Two","pack_format":129},"overlays":{"entries":[{"directory":"new","min_format":129,"max_format":200}]}})"},
+                                          {"data/minecraft/worldgen/noise/a.json", "two a"},
+                                          {"new/data/minecraft/worldgen/noise/a.json", "two new a", true}}));
+    write("old/pack.mcmeta", R"({"pack":{"description":"Old","pack_format":61}})");
+    // A world type a pack adds, and its flat one as layers.
+    write("types/pack.mcmeta", R"({"pack":{"description":"Types","min_format":129,"max_format":129}})");
+    write("types/data/minecraft/tags/worldgen/world_preset/normal.json", R"({"values":["minecraft:normal","x:low"]})");
+    write("types/data/x/worldgen/world_preset/low.json",
+          R"({"dimensions":{"minecraft:overworld":{"generator":{"type":"minecraft:flat","settings":{"biome":"minecraft:desert","layers":[{"block":"sand","height":3}]}}}}})");
+    const auto types = falcon::worldTypeIds({base / "types"});
+    CHECK(types.size() == 6 && types.back() == "x:low" && falcon::worldTypeKey(types.back()) == "generator.x.low" && falcon::worldTypeFallback("x:very_low") == "Very Low");
+    falcon::NewWorldSettings chosen;
+    chosen.dataPacks = {base / "types"};
+    falcon::chooseWorldType(chosen, types, 5);
+    CHECK(chosen.preset == "x:low" && falcon::worldTypeIndex(chosen, types) == 5);
+    CHECK(falcon::withPackPreset(chosen).type == falcon::NewWorldType::Superflat && falcon::withPackPreset(chosen).flat == "3*minecraft:sand;minecraft:desert");
+    write("types/data/minecraft/dimension/overworld.json", R"({"generator":{"type":"minecraft:noise","settings":"minecraft:overworld"}})");
+    chosen.preset.clear();
+    chosen.type = falcon::NewWorldType::Superflat;
+    CHECK(falcon::withPackPreset(chosen).type == falcon::NewWorldType::Default);  // (the pack's own Overworld stands)
+    fs::remove_all(base / "types");
+    // A pack's enchantment provider for mobs' gear; without one there is none.
+    write("gear/data/minecraft/enchantment/mending.json", R"({"max_level":1})");
+    std::string problem;
+    falcon::worldgen::XoroshiroRandomSource roll(1);
+    CHECK(!falcon::Enchantments::load(base / "gear", problem)->spawnGear(roll, falcon::ItemStack{}, 1.0f));
+    write("gearpack/pack.mcmeta", R"({"pack":{"description":"Gear","min_format":129,"max_format":129}})");
+    write("gearpack/data/minecraft/enchantment_provider/mob_spawn_equipment.json", R"({"type":"minecraft:single","enchantment":"minecraft:mending","level":5})");
+    dp::use(base / "gear", {base / "gearpack"});
+    const auto changed = falcon::Enchantments::load(base / "gear", problem);  // (the picks point into it)
+    const auto gear = changed->spawnGear(roll, falcon::ItemStack{}, 1.0f);
+    CHECK(gear && gear->size() == 1 && (*gear)[0].first->id == "mending" && (*gear)[0].second == 1);
+    dp::use(base / "gear", {});
+    fs::remove_all(base / "gear"), fs::remove_all(base / "gearpack");
+    // Armour trims: the game's and a pack's own, by id.
+    write("trims/data/minecraft/trim_material/quartz.json", R"({"palette_id":"minecraft:trim/quartz","description":{"color":"#E3D4C4","translate":"trim_material.minecraft.quartz"}})");
+    write("trimpack/pack.mcmeta", R"({"pack":{"description":"T","min_format":129,"max_format":129}})");
+    write("trimpack/data/x/trim_material/ruby.json", R"({"palette_id":"x:trim/ruby","description":{"color":"#FF0000","translate":"ruby"}})");
+    dp::use(base / "trims", {base / "trimpack"});
+    falcon::loadTrims(base / "trims");
+    CHECK(falcon::trimMaterial("quartz") && falcon::trimMaterial("quartz")->color == 0xFFE3D4C4u);
+    CHECK(falcon::trimMaterial("x:ruby") && falcon::trimMaterial("x:ruby")->asset == "x:trim/ruby" && !falcon::trimPattern("x:ruby"));
+    dp::use(base / "trims", {});
+    fs::remove_all(base / "trims"), fs::remove_all(base / "trimpack");
+    // A pack's dimensions: listed, with their type's rules; a world keeps each one's number when the packs change.
+    write("dims/pack.mcmeta", R"({"pack":{"description":"D","min_format":129,"max_format":129}})");
+    write("dims/data/x/dimension/sky.json", R"({"type":"x:sky","generator":{"type":"minecraft:flat","settings":{"layers":[]}}})");
+    write("dims/data/x/dimension_type/sky.json", R"({"has_skylight":false,"has_ceiling":false,"coordinate_scale":16,"min_y":0,"height":256,"attributes":{"minecraft:gameplay/water_evaporates":true}})");
+    write("dimworld/data/minecraft/dummy.json", "{}");
+    CHECK(falcon::dimensionRules(base / "dimworld", "minecraft:the_nether").scale == 8.0 && falcon::packDimensions(base / "dimworld").empty());
+    dp::use(base / "dimworld", {base / "dims"});
+    CHECK(falcon::packDimensions(base / "dimworld") == std::vector<std::string>{"x:sky"});
+    const falcon::DimensionRules sky = falcon::dimensionRules(base / "dimworld", "x:sky");
+    CHECK(sky.monsterLightMax == 7 && sky.monsterBlockLight == 0);
+    CHECK(!sky.skylight && sky.waterEvaporates && sky.scale == 16.0 && sky.minY == 0 && sky.height == 256);
+    CHECK(falcon::worldDimensions(base / "dimworld", {"x:sky"}).at(3) == "x:sky");
+    const auto later = falcon::worldDimensions(base / "dimworld", {"a:new"});  // (x:sky's pack off, another on)
+    CHECK(later.size() == 5 && later[3] == "x:sky" && later[4] == "a:new");
+    dp::use(base / "dimworld", {});
+    fs::remove_all(base / "dims"), fs::remove_all(base / "dimworld");
+    CHECK(dp::discover(base).size() == 3);  // one, old, two.zip
+    CHECK(dp::inspect(base / "two.zip").description == "Two" && dp::inspect(base / "two.zip").problem.empty());
+    CHECK(dp::inspect(base / "old").usable && !dp::inspect(base / "old").problem.empty());
+    CHECK(!dp::inspect(base / "game").usable);
+    // (A format written as a float is the same number: Nice Mob Variants says 129.0.)
+    write("float/pack.mcmeta", R"({"pack":{"description":"F","min_format":129.0,"max_format":129.0}})");
+    CHECK(dp::inspect(base / "float").usable && dp::inspect(base / "float").problem.empty());
+    fs::remove_all(base / "float");
+
+    dp::use(base / "game", {base / "one", base / "two.zip"});
+    CHECK(dp::read(game / "worldgen" / "noise" / "a.json") == std::optional<std::string>("two new a"));
+    CHECK(!dp::read(game / "worldgen" / "noise" / "b.json"));  // (the first pack's filter)
+    CHECK(dp::read(dp::in(game / "worldgen" / "noise", "x:deep/c")) == std::optional<std::string>("one c"));
+    CHECK(dp::read(game / "tags" / "block" / "t.json") == std::optional<std::string>(R"({"values":["stone","dirt"]})"));
+    const auto files = dp::list(game / "worldgen" / "noise");
+    CHECK(files.size() == 2 && dp::idOf(game / "worldgen" / "noise", files[0]) == "minecraft:a" && dp::idOf(game / "worldgen" / "noise", files[1]) == "x:deep/c");
+    const auto revision = dp::revision();
+    dp::use(base / "game", {});
+    CHECK(revision != 0 && dp::revision() == 0 && dp::read(game / "worldgen" / "noise" / "b.json") == std::optional<std::string>("game b"));
+    // A pack's chat type: the format as its own key, the parameters in the order it names, its colour.
+    CHECK(falcon::decorateChat(R"({"chat":{"translation_key":"* %2$s by %1$s","parameters":["sender","content"],"style":{"color":"gold"}}})",
+                               [](const std::string& key) { return key; }, "A", "hi") == "\xC2\xA7" "6* hi by A");
+    // The player is told once when a world's packs have changed.
+    fs::create_directories(base / "world");
+    const std::vector<fs::path> one{base / "one"};
+    CHECK(falcon::worldPackNotes(base / "world", one).empty() && falcon::worldPackNotes(base / "world", one).empty());
+    CHECK(falcon::worldPackNotes(base / "world", {}).size() == 1 && falcon::worldPackNotes(base / "world", {}).empty());
+    fs::remove_all(base);
+}
+
 void test_zip_archive() {
     {  // The PNG decoder's memory is operator new's (malloc's failures never reached the Wii's reserve: a villager's screen ended the game).
         const std::filesystem::path file = std::filesystem::temp_directory_path() / "falcon_decode_test.png";
@@ -382,6 +496,17 @@ void test_zip_archive() {
             bool all = onDisk && onDisk->entryCount() == 3000 && onDisk->entryNames().size() == 3000 && !onDisk->contains("assets/pack/textures/item/picture_3000.png");
             for (int i = 0; all && i < 3000; i += 37) all = onDisk->readText("assets/pack/textures/item/picture_" + std::to_string(i) + ".png") == std::to_string(i * 7);
             CHECK(all);
+            // The stamp (what kept item pictures are filed under) goes by what is in a zip, never by its date: the Wii's are not to be trusted.
+            const std::string before = onDisk ? onDisk->stamp() : std::string();
+            std::filesystem::last_write_time(file, std::filesystem::last_write_time(file) - std::chrono::hours(1));
+            const auto dated = falcon::ZipArchive::open(file);
+            CHECK(dated && !before.empty() && dated->stamp() == before);
+            auto other = many;
+            other.back().data += "!";
+            const auto changed = makeZip(other);
+            std::ofstream(file, std::ios::binary).write(reinterpret_cast<const char*>(changed.data()), static_cast<std::streamsize>(changed.size()));
+            const auto again = falcon::ZipArchive::open(file);
+            CHECK(again && again->stamp() != before);
         }
 #ifdef _WIN32
         _putenv_s("FALCON_LOW_MEM", "");

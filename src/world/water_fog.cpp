@@ -1,3 +1,4 @@
+#include "falcon/assets/data_packs.hpp"
 #include "falcon/world/water_fog.hpp"
 
 #include <nlohmann/json.hpp>
@@ -56,9 +57,8 @@ WaterFogTable WaterFogTable::load(const std::filesystem::path& dataDir) {
     WaterFogTable table;
     std::error_code ec;
     const std::filesystem::path dir = dataDir / "data" / "minecraft" / "worldgen" / "biome";
-    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
-        if (!entry.is_regular_file() || entry.path().extension() != ".json") continue;
-        std::ifstream in(entry.path());
+    for (const std::filesystem::path& file : datapacks::list(dir)) {
+        std::istringstream in = datapacks::open(file);
         const nlohmann::json doc = nlohmann::json::parse(in, nullptr, false, true);
         if (!doc.is_object()) continue;
         const auto attributes = doc.find("attributes");
@@ -79,7 +79,10 @@ WaterFogTable WaterFogTable::load(const std::filesystem::path& dataDir) {
                 any = true;
             }
         }
-        if (any) table.fogs_[entry.path().stem().string()] = fog;
+        if (any) {
+            const std::string id = datapacks::idOf(dir, file);
+            table.fogs_[id.rfind("minecraft:", 0) == 0 ? id.substr(10) : id] = fog;
+        }
     }
     return table;
 }

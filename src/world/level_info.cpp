@@ -43,6 +43,7 @@ std::optional<LevelInfo> readLevelInfo(const std::filesystem::path& worldDir) {
     if (own == nullptr) own = data->get("ApexClient");  // (worlds made while the game was still called Apex Client are Falcon's too)
     if (own != nullptr) {
         info.madeByFalcon = true;
+        info.neighbours = own->getBool("neighbours");
         const std::string type = own->getString("world_type");
         if (type == "minecraft:flat") {
             info.style = TerrainStyle::Flat;
@@ -52,6 +53,8 @@ std::optional<LevelInfo> readLevelInfo(const std::filesystem::path& worldDir) {
             if (type == "minecraft:large_biomes") info.preset = type;
             if (type == "minecraft:single_biome_surface") info.preset = type, info.singleBiome = own->getString("biome", "minecraft:plains");
         }
+        // A world type a data pack added: its preset's name.
+        if (type.rfind("minecraft:", 0) != 0 && type.find(':') != std::string::npos) info.preset = type;
         info.flat = own->getString("flat");
         info.tradeRebalance = own->getBool("trade_rebalance");
         if (const NbtTag* rules = own->get("game_rules")) {

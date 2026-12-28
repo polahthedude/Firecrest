@@ -1,8 +1,10 @@
 // GameSession: trial spawners (TrialSpawner, TrialSpawnerConfig) in the trial chambers.
+#include "falcon/assets/data_packs.hpp"
 #include "falcon/game/game_session.hpp"
 #include "falcon/game/vault.hpp"
 #include "game_session_internal.hpp"
 
+#include <sstream>
 #include <cmath>
 #include <fstream>
 #include <cstdio>
@@ -45,7 +47,7 @@ const TrialConfig& readTrialConfig(const std::filesystem::path& dataRoot, const 
     static std::map<std::string, TrialConfig> known;  // (asked for every tick of a trial)
     if (const auto it = known.find(name); it != known.end()) return it->second;
     TrialConfig& c = known[name];
-    std::ifstream in(dataRoot / "data" / "minecraft" / "trial_spawner" / (name + ".json"));
+    std::istringstream in = datapacks::open(dataRoot / "data" / "minecraft" / "trial_spawner" / (name + ".json"));
     const nlohmann::json doc = nlohmann::json::parse(in, nullptr, false);
     if (!doc.is_object()) return c;
     c.totalMobs = doc.value("total_mobs", c.totalMobs);
@@ -246,8 +248,7 @@ void GameSession::tickTrialSpawners() {
                     if (!choice.equipment.empty() && loot_) Mobs::lendGear(*m, loot_->rollTable(choice.equipment, rng_, false));
                     if (choice.baby) {
                         m->growth = -24000;
-                        m->width *= 0.5f;
-                        m->height *= 0.5f;
+                        m->fitSize();
                     }
                     t.mobs.push_back(m->id);
                     ++t.spawned;

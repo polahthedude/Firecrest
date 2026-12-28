@@ -18,7 +18,9 @@ const componentId = (n) => reg['minecraft:data_component_type'].entries['minecra
 const itemId = (n) => reg['minecraft:item'].entries['minecraft:' + n].protocol_id;
 const typeId = (n) => reg['minecraft:entity_type'].entries['minecraft:' + n].protocol_id;
 const blocks = JSON.parse(fs.readFileSync(reports + '/blocks.json', 'utf8'));
-const P = Object.fromEntries(Object.entries(JSON.parse(fs.readFileSync(reports + '/packets.json', 'utf8')).play.clientbound).map(([k, v]) => [k.slice(10), v.protocol_id]));  // the packets' numbers by name
+const packetReport = JSON.parse(fs.readFileSync(reports + '/packets.json', 'utf8')).play;
+const byName = (side) => Object.fromEntries(Object.entries(side).map(([k, v]) => [k.slice(10), v.protocol_id]));
+const P = byName(packetReport.clientbound), S = byName(packetReport.serverbound);  // the packets' numbers by name
 const stateOf = (name) => {
   const b = blocks['minecraft:' + name];
   const s = b.states.find((x) => x.default) || b.states[0];
@@ -99,6 +101,8 @@ function entityData(sock, p, entries) {
     else if (type === 20 || type === 42) w.varint(value); // pose, main arm
     else if (type === 3) w.f32(value);
     else if (type === 8) w.bool(value);
+    else if (type === 5) w.nbt(value);                     // a component
+    else if (type === 6) { w.bool(true); w.nbt(value); }   // an optional component
     else if (type === 11) { w.bool(true); w.i64(value); }  // an optional block position (already packed)
   }
   w.u8(0xff);
@@ -149,7 +153,7 @@ const blockState = (name, props = {}) => {
   return s.id;
 };
 const idIn = (registry, n) => reg['minecraft:' + registry].entries['minecraft:' + n].protocol_id;
-const table = scenarios({ P, idIn, itemId, componentId, addPlayer, spawn, equipment, entityData, frame, W, typeId, angle, players, chunkPacket, packPos, blockState });
+const table = scenarios({ P, idIn, itemId, componentId, addPlayer, spawn, equipment, entityData, frame, W, typeId, angle, players, chunkPacket, packPos, blockState, S });
 
 // ---- the connection
 const server = net.createServer((sock) => {
@@ -196,20 +200,22 @@ const server = net.createServer((sock) => {
         console.log('conduct accepted');
         sock.write(frame(3));
       } else if (state === 'play') {
-        if (![0, 11, 12, 13, 28, 29, 30, 31, 32, 33].includes(id) && id < 70) console.log('got', id, payload.subarray(idr[1]).toString('hex').slice(0, 80));
+        if (sc && sc.got) sc.got(id, payload.subarray(idr[1]));
+        else if (![0, 11, 12, 13, 28, 29, 30, 31, 32, 33].includes(id) && id < 70) console.log('got', id, payload.subarray(idr[1]).toString('hex').slice(0, 80));
       } else if (state === 'config' && id === 3) {
         state = 'play';
         play(sock);
       }
     }
   });
+  let sc = null;
   const play = (s) => {
     s.write(frame(P.login, new W().i32(200).raw(new Array(40).fill(0)).buf()));  // login: our entity
     s.write(frame(P.set_chunk_cache_center, new W().varint(0).varint(0).buf()));
     s.write(frame(P.chunk_batch_start));
     for (let cx = -8; cx <= 8; cx++) for (let cz = -8; cz <= 8; cz++) s.write(chunkPacket(cx, cz));
     s.write(frame(P.chunk_batch_finished, new W().varint(289).buf()));
-    const sc = (table[scenario] || (() => ({ view: { x: 0.5, y: 64, z: 0.5, yaw: 0, pitch: 0 }, tick: () => {} })))(s);
+    sc = (table[scenario] || (() => ({ view: { x: 0.5, y: 64, z: 0.5, yaw: 0, pitch: 0 }, tick: () => {} })))(s);
     const v = sc.view;
     s.write(frame(P.player_position, new W().varint(1).f64(v.x).f64(v.y).f64(v.z).f64(0).f64(0).f64(0).f32(v.yaw).f32(v.pitch).i32(0).buf()));
     const step = sc.tick;

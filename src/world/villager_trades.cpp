@@ -1,3 +1,4 @@
+#include "falcon/assets/data_packs.hpp"
 #include "falcon/world/villager_trades.hpp"
 
 #include "falcon/world/enchantments.hpp"
@@ -18,7 +19,7 @@ namespace {
 std::string strip(std::string s) { return s.rfind("minecraft:", 0) == 0 ? s.substr(10) : s; }
 
 nlohmann::json readJson(const std::filesystem::path& p) {
-    std::ifstream in(p);
+    std::istringstream in = datapacks::open(p);
     return nlohmann::json::parse(in, nullptr, false);
 }
 

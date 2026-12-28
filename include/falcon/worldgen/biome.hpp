@@ -52,6 +52,7 @@ struct BiomeInfo {
     std::optional<std::uint32_t> waterColor, foliageColor, dryFoliageColor, grassColor;
     std::optional<std::uint32_t> skyColor, fogColor, waterFogColor;
     GrassColorModifier grassColorModifier = GrassColorModifier::None;
+    std::vector<std::string> carvers;   // its carvers, in the order that gives each its random numbers
     std::vector<std::string> features;  // its placed features, every generation step together ("patch_pumpkin": without "minecraft:")
     std::vector<std::vector<std::string>> featureSteps;  // the same by generation step, in the file's order (what the game's feature order is built from)
 };
@@ -251,6 +252,9 @@ public:
     // Multi-noise source: `parameterFile` is biome-parameters/overworld.json. `router` must outlive the source.
     [[nodiscard]] static std::unique_ptr<BiomeSource> create(const std::filesystem::path& parameterFile, std::shared_ptr<const BiomeRegistry> registry,
                                                               const NoiseRouter& router, std::int64_t seed, std::string& error);
+    // The same from a list a data pack's dimension wrote out.
+    [[nodiscard]] static std::unique_ptr<BiomeSource> createListed(std::shared_ptr<const BiomeRegistry> registry, climate::ParameterList list, const NoiseRouter& router,
+                                                                    std::int64_t seed);
     // The Nether's biomes (MultiNoiseBiomeSourceParameterList.Preset.NETHER: five points on the temperature and humidity noises of the router) and the End's (TheEndBiomeSource:
     // the island in the middle, then highlands, midlands, small islands and barrens by the router's erosion).
     [[nodiscard]] static std::unique_ptr<BiomeSource> createNether(std::shared_ptr<const BiomeRegistry> registry, const NoiseRouter& router, std::int64_t seed, std::string& error);

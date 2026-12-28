@@ -40,7 +40,7 @@ void GameSession::fluidReact(int x, int y, int z) {
     const bool lava = info.has(kStateLava), water = info.has(kStateWater);
     const auto obsidian = registry_->find("obsidian"), cobblestone = registry_->find("cobblestone");
     if (!obsidian || !cobblestone) return;
-    if (water && dimension_ == 1) {  // (gameplay/water_evaporates)
+    if (water && rules().waterEvaporates) {  // (gameplay/water_evaporates)
         setBlock(x, y, z, Block::Air);
         fizzAt(x, y, z);
         return;
@@ -377,7 +377,7 @@ bool GameSession::useBucket(const std::array<double, 3>& eye, const std::array<d
     if (!bucket) return false;
     const std::array<double, 3> at = {put[0] + 0.5, put[1] + 0.5, put[2] + 0.5};
     const auto release = [&] { releaseFromBucket(inventory_.selectedItem(), put); };
-    if (!lavaBucket && dimension_ == 1) {  // the heat of the Nether: the water boils away, and the bucket is empty
+    if (!lavaBucket && rules().waterEvaporates) {  // the heat of the Nether: the water boils away, and the bucket is empty
         release();
         giveBack(*bucket);
         playWorldSound("block.fire.extinguish", SoundSource::Blocks, 0.5f, 2.6f + (randomFloat() - randomFloat()) * 0.8f, &at);

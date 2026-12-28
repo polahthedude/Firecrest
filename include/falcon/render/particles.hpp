@@ -86,6 +86,8 @@ public:
     void renderOrbs(WorldRenderer& world, const Camera& camera, double partialTick, const std::vector<ExperienceOrb>& orbs);
     // The rain and snow round the camera (WeatherEffectRenderer): a column of falling streaks or flakes from `lower` to `upper` in each open
     // column, as many as the rain level says; and the lightning bolts (a jagged white line up from where each struck).
+    void reloadPictures() { weatherGl_.reset(); }  // other resource packs are on: the rain, clouds, beams and so on are read again
+
     struct WeatherColumn {
         int x, z, lower, upper;
         bool snow;

@@ -581,6 +581,15 @@ bool BlockModels::reload(const ResourceManager& next) {
         }
     }
     const bool all = changed;
+    // The biomes' colour maps: kept from the start (or read again when asked for, FALCON_LOW_MEM), so a pack's were never seen.
+    bool colours = false;
+    for (const char* map : {"grass", "foliage", "dry_foliage"}) colours = colours || moved(locationOf(map, "textures/colormap/", ".png"));
+    if (colours) {
+        if (!mapsDropped_) grassMap_ = colorMap(resources_, "grass"), foliageMap_ = colorMap(resources_, "foliage"), dryFoliageMap_ = colorMap(resources_, "dry_foliage");
+        plainsGrass_ = grassColor(0.8, 0.4);
+        plainsFoliage_ = foliageColor(0.8, 0.4);
+        changed = true;  // (the chunks are built again; the session gives the biomes their colours anew)
+    }
     for (const auto& [name, layer] : layerOf_) {
         const std::string file = name.substr(0, name.find_first_of("@#"));
         if (layer == 0 || (!all && (pictures_.count(file) != 0 || (!moved(locationOf(file, "textures/", ".png")) && !moved(locationOf(file, "textures/", ".png.mcmeta")))))) continue;

@@ -477,7 +477,7 @@ std::string_view cauldronAction(std::string_view block, std::string_view item) {
 std::string spawnerMob(const NbtTag& data) {
     const NbtTag* spawn = data.get("SpawnData");
     const NbtTag* entity = spawn != nullptr ? spawn->get("entity") : nullptr;
-    std::string id = entity != nullptr ? entity->getString("id") : std::string();
+    std::string id = entity != nullptr ? entity->getString("id") : spawn != nullptr ? spawn->getString("id") : std::string();  // (before 1.18: SpawnData itself)
     if (id.rfind("minecraft:", 0) == 0) id.erase(0, 10);
     return id;
 }

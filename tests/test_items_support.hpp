@@ -12,6 +12,7 @@
 #include "falcon/game/hotbar_hud.hpp"
 #include "falcon/game/remote_menu.hpp"
 #include "falcon/game/item_names.hpp"
+#include "falcon/render/icon_cache.hpp"
 #include "falcon/render/item_icons.hpp"
 #include "falcon/render/player_preview.hpp"
 #include "falcon/world/block_containers.hpp"

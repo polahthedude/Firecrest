@@ -4,6 +4,7 @@
 #include "falcon/world/collision_shapes.hpp"
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <optional>
 #include <string_view>
@@ -58,6 +59,16 @@ struct BedFacing {
     return std::nullopt;
 }
 // LivingEntity.setPosToBed (the feet an eighth over a bed's 9/16) and the sleeping pose's eyes (0.2, then Camera.setup's 0.3 up).
+// PositionMoveRotation.calculateAbsolute with Relative.ROTATE_DELTA: what the player was going at is turned with them (degrees: the old angle less the new).
+inline void turnVelocity(double& x, double& y, double& z, float pitchDiff, float yawDiff) {
+    const float p = pitchDiff * 3.14159265f / 180.0f, w = yawDiff * 3.14159265f / 180.0f;
+    const double up = y * std::cos(p) + z * std::sin(p), ahead = z * std::cos(p) - y * std::sin(p);  // (Vec3.xRot)
+    const double side = x * std::cos(w) + ahead * std::sin(w);                                       // (Vec3.yRot)
+    z = ahead * std::cos(w) - x * std::sin(w);
+    x = side;
+    y = up;
+}
+
 inline constexpr double kSleepFeet = 0.6875, kSleepCameraUp = 0.2 + 0.3;
 
 struct ViewBob {
@@ -321,8 +332,12 @@ private:
 };
 
 // The move a box may make through the world's collision shapes (Entity.collide without the step up), for what is not the player: dropped
-// items. Chunks that are not loaded are solid. Returns the allowed (dx, dy, dz).
-[[nodiscard]] std::array<double, 3> collideAabb(const Level& level, const Aabb& box, double dx, double dy, double dz);
+// items. Chunks that are not loaded are solid. Returns the allowed (dx, dy, dz). `solids`: other entities' boxes in its way (Entity.canCollideWith).
+[[nodiscard]] std::array<double, 3> collideAabb(const Level& level, const Aabb& box, double dx, double dy, double dz, const std::vector<Aabb>* solids = nullptr);
+// How far `d` along an axis `moved` may go before it meets the box `e` (Shapes.collide against an entity's box; one it is in already does not hold it).
+[[nodiscard]] double stopAtBox(int axis, const Aabb& moved, double d, const Aabb& e);
+// LivingEntity.onClimbable for whatever has its feet in the block `here` at (x, y, z): a ladder, vines, scaffolding, or a trapdoor open over a ladder.
+[[nodiscard]] bool climbable(const Level& level, Block here, int x, int y, int z);
 // Whether a box overlaps any collision shape (an unloaded chunk counts as solid).
 [[nodiscard]] bool aabbCollides(const Level& level, const Aabb& box);
 

@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(Falcon
-    VERSION 0.23.0
+    VERSION 0.26.0
     DESCRIPTION "Firecrest - a C++ block-world sandbox client"
     LANGUAGES CXX C
 )
@@ -194,6 +194,8 @@ add_library(falcon_base
     src/assets/asset_locator.cpp
     src/assets/asset_index.cpp
     src/assets/zip_archive.cpp
+    src/assets/data_packs.cpp
+    src/world/dimensions.cpp
     src/assets/resource_source.cpp
     src/assets/resource_manager.cpp
     src/assets/nbt.cpp
@@ -378,6 +380,9 @@ add_library(falcon_core
     src/render/hand_renderer.cpp
     src/render/particles.cpp
     src/render/item_icons.cpp
+    src/render/icon_cache.cpp
+    src/game/pack_icons.cpp
+    src/game/pack_progress_screen.cpp
     src/render/entity_model.cpp
     src/render/player_preview.cpp
     src/render/keyframe_animation.cpp
@@ -404,7 +409,6 @@ add_library(falcon_core
     src/worldgen/material.cpp
     src/worldgen/overworld_generator.cpp
     src/worldgen/underground.cpp
-    src/worldgen/nether_carver.cpp
     src/worldgen/lod_surface.cpp
     src/net/server_pinger.cpp
     src/net/connection.cpp

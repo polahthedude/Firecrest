@@ -1,5 +1,6 @@
 // GameSession: what grows from the game's own features: a sapling's tree (TreeGrower) and what bone meal does (BoneMealItem and the blocks'
 // performBonemeal).
+#include "falcon/assets/data_packs.hpp"
 #include "falcon/game/game_session.hpp"
 #include "game_session_internal.hpp"
 
@@ -99,17 +100,17 @@ const std::string& GameSession::flowerFeatureOf(std::string_view biome) {
     if (const auto it = flowerFeatures_.find(key); it != flowerFeatures_.end()) return it->second;
     std::string found;
     const std::filesystem::path worldgen = dataRoot_ / "data" / "minecraft" / "worldgen";
-    std::string path = key.substr(key.find(':') == std::string::npos ? 0 : key.find(':') + 1);
-    std::ifstream in(worldgen / "biome" / (path + ".json"));
+    std::string path = key.rfind("minecraft:", 0) == 0 ? key.substr(10) : key;
+    std::istringstream in = datapacks::open(worldgen / "biome" / (path + ".json"));
     const nlohmann::json doc = nlohmann::json::parse(in, nullptr, false);
     if (doc.is_object() && doc.contains("features") && doc["features"].is_array()) {
         for (const nlohmann::json& step : doc["features"]) {
             for (const nlohmann::json& f : step.is_array() ? step : nlohmann::json::array({step})) {
                 if (!found.empty() || !f.is_string()) continue;
                 std::string placed = f.get<std::string>();
-                placed = placed.substr(placed.find(':') == std::string::npos ? 0 : placed.find(':') + 1);
+                if (placed.rfind("minecraft:", 0) == 0) placed.erase(0, 10);
                 if (placed.rfind("flower_", 0) != 0) continue;
-                std::ifstream pin(worldgen / "placed_feature" / (placed + ".json"));
+                std::istringstream pin = datapacks::open(worldgen / "placed_feature" / (placed + ".json"));
                 const nlohmann::json p = nlohmann::json::parse(pin, nullptr, false);
                 if (p.is_object() && p.contains("feature") && p["feature"].is_string()) found = p["feature"].get<std::string>();
             }
@@ -431,9 +432,11 @@ bool GameSession::growWaterPlants(int x, int y, int z, int face) {
     return true;
 }
 
-std::optional<nlohmann::json> GameSession::dataFileSoon(const std::string& file) {
-    const auto read = [path = dataRoot_ / "data" / "minecraft" / file] {
-        std::ifstream in(path);
+std::optional<nlohmann::json> GameSession::dataFileSoon(const std::string& folder, const std::string& id) {
+    const std::string name = id.starts_with("minecraft:") ? id.substr(10) : id;  // (a data pack's own namespace stays)
+    [[maybe_unused]] const std::string file = folder + "/" + name + ".json";
+    const auto read = [path = datapacks::in(dataRoot_ / "data" / "minecraft" / folder, name)] {
+        std::istringstream in = datapacks::open(path);
         return nlohmann::json::parse(in, nullptr, false);
     };
 #ifdef __3DS__
@@ -457,8 +460,7 @@ const std::vector<MobSpawnChoice>* GameSession::biomeSpawns(const char* category
             auto found = structureSpawns_.find(name);
             if (found == structureSpawns_.end()) {
                 std::map<std::string, std::pair<bool, std::vector<MobSpawnChoice>>> overrides;
-                const std::string path = name.substr(name.find(':') == std::string::npos ? 0 : name.find(':') + 1);
-                const std::optional<nlohmann::json> file = dataFileSoon("worldgen/structure/" + path + ".json");
+                const std::optional<nlohmann::json> file = dataFileSoon("worldgen/structure", name);
                 if (!file) return &none;  // (nothing spawns there this time)
                 const nlohmann::json& doc = *file;
                 if (doc.is_object() && doc.contains("spawn_overrides") && doc["spawn_overrides"].is_object()) {
@@ -490,8 +492,7 @@ const std::vector<MobSpawnChoice>* GameSession::biomeSpawns(const char* category
     auto it = biomeSpawns_.find(biome);
     if (it == biomeSpawns_.end()) {
         std::map<std::string, std::vector<MobSpawnChoice>> table;
-        const std::string path = biome.substr(biome.find(':') == std::string::npos ? 0 : biome.find(':') + 1);
-        const std::optional<nlohmann::json> file = dataFileSoon("worldgen/biome/" + path + ".json");
+        const std::optional<nlohmann::json> file = dataFileSoon("worldgen/biome", biome);
         if (!file) return &none;
         const nlohmann::json& doc = *file;
         const auto strip = [](std::string n) { return n.rfind("minecraft:", 0) == 0 ? n.substr(10) : n; };
@@ -525,7 +526,7 @@ const nlohmann::json& GameSession::placeAttribute(const char* name) {
     const auto attribute = [&](const std::string& key, const std::filesystem::path& file) -> const nlohmann::json& {
         auto it = musicAttributes_.find(key);
         if (it == musicAttributes_.end()) {
-            std::ifstream in(file);
+            std::istringstream in = datapacks::open(file);
             it = musicAttributes_.emplace(key, nlohmann::json::parse(in, nullptr, false)).first;
         }
         static const nlohmann::json none;
@@ -540,7 +541,7 @@ const nlohmann::json& GameSession::placeAttribute(const char* name) {
         const std::array<int, 4> here{static_cast<int>(std::floor(player_.x)), static_cast<int>(std::floor(player_.eyeY())), static_cast<int>(std::floor(player_.z)), in};
         if (here != biomeHereAt_) biomeHereAt_ = here, biomeHere_ = std::string(biomeNameAt(here[0], here[1], here[2]));
         const std::string& biome = biomeHere_;
-        const std::string path = biome.substr(biome.find(':') == std::string::npos ? 0 : biome.find(':') + 1);
+        const std::string path = biome.rfind("minecraft:", 0) == 0 ? biome.substr(10) : biome;
         const nlohmann::json& own = attribute("biome:" + biome, data / "worldgen" / "biome" / (path + ".json"));
         if (!own.is_null()) return own;
     }
@@ -608,8 +609,8 @@ void GameSession::tickAmbience() {
         renderer_.lightAt(static_cast<int>(std::floor(player_.x)), static_cast<int>(std::floor(player_.eyeY())), static_cast<int>(std::floor(player_.z)), sky, block);
         const float dark = (timeline_ ? timeline_->darkSteps(static_cast<double>(dayTime_)) : daycycle::sky(static_cast<double>(dayTime_)).darkSteps);
         particles_.setSkyDark(dark);
-        const float f = std::max(static_cast<float>(block), dimension_ == 0 ? static_cast<float>(sky) - dark : 0.0f) / 15.0f;
-        const float ambient = dimension_ == 1 ? 0.1f : dimension_ == 2 ? 0.25f : 0.0f;  // (the dimension types' ambient_light)
+        const float f = std::max(static_cast<float>(block), rules().sky == 0 ? static_cast<float>(sky) - dark : 0.0f) / 15.0f;
+        const float ambient = rules().ambient;  // (the dimension type's ambient_light)
         vignette_ += ((1.0f - ambient) * std::clamp(1.0f - f / (4.0f - 3.0f * f), 0.0f, 1.0f) - vignette_) * 0.01f;
     }
     if (!a.is_object()) return;

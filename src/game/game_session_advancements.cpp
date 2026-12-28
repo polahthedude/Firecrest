@@ -10,8 +10,10 @@
 namespace falcon {
 
 namespace {
+// (as the conditions are read: without "minecraft:")
+std::string bareDimension(const std::string& id) { return id.starts_with("minecraft:") ? id.substr(10) : id; }
 int fl(double v) { return static_cast<int>(std::floor(v)); }
-const char* dimensionPath(int dimension) { return dimension == 1 ? "the_nether" : dimension == 2 ? "the_end" : "overworld"; }
+
 std::string plain(std::string_view id) { return std::string(id.starts_with("minecraft:") ? id.substr(10) : id); }
 
 }  // namespace
@@ -51,7 +53,7 @@ void GameSession::checkAdvancements() {
         const ItemStack& stack = inventory_.item(slot);
         if (!stack.isEmpty()) context.items.insert(stack.type().name);
     }
-    context.dimension = dimensionPath(dimension_);
+    context.dimension = bareDimension(dimensionId(dimension_));
     context.event = "location";
     if (const worldgen::OverworldGenerator* generator = activeGenerator(); generator != nullptr && ready_ && advancementWaits("location")) {
         const int x = fl(player_.x), y = fl(player_.y), z = fl(player_.z);
@@ -71,7 +73,7 @@ void GameSession::checkAdvancements() {
 
 // The player's own part of an event.
 void GameSession::playerFacts(AdvancementContext& c) {
-    c.is("player.location.dimension", dimensionPath(dimension_)).number("player.location.position.y", player_.y);
+    c.is("player.location.dimension", bareDimension(dimensionId(dimension_))).number("player.location.position.y", player_.y);
     static constexpr std::pair<int, const char*> kWorn[] = {{Inventory::kHead, "head"}, {Inventory::kChest, "chest"}, {Inventory::kLegs, "legs"}, {Inventory::kFeet, "feet"}};
     for (const auto& [slot, name] : kWorn) {
         if (const ItemStack& worn = inventory_.item(slot); !worn.isEmpty()) c.is(std::string("player.equipment.") + name + ".items", worn.type().name);
@@ -103,7 +105,7 @@ bool GameSession::smokeUnder(int x, int y, int z) const {
 
 void GameSession::mobFacts(AdvancementContext& c, const Mob& m) const {
     const std::string id = m.species->id;
-    c.is("entity.entity_type", id).is("entity.flags.is_baby", m.growth < 0).is("entity.location.dimension", dimensionPath(dimension_));
+    c.is("entity.entity_type", id).is("entity.flags.is_baby", m.growth < 0).is("entity.location.dimension", bareDimension(dimensionId(dimension_)));
     if (!m.variant.empty()) c.is("entity.components." + id + "/variant", m.variant);
     if (!m.armor[0].empty()) c.is("entity.equipment.head.items", m.armor[0]);
     if (isOminousBanner(gearStack(m, 0))) c.is("entity.equipment.head.items", "white_banner").is("entity.equipment.head.components.banner_patterns", "ominous");

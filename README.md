@@ -18,7 +18,7 @@ An open-source client for **Minecraft: Java Edition 26.4.1**, written in C++. It
 - **Resource packs:** find them on Modrinth in Firecrest Builder and put them on your console's card.
 - **On the Wii:** console-style menus, with a Wii Remote and Nunchuk, a Classic Controller, a GameCube controller, or a Remote and the Balance Board.
 
-Not ready yet: account sign-in, mods, and most of what data packs can do. The Wii is slower than a PC (shocker), and while chunk generation is heavily optimized, it's still a little slow.
+Not ready yet: account sign-in and mods. Most data packs work (`docs/data-packs.md` says what does not). The Wii is slower than a PC (shocker), and while chunk generation is heavily optimized, it's still a little slow.
 
 ## Get started
 

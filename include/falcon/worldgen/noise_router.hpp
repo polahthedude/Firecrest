@@ -24,6 +24,7 @@ namespace falcon::worldgen {
 
 struct NoiseSettings {
     int minY = -64;
+    int fullMinY = -64, fullHeight = 384;  // as the file has them, where a data pack's world reaches further than ours: what "above the bottom" counts from
     int height = 384;
     int seaLevel = 63;
     std::string defaultBlock = "minecraft:stone";

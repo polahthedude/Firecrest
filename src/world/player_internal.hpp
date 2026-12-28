@@ -4,6 +4,7 @@
 // in each pose and the walk over the shapes a box may touch.
 #include "falcon/world/player.hpp"
 
+#include "falcon/world/block_position.hpp"
 #include "falcon/world/fluids.hpp"
 #include "falcon/worldgen/java_math.hpp"
 
@@ -164,6 +165,10 @@ inline bool forEachCollider(const Level& level, const Aabb& box, Fn&& fn) {
                 const Block block = level.block(bx, by, bz);
                 if (moving.empty() && (shapes.isEmpty(block) ? type != 0 || by < kMinY || by >= kMaxY || level.isLoaded(bx, bz) : type == 1 && !shapes.isLarge(block))) continue;
                 VoxelShape shape = shapes.shape(block);
+                if (const double most = shape.maxOffset(); most > 0.0) {
+                    const std::array<double, 2> off = blockOffset(bx, bz);
+                    shape = shape.shifted(std::clamp(off[0], -most, most), 0.0, std::clamp(off[1], -most, most));
+                }
                 if (shape.empty() && !moving.empty()) {  // (a block sliding: its own shape where it has got to)
                     for (const MovingCollider& m : moving) {
                         if (m.pos[0] == bx && m.pos[1] == by && m.pos[2] == bz) shape = shapes.shape(m.block).shifted(m.shift[0], m.shift[1], m.shift[2]);

@@ -101,7 +101,7 @@ int main(int argc, char** argv) {
     if (pipelineBench) {
         // A first load through the game's path: every chunk is made once, as the renderer's workers do (the caches start empty, so the terrain of
         // the 5 x 5 round each chunk and the feature runs of its 3 x 3 are made as they are first needed). The hash covers every block and biome.
-        const auto pipeline = falcon::WorldPipeline::create(*generator, *registry, root, std::filesystem::temp_directory_path() / "falcon_bench_chunks", seed, error);
+        const auto pipeline = falcon::WorldPipeline::create(*generator, *registry, root, std::filesystem::temp_directory_path() / "falcon_bench_chunks", seed, error, std::getenv("FALCON_OLD_ORDER") == nullptr);  // (=1: as a world from before 0.26.0)
         if (!pipeline) {
             std::fprintf(stderr, "pipeline: %s\n", error.c_str());
             return 1;

@@ -189,6 +189,26 @@ void test_spawn_info() {
     }
 }
 
+// The server turns the player (player_rotation), and what a teleport with Relative.ROTATE_DELTA does to the velocity.
+void test_player_turned() {
+    using namespace falcon::net;
+    MultiplayerClient client(falcon::blockRegistry());
+    RemoteHandler h;
+    float yaw = 0, pitch = 0;
+    bool yawRelative = false, pitchRelative = true;
+    h.rotate = [&](float y, bool ry, float p, bool rp) { yaw = y, yawRelative = ry, pitch = p, pitchRelative = rp; };
+    Writer w;
+    w.f32(90.0f);
+    w.boolean(true);
+    w.f32(-10.0f);
+    w.boolean(false);
+    client.injectPlayPacket(play_in::PlayerRotation, w.data, h);
+    CHECK(yaw == 90.0f && yawRelative && pitch == -10.0f && !pitchRelative);
+    double x = 0.0, y = 0.0, z = 1.0;  // going south, turned to face west: the velocity goes west with them
+    falcon::turnVelocity(x, y, z, 0.0f, -90.0f);
+    CHECK(std::abs(x + 1.0) < 1.0e-5 && std::abs(z) < 1.0e-5 && y == 0.0);
+}
+
 // A level_chunk_with_light's block entities: the beacons among them (by the chunk's block at each) reach the handler with their place; a chunk of stone has none.
 // Each section is one block state (a single-valued palette), so every block of the chunk is that state.
 void test_chunk_beacons() {
@@ -848,6 +868,21 @@ void test_player_real_blocks() {
     CHECK(shapes->isFromGameData() && shapes->shapeCount() > 300 && shapes->stateCount() == registry->stateCount());
     CHECK(shapes->boxes(block("stone")).size() == 1 && shapes->shape(block("stone")).isUnitCube());
     CHECK(shapes->boxes(block("air")).empty() && shapes->boxes(block("water")).empty());
+    // Those the file has no shape for: bamboo and dripstone stand off their block's middle, a shulker box is a cube.
+    CHECK(shapes->shape(block("bamboo")).maxOffset() == 0.25 && shapes->boxes(block("bamboo")).size() == 1);
+    CHECK(shapes->shape(block("pointed_dripstone")).maxOffset() == 0.125 && !shapes->shape(block("pointed_dripstone")).empty());
+    CHECK(shapes->shape(block("shulker_box")).isUnitCube());
+    {  // Scaffolding holds up whoever stands on it; a sneak goes down through it.
+        falcon::Level level = makeFloorLevel();
+        level.setBlock(3, -60, 3, block("scaffolding"));
+        PhysicsRun r(level, 3.5, -59.0, 3.5, 0.0f);
+        r.settle();
+        CHECK(r.p.y == -59.0 && r.p.onGround);
+        PlayerInput sneak;
+        sneak.shift = true;
+        for (int i = 0; i < 20; ++i) r.tick(sneak);
+        CHECK(r.p.y < -59.5);
+    }
 
     {  // A second leaf litter, petal, candle or snow layer goes into the same cell as one more piece (canBeReplaced + getStateForPlacement).
         const auto index = [&](const char* name) { return static_cast<int>(registry->findBlock(name).value()); };
@@ -1288,6 +1323,7 @@ void test_player_physics() {
     test_remote_players();
     test_server_packets();
     test_spawn_info();
+    test_player_turned();
     test_chunk_beacons();
     test_player_current();
     test_player_real_blocks();

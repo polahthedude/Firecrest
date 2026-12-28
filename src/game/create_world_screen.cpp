@@ -107,7 +107,6 @@ private:
 
 const char* const kModeIds[] = {"survival", "hardcore", "creative"};
 const char* const kDifficultyIds[] = {"peaceful", "easy", "normal", "hard"};
-const char* const kTypeIds[] = {"normal", "flat", "large_biomes", "amplified", "single_biome_surface"};
 
 }  // namespace
 
@@ -225,9 +224,14 @@ void CreateWorldScreen::buildGameTab(const Rect& g) {
 }
 
 void CreateWorldScreen::buildWorldTab(const Rect& g) {
-    typeButton_ = &addCycle({g.x, g.y, 150, 20}, 5, static_cast<int>(settings_.type),
-                            [this](int i) { return optionLabel("selectWorld.mapType", text(std::string("generator.minecraft.") + kTypeIds[i])); },
-                            [this](int i) { settings_.type = static_cast<NewWorldType>(i); });
+    typeIds_ = worldTypeIds(settings_.dataPacks);
+    typeButton_ = &addCycle({g.x, g.y, 150, 20}, static_cast<int>(typeIds_.size()), worldTypeIndex(settings_, typeIds_),
+                            [this](int i) {
+                                const std::string& id = typeIds_[static_cast<std::size_t>(i)];
+                                const std::string key = worldTypeKey(id), name = text(key);
+                                return optionLabel("selectWorld.mapType", name == key ? worldTypeFallback(id) : name);
+                            },
+                            [this](int i) { chooseWorldType(settings_, typeIds_, i); });
 
     customizeButton_ = &addButton(text("selectWorld.customizeType"), {g.x + 160, g.y, 150, 20}, [this] { customizeWorldType(navigator_, services_, settings_); });  // (Superflat's and Single Biome's editors)
 
@@ -256,7 +260,8 @@ void CreateWorldScreen::buildMoreTab(const Rect& g) {
 
 void customizeWorldType(ScreenNavigator& navigator, ScreenServices& services, NewWorldSettings& settings) {
     if (settings.type == NewWorldType::Superflat) {
-        const FlatSettings now = settings.flat.empty() ? FlatSettings{} : FlatSettings::parse(settings.flat, [](const std::string&) { return true; });
+        const std::string from = withPackPreset(settings).flat;  // (a data pack may have its own Superflat)
+        const FlatSettings now = from.empty() ? FlatSettings{} : FlatSettings::parse(from, [](const std::string&) { return true; });
         navigator.push(std::make_unique<FlatLayersScreen>(navigator, services, now, [&settings](const FlatSettings& s) { settings.flat = s.text(); }));
     } else if (settings.type == NewWorldType::SingleBiome) {
         navigator.push(std::make_unique<SingleBiomeScreen>(navigator, services, settings.singleBiome, [&settings](const std::string& biome) { settings.singleBiome = biome; }));
@@ -285,7 +290,7 @@ void CreateWorldScreen::refresh() {
         cheatsButton_->tooltip = text("selectWorld.allowCommands.info");
     }
     if (typeButton_ != nullptr) {
-        typeButton_->setValues(5, static_cast<int>(settings_.type));
+        typeButton_->setValues(static_cast<int>(typeIds_.size()), worldTypeIndex(settings_, typeIds_));
         typeButton_->tooltip = settings_.type == NewWorldType::Amplified ? text("generator.minecraft.amplified.info") : "";
     }
     if (customizeButton_ != nullptr) {

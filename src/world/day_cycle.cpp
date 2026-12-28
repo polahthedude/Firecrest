@@ -1,3 +1,4 @@
+#include "falcon/assets/data_packs.hpp"
 #include "falcon/world/day_cycle.hpp"
 
 #include "falcon/worldgen/json_tree.hpp"
@@ -184,7 +185,7 @@ std::shared_ptr<const Timeline> Timeline::fromJson(const std::string& dayJson, c
 
 std::shared_ptr<const Timeline> Timeline::loadFromGameData(const std::filesystem::path& dataRoot, std::string& error) {
     const auto read = [](const std::filesystem::path& file) {
-        std::ifstream in(file, std::ios::binary);
+        std::istringstream in = datapacks::open(file);
         std::ostringstream text;
         text << in.rdbuf();
         return text.str();

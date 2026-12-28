@@ -48,6 +48,7 @@ bool MaterialSystem::collectDensityRefs(const std::filesystem::path& worldgenDir
     JsonValue name;
     name.kind = JsonValue::Kind::String;
     name.text = ruleName;
+    if (!ruleName.empty() && ruleName[0] == '{' && !parseJson(ruleName, name, error)) return false;
     return collectRefs(worldgenDir, name, visited, refs, error, 0);
 }
 
@@ -229,27 +230,11 @@ void MaterialSystem::buildSurface(Workspace& ws, const SurfaceTarget& t) const {
     }
 
     static const bool profile = std::getenv("FALCON_PROFILE_WORLDGEN") != nullptr;  // (the split of the surface rules' time, every 100 chunks)
-    static std::atomic<long long> volumeMicros{0}, ruleMicros{0};
+    static std::atomic<long long> ruleMicros{0};
     static std::atomic<long> profiled{0};
-    const auto volumesStart = std::chrono::steady_clock::now();
-    // The ore-vein densities over the chunk volume (the game reads its buffered volume sample inside the chunk); only the
-    // y range a vein can exist in is computed.
-    {
-        for (std::size_t i = 0; i < m.volumeSlots.size(); ++i) {
-            const VolumeSlot& s = m.volumeSlots[i];
-            if (s.size <= 0) continue;
-            DensityVolume vol;
-            vol.sizeX = 16;
-            vol.sizeY = s.size;
-            vol.sizeZ = 16;
-            vol.minX = t.chunkX * 16;
-            vol.minY = s.base;
-            vol.minZ = t.chunkZ * 16;
-            w.volumes[i].resize(vol.size());
-            s.fn.fillVolume(vol, w.volumes[i].data(), DensityWant{.emptyFrom = s.base, .cells = &(w.volumeCells[i] = DensityCells{})});  // (a vein is where it is above 0)
-        }
-    }
-
+    // The ore-vein densities are made as the rules first ask for them (volumeOf): a data pack may hang a vein on a biome
+    // most chunks have none of (Terralith bands its desert caves that way: three volumes of the whole height).
+    w.filled.assign(m.volumeSlots.size(), 0);
     const auto rulesStart = std::chrono::steady_clock::now();
     Impl::Ctx c;
     c.m = &m;
@@ -350,7 +335,7 @@ void MaterialSystem::buildSurface(Workspace& ws, const SurfaceTarget& t) const {
                         bool plain = bottom <= y;
                         for (int i = 0; i < layer.rule.count && plain; ++i) {
                             const auto slot = static_cast<std::size_t>(m.veins[static_cast<std::size_t>(layer.rule.steps[static_cast<std::size_t>(i)].vein)].densitySlot);
-                            const DensityCells& cells = w.volumeCells[slot];
+                            const DensityCells& cells = m.volumeOf(slot, w, t);
                             plain = (1 << cells.shiftY) >= kLayer && Impl::noVein(cells, lx, y - m.volumeSlots[slot].base, lz);
                         }
                         for (int yy = bottom; anyCut && yy <= y && plain; ++yy) plain = !cut(yy);
@@ -405,10 +390,9 @@ void MaterialSystem::buildSurface(Workspace& ws, const SurfaceTarget& t) const {
     }
     if (profile) {
         const auto end = std::chrono::steady_clock::now();
-        volumeMicros += std::chrono::duration_cast<std::chrono::microseconds>(rulesStart - volumesStart).count();
         ruleMicros += std::chrono::duration_cast<std::chrono::microseconds>(end - rulesStart).count();
         if (const long n = ++profiled; n % 100 == 0)
-            std::fprintf(stderr, "[surface profile] %ld chunks: vein volumes %.1f ms, rules %.1f ms\n", n, volumeMicros / 1000.0 / n, ruleMicros / 1000.0 / n);
+            std::fprintf(stderr, "[surface profile] %ld chunks: rules %.1f ms\n", n, ruleMicros / 1000.0 / n);
     }
 }
 

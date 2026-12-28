@@ -216,7 +216,7 @@ void GameSession::tickPortal() {
 
 // Where a portal leads (NetherPortalBlock.getPortalDestination): eight blocks out here are one in the Nether, and nothing past the border.
 std::array<double, 2> GameSession::portalTarget(double x, double z, int dimension) const {
-    const double scale = dimension == 1 ? 1.0 / 8.0 : 8.0;
+    const double scale = rules().scale / dims_[static_cast<std::size_t>(dimension)].rules.scale;
     return {std::clamp(x * scale, border_.minX(), border_.maxX() - 1.0e-5), std::clamp(z * scale, border_.minZ(), border_.maxZ() - 1.0e-5)};
 }
 
@@ -517,8 +517,8 @@ void GameSession::tryActivateEndPortal(int x, int y, int z) {
 std::optional<PortalShapes::Frame> GameSession::createPortalAt(double x, double y, double z, int axis) {
     const Level& level = renderer_.level();
     PortalShapes::Room room;
-    room.minY = dimension_ == 1 ? 0 : kMinY;
-    room.top = dimension_ == 1 ? 127 : kMaxY - 1;  // (the Nether: not over its roof)
+    room.minY = std::max(rules().minY, kMinY);
+    room.top = std::min(kMaxY, rules().minY + rules().logicalHeight) - 1;  // (the Nether: not over its roof)
     room.allowed = [&](int bx, int bz) { return level.isLoaded(bx, bz) && border_.inside(bx, bz); };
     const auto site = portals().findSite(blockReader(), {fl(x), fl(y), fl(z)}, axis, room);
     if (!site) return std::nullopt;
@@ -656,7 +656,7 @@ void GameSession::tickTravellers() {
         Traveller t;
         if (kind == nether) {
             if (dimension_ == 2 || (dimension_ == 0 && !gameRuleOn("allow_entering_nether_using_portals"))) return std::nullopt;
-            t.dimension = 1 - dimension_;
+            t.dimension = dimension_ == 1 ? 0 : 1;
             const auto [tx, tz] = portalTarget(x, z, t.dimension);
             t.x = tx, t.y = y, t.z = tz;
             const PortalShapes::Frame from = portals().sheetAt(blockReader(), fl(x), fl(y + 0.1), fl(z));

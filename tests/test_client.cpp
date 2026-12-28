@@ -36,6 +36,7 @@ int main() {
     test_now_playing_toast();
     test_recipe_toast();
     test_zip_archive();
+    test_data_packs();
     test_nbt();
     test_options_file();
     test_game_options_round_trip();

@@ -16,6 +16,7 @@
 #include "falcon/world/recipes.hpp"
 #include "falcon/world/water_fog.hpp"
 #include "falcon/worldgen/underground.hpp"
+#include "falcon/net/remote_looks.hpp"
 
 #include "falcon/world/hazards.hpp"
 
@@ -73,8 +74,8 @@ void GameSession::tickPlayer(double seconds, bool steering) {
     // A menu that does not stop the game (the inventory) takes the keys: no walking, no jumping, but the world goes on.
     const PlayerInput input = steering ? sampleInput() : PlayerInput{};
     if (steering && services_.options.toggleSprint && !input.forward) sprintLatched_ = false;  // stopping ends a toggled sprint
-    // On a server a stall is not caught up in a burst: an anti-cheat (Grim's Timer) reads ten ticks in one frame as a client that runs fast. The late ticks are dropped.
-    const int limit = remote_ ? kMaxRemoteTicksPerFrame : std::max(kMaxTicksPerFrame, static_cast<int>(static_cast<float>(kMaxTicksPerFrame) * cmd_.tickRate / 20.0f));
+    // (On a server too, as the game does: held to 2, a frame longer than 100 ms walked the player in slow motion.)
+    const int limit = remote_ ? kMaxTicksPerFrame : std::max(kMaxTicksPerFrame, static_cast<int>(static_cast<float>(kMaxTicksPerFrame) * cmd_.tickRate / 20.0f));
     for (int i = 0; i < std::min(due, limit); ++i) {
         const auto began = std::chrono::steady_clock::now();
         playerAgeTicks_ += 1.0;
@@ -158,6 +159,15 @@ void GameSession::tickPlayer(double seconds, bool steering) {
                         const std::string_view k = m.species->id;
                         const Aabb box = m.box();
                         if (m.boat || k == "shulker" || (k == "happy_ghast" && m.growth >= 0 && (player_.y >= box.maxY || m.stillTimeout > 0))) player_.entityBoxes.push_back(box);
+                    }
+                }
+                if (remote_ && info_.gameType != 3) {
+                    for (const auto& [id, p] : remote_->players()) {
+                        if (id == remote_->vehicle() || std::abs(p.x - player_.x) > 8.0 || std::abs(p.z - player_.z) > 8.0 || remote_->isPlayerEntity(p)) continue;
+                        const std::string* k = remote_->mobName(p.type);
+                        Aabb box{};
+                        if (k == nullptr || !(k->ends_with("_boat") || k->ends_with("_raft") || *k == "shulker" || *k == "happy_ghast") || !remoteBox(p, box)) continue;
+                        if (*k != "happy_ghast" || (!net::remoteBaby(*k, p) && player_.y >= box.maxY)) player_.entityBoxes.push_back(box);
                     }
                 }
                 const double fellBefore = player_.fallDistance, yBefore = player_.y;
@@ -249,7 +259,7 @@ void GameSession::tickPlayer(double seconds, bool steering) {
     }
     // Entity.checkBelowWorld: 64 below the dimension's floor (0 in the Nether and the End) the void hurts whoever is there, 4 at a time through
     // any protection, in Creative too.
-    if (!pinnedPose_ && player_.y < (dimension_ == 0 ? static_cast<double>(kMinY) : 0.0) - 64.0) hurt(4.0f, false, true, DamageKind::Void);
+    if (!pinnedPose_ && player_.y < static_cast<double>(rules().minY) - 64.0) hurt(4.0f, false, true, DamageKind::Void);
 }
 
 // Minecraft.tick with the game frozen: the player goes on (and its effects), the rest stands where it is.
@@ -413,6 +423,10 @@ void GameSession::tickMobs() {
     in.playerPitch = player_.pitch;
     in.playerTargetable = !dead_ && (info_.gameType == 0 || info_.gameType == 2);
     in.playerPushable = !dead_ && info_.gameType != 3 && mount_ == 0 && sleepTicks_ < 0;
+    in.playerThere = !dead_ && info_.gameType != 3;
+    in.playerClimbing = player_.wasOnClimbable();
+    if (const Aabb box = player_.boundingBox(); sleepTicks_ < 0) in.playerWidth = static_cast<float>(box.maxX - box.minX), in.playerHeight = static_cast<float>(box.maxY - box.minY);
+    else in.playerWidth = in.playerHeight = 0.2f;  // (LivingEntity.SLEEPING_DIMENSIONS)
     in.playerHealth = vitals_.health;
     in.playerSneaking = player_.sneaking;
     in.playerSprinting = player_.sprinting;
@@ -434,7 +448,6 @@ void GameSession::tickMobs() {
         if (!worn.isEmpty() && worn.type().name.rfind("golden_", 0) == 0 && worn.type().armorSlot != EquipSlot::None) in.playerWearsGold = true;
     }
     in.playerLook = Look{player_.yaw, player_.pitch}.forward();
-    in.night = dimension_ == 0 && in.darkSteps >= 4.0f;
     in.mount = mount_;
     in.trading = tradingWith_;
     in.mountForward = mountForward_;
@@ -445,7 +458,13 @@ void GameSession::tickMobs() {
     in.difficulty = difficulty_;
     in.dayTime = dayTime_;
     in.dimension = dimension_;
-    in.darkSteps = dimension_ != 0 ? 0.0f : (timeline_ ? timeline_->darkSteps(static_cast<double>(dayTime_)) : daycycle::sky(static_cast<double>(dayTime_)).darkSteps);
+    in.zombify = rules().piglinsZombify, in.heat = rules().snowGolemMelts;
+    in.minY = rules().minY;
+    in.roof = rules().ceiling ? std::min(kMaxY, rules().minY + rules().logicalHeight) - 2 : 0;
+    in.monsterBlockLight = rules().monsterBlockLight, in.monsterLightMin = rules().monsterLightMin, in.monsterLightMax = rules().monsterLightMax;
+    in.darkSteps = rules().sky != 0 || !rules().skylight ? 0.0f : (timeline_ ? timeline_->darkSteps(static_cast<double>(dayTime_)) : daycycle::sky(static_cast<double>(dayTime_)).darkSteps);
+    in.night = rules().sky == 0 && in.darkSteps >= 4.0f;  // (the hour's: a creaking and the bees do not go by the weather's dark)
+    if (dimension_ == 0) in.darkSteps = weather_.darken(in.darkSteps);
     in.spectating = info_.gameType == 3;
     in.spawnMobs = gameRuleOn("spawn_mobs");
     in.spawnMonsters = gameRuleOn("spawn_monsters");
@@ -1072,6 +1091,7 @@ void GameSession::positionRider() {
     const Mob* m = mobSim_ ? mobSim_->find(mount_) : nullptr;
     if (m == nullptr) return;
     std::array<double, 3> seat = {m->x, m->y + Mobs::seatHeight(*m) - 0.6, m->z};  // (less the 0.6 a player hangs below the attachment point)
+    if (const double ahead = Mobs::seatAhead(*m), yaw = static_cast<double>(m->yaw) * 3.14159265358979 / 180.0; ahead != 0.0) seat[0] -= std::sin(yaw) * ahead, seat[2] += std::cos(yaw) * ahead;
     if (m->boat) seat = m->boat->seat(std::string_view(m->species->id).find("raft") != std::string_view::npos, 0, m->passenger != 0 ? 2 : 1);
     player_.xo = player_.x, player_.yo = player_.y, player_.zo = player_.z;
     player_.x = seat[0], player_.y = seat[1], player_.z = seat[2];
@@ -1470,7 +1490,7 @@ bool GameSession::lightOre(int x, int y, int z) {
 
 // TurtleEggBlock.destroyEgg: one egg of those the player stands on breaks, one time in `chance` (not while sneaking: isSteppingCarefully).
 void GameSession::crackTurtleEgg(int chance) {
-    if (info_.gameType == 3 || player_.sneaking || std::uniform_int_distribution<int>(0, chance - 1)(rng_) != 0) return;
+    if (remote_ || info_.gameType == 3 || player_.sneaking || std::uniform_int_distribution<int>(0, chance - 1)(rng_) != 0) return;  // (a server breaks its own: ours broken alone, the player sank into it and was pulled back)
     const int ex = static_cast<int>(std::floor(player_.x)), ey = static_cast<int>(std::floor(player_.y)), ez = static_cast<int>(std::floor(player_.z));
     const Block egg = renderer_.level().block(ex, ey, ez);
     if (registry_->type(egg).name != "turtle_egg") return;

@@ -44,6 +44,12 @@ struct PoolElement {
     std::array<int, 3> tmplSize{};                    // a single element's template's size
     std::shared_ptr<const ProcessorList> processors;
     int waterlogOverride = -1;  // override_liquid_settings: 1 apply, 0 ignore, -1 the structure's
+    // corner_constraint: the piece only goes where enough corners of its box have a density in range (CornerConstraint.test).
+    struct Corners {
+        float min = 0, max = 0;
+        int padding = 0, checked = 3 /* 1 bottom, 2 top, 3 all */, required = 1, atMost = 8;
+    };
+    std::vector<Corners> corners;
     std::string feature;
     std::vector<std::shared_ptr<const PoolElement>> elements;
     std::vector<std::array<std::vector<JigsawBlock>, 4>> jigsawsAt;  // a single element: per palette and rotation, its jigsaw blocks placed at 0, 0, 0 (worked out once)

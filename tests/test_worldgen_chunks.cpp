@@ -1,4 +1,6 @@
 // D:/Projects/Falcon/tests/worldgen_chunks tests (the others are in D:/Projects/Falcon/tests/test_worldgen_chunks_*.cpp).
+#include "falcon/assets/data_packs.hpp"
+#include <fstream>
 #include "test_worldgen_chunks_support.hpp"
 
 #include "falcon/worldgen/lod_surface.hpp"
@@ -113,6 +115,27 @@ void testUnderground(const GameData& gd, const falcon::BlockRegistry& registry, 
     for (const char* ore : {"coal_ore", "iron_ore", "copper_ore", "deepslate_iron_ore", "deepslate_redstone_ore"}) CHECK(found[ore] > 20);
     CHECK(found["tuff"] > 100 && found["gravel"] > 100);
     CHECK(airAtBorder > 50 && static_cast<double>(airNextToAir) > 0.5 * static_cast<double>(airAtBorder));  // a cave goes on over the border
+    {   // A data pack's carvers are the ones used: with every one of the game's at probability 0, nothing is cut.
+        namespace fs = std::filesystem;
+        const fs::path pack = fs::temp_directory_path() / "falcon_test_carvers";
+        fs::create_directories(pack / "data" / "minecraft" / "worldgen" / "carver");
+        std::ofstream(pack / "pack.mcmeta") << R"({"pack":{"description":"No caves","min_format":129,"max_format":129}})";
+        for (const char* carver : {"cave", "cave_extra_underground", "canyon"})
+            std::ofstream(pack / "data" / "minecraft" / "worldgen" / "carver" / (std::string(carver) + ".json")) << R"({"type":"minecraft:cave","probability":0})";
+        falcon::datapacks::use(gd.root, {pack});
+        const falcon::worldgen::Underground none(registry, 12345, false);
+        none.attach(*gen);
+        const auto a = gen->generate(baseX, baseZ);
+        const auto b = plain.generate(baseX, baseZ);
+        bool same = true;
+        for (int y = falcon::kMinY; y < 150 && same; ++y)
+            for (int z = 0; z < 16; ++z)
+                for (int x = 0; x < 16; ++x) same = same && a->at(x, y, z) == b->at(x, y, z);
+        CHECK(same);
+        falcon::datapacks::use(gd.root, {});
+        underground.attach(*gen);
+        fs::remove_all(pack);
+    }
     // The same chunk twice is the same, and made from other threads' point of view as well.
     const auto one = gen->generate(3, -4);
     const auto two = gen->generate(3, -4);

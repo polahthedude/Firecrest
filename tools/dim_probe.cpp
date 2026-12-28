@@ -10,7 +10,7 @@
 #include "falcon/world/block_registry.hpp"
 #include "falcon/world/chunk.hpp"
 #include "falcon/world/decoration.hpp"
-#include "falcon/worldgen/nether_carver.hpp"
+#include "falcon/worldgen/underground.hpp"
 #include "falcon/worldgen/overworld_generator.hpp"
 
 #include <algorithm>
@@ -70,8 +70,8 @@ int main(int argc, char** argv) {
         return 1;
     }
     if (dim == "nether" && std::getenv("FALCON_NO_NETHER_CARVER") == nullptr) {  // (the Nether's caves, as the game session adds them)
-        auto carver = std::make_shared<const falcon::worldgen::NetherCarver>(seed);
-        generator->setCarver([carver](falcon::worldgen::CarveMask& mask, int x, int z) { carver->carve(mask, x, z); });
+        auto carver = std::make_shared<const falcon::worldgen::Underground>(*registry, seed, false);
+        carver->attach(*generator, carver);
     }
     std::printf("generator ready in %.0f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
 

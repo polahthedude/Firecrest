@@ -31,7 +31,8 @@ public:
     Underground(const Underground&) = delete;
     Underground& operator=(const Underground&) = delete;
 
-    // Makes the generator's chunks with these carvers (and ores), in place of any set before. `keep` is held as long as the generator uses them.
+    // Makes the generator's chunks with its biomes' carvers (and the ores), in place of any set before. `keep` is held as long as the generator uses them.
+    // The carvers are read here from the generator's data (worldgen/carver/*.json, the data packs' over the game's).
     void attach(OverworldGenerator& generator, std::shared_ptr<const Underground> keep = {}) const;
     // Marks the cells the carvers of the 17 x 17 chunks round a chunk cut in it. Thread-safe: the workers that make chunks call it at the
     // same time (they share the plans of the carvers, see SourcePlan in the .cpp).
@@ -40,6 +41,7 @@ public:
 
     static constexpr int kMinY = -64;
     static constexpr int kHeight = 384;
+    struct Carver;  // one worldgen/carver file
 
 private:
     struct Context;
@@ -50,6 +52,7 @@ private:
     template <class Skip>
     void carveEllipsoid(CarveMask& mask, int minX, int minZ, double x, double y, double z, double hr, double vr, const Skip& skip) const;
     void carveFrom(CarveMask& mask, int minX, int minZ, int sourceX, int sourceZ) const;
+    void load(const OverworldGenerator& generator) const;
     void placeOres(Context& c, int sourceX, int sourceZ, const OverworldGenerator& generator) const;
 
     const BlockRegistry& registry_;
@@ -76,6 +79,8 @@ private:
     };
     std::vector<OreBlocks> oreBlocks_;  // by index in ores_
     std::vector<std::vector<double>> oreSines_;  // by index in ores_: sin(pi * step / size) for each step of a vein
+    struct Config;  // the carvers of this generator's biomes, read once by attach
+    mutable std::shared_ptr<const Config> config_;
     std::unique_ptr<PlanCache> plans_;  // (shared by the threads; what it holds is a pure function of the seed and the chunk)
 };
 

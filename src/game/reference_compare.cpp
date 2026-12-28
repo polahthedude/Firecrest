@@ -1,4 +1,6 @@
-﻿#include "falcon/game/reference_compare.hpp"
+﻿#include "falcon/assets/data_packs.hpp"
+#include "falcon/game/reference_compare.hpp"
+#include "falcon/game/command_data.hpp"
 
 #include "falcon/assets/nbt.hpp"
 #include "falcon/assets/resource_manager.hpp"
@@ -11,7 +13,6 @@
 #include "falcon/world/structures.hpp"
 #include "falcon/world/world_pipeline.hpp"
 #include "falcon/world/nether_decoration.hpp"
-#include "falcon/worldgen/nether_carver.hpp"
 #include "falcon/world/chunk.hpp"
 #include "falcon/world/decoration.hpp"
 #include "falcon/world/level_info.hpp"
@@ -602,38 +603,46 @@ void compareLight(RegionFiles& regions, const BlockRegistry& registry, const fs:
 
 // FALCON_CMP_WORLD: every chunk of a world made by tools/worldgen_truth/world.py, in the three dimensions, against the game's path:
 // the chunks stopped at the "terrain" status with Falcon's terrain, the finished ones with Falcon's finished ones.
-// FALCON_CMP_WORLD=<dimension>: that one alone.
+// FALCON_CMP_WORLD=<dimension>: that one alone ("ns:path": a data pack's noise dimension).
 int compareWorld(const fs::path& gameDataDir, const fs::path& cacheDir, const fs::path& worldDir, const BlockRegistry& registry, std::int64_t seed) {
     const std::string only = std::getenv("FALCON_CMP_WORLD");
-    for (const std::string dimension : {"overworld", "the_nether", "the_end"}) {
+    std::vector<std::string> dimensions = {"overworld", "the_nether", "the_end"};
+    if (only.find(':') != std::string::npos) dimensions = {only};
+    for (const std::string& dimension : dimensions) {
         if (only != "1" && only != dimension) continue;
+        const std::size_t colon = dimension.find(':');
+        const std::string ns = colon == std::string::npos ? "minecraft" : dimension.substr(0, colon), path = dimension.substr(colon + 1);
         std::string error;
         worldgen::GeneratorOptions options;
         if (dimension == "overworld") {
             if (!worldgen::loadWorldPreset(gameDataDir, worldgen::worldPresetFor(TerrainStyle::Hills), options, error)) return 1;
+        } else if (colon != std::string::npos) {
+            if (!worldgen::applyPackDimension(gameDataDir / "data" / "minecraft", dimension, options, error)) {
+                std::printf("[compare] %s: %s\n", dimension.c_str(), error.c_str());
+                return 1;
+            }
         } else {
             options.noiseSettings = dimension == "the_nether" ? "minecraft:nether" : "minecraft:end";
             options.biomePreset = "minecraft:" + (dimension == "the_nether" ? std::string("nether") : dimension);
+            if (!worldgen::applyPackDimension(gameDataDir / "data" / "minecraft", dimension, options, error)) return 1;
         }
         const auto generator = worldgen::OverworldGenerator::create(gameDataDir, registry, seed, error, options);
         if (!generator) {
             std::printf("[compare] %s generator: %s\n", dimension.c_str(), error.c_str());
             return 1;
         }
-        if (dimension == "the_nether") {
-            auto carver = std::make_shared<const worldgen::NetherCarver>(seed);
-            generator->setCarver([carver](worldgen::CarveMask& mask, int x, int z) { carver->carve(mask, x, z); });
-        }
-        const auto pipeline = WorldPipeline::create(*generator, registry, gameDataDir, cacheDir, seed, error, dimension == "overworld");
+        const auto pipeline = WorldPipeline::create(*generator, registry, gameDataDir, cacheDir, seed, error);
         if (!pipeline) {
             std::printf("[compare] %s pipeline: %s\n", dimension.c_str(), error.c_str());
             return 1;
         }
-        RegionFiles regions(worldDir / "dimensions" / "minecraft" / dimension / "region");
+        RegionFiles regions(worldDir / "dimensions" / ns / path / "region");
         for (const char* status : {"minecraft:terrain", "minecraft:features", "minecraft:full"}) {
             Tally tally;
             std::map<std::string, std::array<std::uint64_t, 2>> byBiome;  // compared, different
             std::map<std::string, int> unknown, statesOff;
+            std::map<std::string, std::array<std::uint64_t, 3>> byBlock;  // FALCON_CMP_BLOCKS=1: how many the game has, Falcon has, and both have in one place
+            const bool blocks = std::getenv("FALCON_CMP_BLOCKS") != nullptr;
             int chunks = 0, exact = 0, biomeCells = 0, biomesOff = 0, biomeTies = 0;
             int cells = std::getenv("FALCON_CMP_CELLS") != nullptr ? std::atoi(std::getenv("FALCON_CMP_CELLS")) : 0;
             const bool states = std::getenv("FALCON_CMP_STATES") != nullptr;  // (the whole states of those cells, not only their blocks)
@@ -653,6 +662,11 @@ int compareWorld(const fs::path& gameDataDir, const fs::path& cacheDir, const fs
                         const Block game = reference.blocks[static_cast<std::size_t>(sy)][static_cast<std::size_t>(i)], mine = made->at(x, y, z);
                         const std::uint64_t same = tally.same;
                         tally.add(registry, game, mine, y);
+                        if (blocks) {
+                            ++byBlock[registry.type(game).name][0];
+                            ++byBlock[registry.type(mine).name][1];
+                            byBlock[registry.type(game).name][2] += tally.same != same ? 1 : 0;
+                        }
                         auto& biome = byBiome[std::string(generator->biomeNameAt(cx * 16 + x, y, cz * 16 + z))];
                         ++biome[0];
                         if (states ? game == mine : tally.same != same) continue;  // (tally: blocks, whatever their state)
@@ -722,6 +736,7 @@ int compareWorld(const fs::path& gameDataDir, const fs::path& cacheDir, const fs
             for (const auto& [text, n] : unknown) std::printf("   not in Falcon's registry: %s (x%d)\n", text.c_str(), n);
             for (const auto& [block, n] : statesOff) std::printf("   state off: %s (x%d)\n", block.c_str(), n);
             report((dimension + " " + status).c_str(), tally);
+            for (const auto& [name, n] : byBlock) std::printf("[block] %-28s game %8llu  falcon %8llu  both %8llu\n", name.c_str(), static_cast<unsigned long long>(n[0]), static_cast<unsigned long long>(n[1]), static_cast<unsigned long long>(n[2]));
             for (const auto& [biome, n] : byBiome) std::printf("     %-32s %10llu of %llu differ\n", biome.c_str(), static_cast<unsigned long long>(n[1]), static_cast<unsigned long long>(n[0]));
         }
     }
@@ -745,6 +760,7 @@ int runReferenceCompare(const ResourceManager& resources, const fs::path& gameDa
     if (const char* seed = std::getenv("FALCON_CMP_SEED")) info->seed = std::strtoll(seed, nullptr, 10);  // another seed (a probe)
     std::printf("[compare] world %s, seed %lld\n", worldDir.string().c_str(), static_cast<long long>(info->seed));
 
+    datapacks::use(gameDataDir, worldDataPacks(worldDir));  // (the world's own data packs, as the game that made it had them)
     if (std::getenv("FALCON_CMP_WORLD") != nullptr) return compareWorld(gameDataDir, cacheDir, worldDir, *registry, info->seed);
 
     worldgen::GeneratorOptions options;
@@ -763,7 +779,7 @@ int runReferenceCompare(const ResourceManager& resources, const fs::path& gameDa
         int b[6] = {};
         if (std::sscanf(dump, "%d,%d,%d,%d,%d,%d", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) != 6) return 1;
         std::string pipelineError;
-        const auto pipeline = WorldPipeline::create(*generator, *registry, gameDataDir, cacheDir, info->seed, pipelineError, false);
+        const auto pipeline = WorldPipeline::create(*generator, *registry, gameDataDir, cacheDir, info->seed, pipelineError);
         if (!pipeline) {
             std::printf("[dump] %s\n", pipelineError.c_str());
             return 1;
@@ -1021,7 +1037,7 @@ int runReferenceCompare(const ResourceManager& resources, const fs::path& gameDa
         RegionFiles& startRegions = nether ? netherRegions : regions;
         if (end && std::getenv("FALCON_CMP_DIM_BLOCKS")) {  // the End through the game's path (no End saved to compare with: the pillars and a count)
             std::string pipelineError;
-            const auto pipeline = WorldPipeline::create(*generator, *registry, gameDataDir, cacheDir, info->seed, pipelineError, false);
+            const auto pipeline = WorldPipeline::create(*generator, *registry, gameDataDir, cacheDir, info->seed, pipelineError);
             if (!pipeline) {
                 std::printf("[compare] end pipeline: %s\n", pipelineError.c_str());
                 return 1;
@@ -1096,11 +1112,11 @@ int runReferenceCompare(const ResourceManager& resources, const fs::path& gameDa
             return 0;
         }
         if (nether && std::getenv("FALCON_CMP_DIM_BLOCKS")) {  // the Nether's blocks through the game's own path, and through the old one
-            auto carver = std::make_shared<const worldgen::NetherCarver>(info->seed);
-            generator->setCarver([carver](worldgen::CarveMask& mask, int x, int z) { carver->carve(mask, x, z); });
+            auto carver = std::make_shared<const worldgen::Underground>(*registry, info->seed, false);
+            carver->attach(*generator, carver);
             const NetherDecorator old(*generator, *registry, info->seed, 1);
             std::string pipelineError;
-            const auto pipeline = WorldPipeline::create(*generator, *registry, gameDataDir, cacheDir, info->seed, pipelineError, false);
+            const auto pipeline = WorldPipeline::create(*generator, *registry, gameDataDir, cacheDir, info->seed, pipelineError);
             if (!pipeline) {
                 std::printf("[compare] nether pipeline: %s\n", pipelineError.c_str());
                 return 1;
@@ -1179,8 +1195,9 @@ int runReferenceCompare(const ResourceManager& resources, const fs::path& gameDa
             const auto support = BlockSupport::loadFromGameData(gameDataDir, *registry, featureError);
             const std::vector<worldgen::BiomeId> possible = generator->biomeSource().possibleBiomes();
             FeatureDimension dimension;
-            dimension.genMinY = dimension.levelMinY = generator->router().settings().minY;
-            dimension.genHeight = generator->router().settings().height;
+            dimension.levelMinY = generator->router().settings().minY;
+            dimension.genMinY = generator->router().settings().fullMinY;
+            dimension.genHeight = generator->router().settings().fullHeight;
             dimension.levelHeight = 256;
             dimension.seaLevel = generator->seaLevel();
             const auto features = shapes && support ? FeatureSet::load(gameDataDir, generator->biomes(), possible, *registry, structureTags, *shapes, *support, featureError, structures.get(), dimension) : nullptr;
@@ -1252,8 +1269,7 @@ int runReferenceCompare(const ResourceManager& resources, const fs::path& gameDa
                 }
                 if (starts != nullptr) {
                     for (const auto& [name, start] : starts->fields) {
-                        const std::string id = start.getString("id");
-                        if (id.empty() || id == "INVALID") continue;
+                        if (start.getString("id") == "INVALID") continue;  // (26.4 keeps a start under its structure's name, with no id of its own)
                         const NbtTag* pieces = start.get("Children");
                         std::array<long long, 6> bb{};
                         if (pieces != nullptr && !pieces->items.empty()) {

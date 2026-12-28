@@ -44,6 +44,7 @@ struct GeneratorOptions {
     std::string noiseSettings = "minecraft:overworld";           // noise_settings/<name>.json (amplified, large_biomes ...)
     std::string biomePreset = "minecraft:overworld";             // the multi-noise parameter list (biome-parameters/<name>.json)
     std::string singleBiome;                                     // non-empty: this biome everywhere ("ns:fixed" source)
+    std::string biomeListFile;                                   // non-empty: a data pack's dimension, whose biome_source lists the biomes itself
     bool trackFluidUpdates = false;                              // also report the fluid blocks the aquifer wants ticked
 };
 
@@ -55,6 +56,9 @@ struct GeneratorOptions {
 
 // Reads the overworld dimension of a world preset ("ns:normal", "ns:amplified", "ns:large_biomes",
 // "ns:single_biome_surface") into GeneratorOptions. False and `error` when the preset has no noise overworld.
+// A data pack's own dimension (<namespaceDir>/dimension/<name>.json) takes the game's place in `out`; without one `out` is left as it is.
+// False and `error` when the pack's is a kind this generator does not make.
+[[nodiscard]] bool applyPackDimension(const std::filesystem::path& namespaceDir, std::string_view name, GeneratorOptions& out, std::string& error);
 [[nodiscard]] bool loadWorldPreset(const std::filesystem::path& gameDataDir, std::string_view preset, GeneratorOptions& out, std::string& error);
 
 // WORLD_SURFACE / OCEAN_FLOOR / MOTION_BLOCKING of a chunk. Each value is the y of the first free block above the
@@ -136,6 +140,7 @@ public:
 
     // ---- queries ---------------------------------------------------------------------------------------------------
     [[nodiscard]] const BiomeRegistry& biomes() const { return *biomeRegistry_; }
+    [[nodiscard]] const std::filesystem::path& worldgenDir() const { return worldgenDir_; }
     [[nodiscard]] const BiomeSource& biomeSource() const { return *biomeSource_; }
     // BiomeManager.getBiome: the zoomed biome at a block position (any y; works without generating a chunk).
     [[nodiscard]] BiomeId biomeAt(int x, int y, int z) const { return biomeSource_->biomeAt(x, y, z); }

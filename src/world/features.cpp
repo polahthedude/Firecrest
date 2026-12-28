@@ -1,3 +1,4 @@
+#include "falcon/assets/data_packs.hpp"
 #include "falcon/world/features.hpp"
 #include "falcon/util/thread_local.hpp"
 
@@ -190,7 +191,7 @@ std::array<int, 3> offsetOf(const JsonValue* v) {
 
 // IntProvider.
 struct IntProvider {
-    enum class Kind { Constant, Uniform, BiasedToBottom, Clamped, Trapezoid, Weighted, ClampedNormal } kind = Kind::Constant;
+    enum class Kind { Constant, Uniform, BiasedToBottom, VeryBiasedToBottom, Clamped, Trapezoid, Weighted, ClampedNormal } kind = Kind::Constant;
     int a = 0, b = 0, plateau = 0;
     float mean = 0, deviation = 0;
     std::vector<IntProvider> children;  // Clamped: [source]; Weighted: the entries
@@ -203,6 +204,7 @@ struct IntProvider {
             case Kind::Constant: return a;
             case Kind::Uniform: return r.nextIntBetweenInclusive(a, b);
             case Kind::BiasedToBottom: return a + r.nextInt(r.nextInt(b - a + 1) + 1);
+            case Kind::VeryBiasedToBottom: return a + r.nextInt(r.nextInt(r.nextInt(b - a + 1) + 1) + 1);
             case Kind::Clamped: return std::clamp(children[0].sample(r), a, b);
             case Kind::Trapezoid: {
                 // (TrapezoidInt: a symmetric one with no plateau is the difference of two rolls; a plateau over the whole range is one roll)
@@ -244,8 +246,8 @@ IntProvider intProvider(const JsonValue* v) {
     const std::string t = typeOf(v);
     if (t == "constant") {
         p.a = intOf(v->find("value"));
-    } else if (t == "uniform" || t == "biased_to_bottom") {
-        p.kind = t == "uniform" ? IntProvider::Kind::Uniform : IntProvider::Kind::BiasedToBottom;
+    } else if (t == "uniform" || t == "biased_to_bottom" || t == "very_biased_to_bottom") {
+        p.kind = t == "uniform" ? IntProvider::Kind::Uniform : t == "biased_to_bottom" ? IntProvider::Kind::BiasedToBottom : IntProvider::Kind::VeryBiasedToBottom;
         p.a = intOf(v->find("min_inclusive"));
         p.b = intOf(v->find("max_inclusive"));
     } else if (t == "clamped") {
@@ -311,11 +313,19 @@ Anchor anchor(const JsonValue* v) {
     return a;
 }
 struct HeightProvider {
-    int kind = 0;  // 0 constant, 1 uniform, 2 trapezoid, 3 biased to bottom, 4 very biased to bottom
+    int kind = 0;  // 0 constant, 1 uniform, 2 trapezoid, 3 biased to bottom, 4 very biased to bottom, 5 one of `choices` by weight
     int lo = 0, hi = 0, plateau = 0;  // (plateau: the biased ones' "inner")
+    std::vector<std::pair<int, HeightProvider>> choices;  // (weights add up to `hi`)
     bool ok = true;
     [[nodiscard]] int sample(WorldgenRandom& r) const {
         if (kind == 0) return lo;
+        if (kind == 5) {
+            int i = r.nextInt(hi);
+            for (const auto& [weight, provider] : choices) {
+                if ((i -= weight) < 0) return provider.sample(r);
+            }
+            return lo;
+        }
         if (kind >= 3) {
             if (hi - lo - plateau + 1 <= 0) return lo;
             if (kind == 3) {
@@ -349,6 +359,19 @@ HeightProvider heightProvider(const JsonValue* v) {
         return h;
     }
     const std::string t = typeOf(v);
+    if (t == "constant") return heightProvider(v->find("value"));
+    if (t == "weighted_list") {
+        h.kind = 5;
+        if (const JsonValue* list = v->find("distribution"); list != nullptr && list->isArray()) {
+            for (const JsonValue& e : list->items) {
+                h.choices.emplace_back(intOf(e.find("weight"), 1), heightProvider(e.find("data")));
+                h.hi += h.choices.back().first;
+                h.ok = h.ok && h.choices.back().second.ok;
+            }
+        }
+        h.ok = h.ok && h.hi > 0;
+        return h;
+    }
     const Anchor lo = anchor(v->find("min_inclusive")), hi = anchor(v->find("max_inclusive"));
     h.lo = lo.y;
     h.hi = hi.y;
@@ -394,14 +417,14 @@ struct Rule {
 
 // BlockStateProvider.
 struct Provider {
-    enum class Kind { Simple, Weighted, RandomizedInt, Rotated, RandomBlock, RuleBased, Noise, NoiseThreshold, DualNoise } kind = Kind::Simple;
+    enum class Kind { Simple, Weighted, RandomizedInt, Rotated, RandomBlock, RuleBased, Noise, NoiseThreshold, DualNoise, CopyProperties } kind = Kind::Simple;
     Block state = Block::Air;  // (NoiseThreshold: the default state)
     // the noise providers: the noise (and the dual one's slow noise) from their fixed seed, the states to choose from
     std::shared_ptr<const worldgen::NormalNoise> noise, slow;
     float scale = 1.0f, slowScale = 1.0f, threshold = 0.0f, highChance = 0.0f;
     std::vector<Block> states, low, high;  // (Noise, DualNoise, RandomBlock: states; NoiseThreshold: low, high)
     int varietyLo = 1, varietyHi = 1;
-    std::vector<Provider> children;  // Weighted: entries; RandomizedInt, Rotated: [source]; RuleBased: the rules' "then", then the fallback
+    std::vector<Provider> children;  // Weighted: entries; RandomizedInt, Rotated, CopyProperties: [source]; RuleBased: the rules' "then", then the fallback
     std::vector<int> weights;
     int totalWeight = 0;
     std::string property;  // RandomizedInt; Rotated: the direction, empty for a random one
@@ -591,7 +614,9 @@ struct Feature {
         SpeleothemCluster, LargeSpeleothem, Speleothem, CoralTree, CoralClaw, Sequence, Overlay, RootSystem, SculkPatch, StructureTemplate, BlockPile,
         // the Nether and the End (world/features_nether_end.inc)
         HugeFungus, Delta, ReplaceBlobs, ScatteredOre, NeighborSpread, Pillar, PatchySquare, SteppedColumns, EndSpike, EndPlatform, EndGateway,
-        ChorusPlant, EndIsland, Crevasse
+        ChorusPlant, EndIsland, Crevasse,
+        // only in data packs
+        ReplaceSingleBlock, FillLayer, VoidStartPlatform
     } type = Type::Unsupported;
     // huge_fungus: state (stem), state2 (hat), state3 (decor), baseBlock, predicate (replaceable_blocks); delta: state (contents),
     // state2 (rim), heights {size, rim_size}; netherrack_replace_blobs: state, state2 (the target), heights {radius};
@@ -730,8 +755,7 @@ struct FeatureSet::Impl {
     std::deque<Placed> placed;              // the top-level placed features (by index of first appearance), then nested ones
     std::size_t topCount = 0;
     std::vector<std::vector<int>> steps;    // per step: top-level placed features in the game's order (the index is the position)
-    std::vector<int> positionInStep;        // by top-level placed feature
-    std::vector<std::vector<std::vector<int>>> biomeSteps;  // per biome, per step: its placed features
+    std::vector<std::vector<std::vector<int>>> biomeSteps;  // per biome, per step: its placed features, by their place in `steps`
     std::vector<std::vector<bool>> biomeHas;                // per biome: which top-level placed features it has (any step)
     std::unordered_map<std::string, const Placed*> byName;  // every placed feature of the data, by name without the namespace
     std::unordered_map<std::string, std::shared_ptr<const Feature>> configuredByName;  // every configured feature, likewise
@@ -908,7 +932,19 @@ struct FeatureSet::Impl {
                 }
                 return s;
             }
-            case Provider::Kind::RandomBlock: return p.states[static_cast<std::size_t>(r.nextInt(static_cast<int>(p.states.size())))];
+            case Provider::Kind::CopyProperties: {  // (BlockState.withPropertiesOf the block that is there)
+                Block s = stateFrom(p.children[0], r, region, x, y, z);
+                const Block there = region.get(x, y, z);
+                if (s == kNoBlock) return s;
+                for (const BlockProperty& prop : registry->type(there).properties) {
+                    const std::string value(registry->get(there, prop.name));
+                    for (const BlockProperty& own : registry->type(s).properties) {
+                        if (own.name == prop.name && std::find(own.values.begin(), own.values.end(), value) != own.values.end()) s = registry->with(s, prop.name, value);
+                    }
+                }
+                return s;
+            }
+            case Provider::Kind::RandomBlock: return p.states.empty() ? kNoBlock : p.states[static_cast<std::size_t>(r.nextInt(static_cast<int>(p.states.size())))];
             case Provider::Kind::RuleBased:
                 for (std::size_t i = 0; i < p.conditions.size(); ++i) {
                     if (test(p.conditions[i], region, x, y, z)) return stateFrom(p.children[i], r, region, x, y, z);
@@ -1355,6 +1391,32 @@ struct FeatureSet::Impl {
             case Feature::Type::EndGateway:
             case Feature::Type::ChorusPlant:
             case Feature::Type::EndIsland: return placeNetherEnd(f, region, r, x, y, z, top, biomeAt);
+            case Feature::Type::ReplaceSingleBlock: {  // ReplaceBlockFeature: the first target that fits the block there
+                const Block there = region.get(x, y, z);
+                for (const Feature::Target& t : f.targets) {
+                    if (!test(t.rule, there, y, r)) continue;
+                    region.set(x, y, z, t.state);
+                    break;
+                }
+                return true;
+            }
+            case Feature::Type::FillLayer:  // FillLayerFeature: 16 x 16 of the layer `size` above the bottom, where it is air
+                for (int dx = 0; dx < 16; ++dx) {
+                    for (int dz = 0; dz < 16; ++dz) {
+                        if (registry->isAir(region.get(x + dx, dim.levelMinY + f.size, z + dz))) region.set(x + dx, dim.levelMinY + f.size, z + dz, f.state);
+                    }
+                }
+                return true;
+            case Feature::Type::VoidStartPlatform: {  // VoidStartPlatformFeature: stone within 16 of (8, 3, 8) above the origin, cobblestone in its middle
+                const int cx = x >> 4, cz = z >> 4;
+                if (std::max(std::abs(cx), std::abs(cz)) > 1) return true;
+                for (int pz = cz * 16; pz < cz * 16 + 16; ++pz) {
+                    for (int px = cx * 16; px < cx * 16 + 16; ++px) {
+                        if (std::max(std::abs(px - 8), std::abs(pz - 8)) <= 16) region.set(px, y + 3, pz, px == 8 && pz == 8 ? cobblestone : f.state);
+                    }
+                }
+                return true;
+            }
             case Feature::Type::Sequence:  // (stops at the first that places nothing)
                 for (const Placed* c : f.choices) {
                     if (!run(*c, 0, x, y, z, region, r, top, biomeAt)) return false;
@@ -3904,7 +3966,7 @@ public:
         }
         const std::string t = typeOf(v);
         p.offset = offsetOf(v->find("offset"));
-        if (t == "true") {
+        if (t == "true" || t == "unobstructed") {  // (unobstructed: of entities, and a chunk being made holds none)
             p.kind = Predicate::Kind::True;
         } else if (t == "matching_blocks") {
             p.kind = Predicate::Kind::Blocks;
@@ -3916,7 +3978,7 @@ public:
             p.kind = Predicate::Kind::Fluids;
             const JsonValue* f = v->find("fluids");
             const auto add = [&](const std::string& name) {
-                const std::string n = stripNs(name);
+                const std::string n = stripNs(!name.empty() && name[0] == '#' ? name.substr(1) : name);  // (the tags hold the same two fluids)
                 if (n == "water" || n == "flowing_water") p.water = true;
                 else if (n == "lava" || n == "flowing_lava") p.lava = true;
                 else if (n == "empty") p.dry = true;
@@ -4027,15 +4089,15 @@ public:
         const std::string t = typeOf(v);
         if (v == nullptr) {
             p.ok = false;
-        } else if (v->isString() && std::filesystem::exists(dir_ / "block_state_provider" / (stripNs(v->text) + ".json"))) {  // a named provider
+        } else if (v->isString() && datapacks::exists(datapacks::in(dir_ / "block_state_provider", stripNs(v->text)))) {  // a named provider (a pack's too)
             JsonValue named;
             std::string err;
-            if (!worldgen::parseJsonFile(dir_ / "block_state_provider" / (stripNs(v->text) + ".json"), named, err)) {
+            if (!worldgen::parseJsonFile(datapacks::in(dir_ / "block_state_provider", stripNs(v->text)), named, err)) {
                 p.ok = false;
                 return p;
             }
             return provider(&named);
-        } else if (t.empty() || t == "simple_state_provider") {  // a plain state (or the older simple provider)
+        } else if (t.empty() || t == "simple" || t == "simple_state_provider") {  // a plain state (or the older names' simple provider)
             p.state = state(t.empty() ? v : v->find("state"), p.ok);
         } else if (t == "weighted") {
             p.kind = Provider::Kind::Weighted;
@@ -4054,6 +4116,10 @@ public:
             p.property = v->find("property") ? v->find("property")->text : std::string();
             p.values = intProvider(v->find("values"));
             p.ok = p.children[0].ok && p.values.ok;
+        } else if (t == "copy_properties") {
+            p.kind = Provider::Kind::CopyProperties;
+            p.children.push_back(provider(v->find("source")));
+            p.ok = p.children[0].ok;
         } else if (t == "rotated") {
             p.kind = Provider::Kind::Rotated;
             p.children.push_back(provider(v->find("state")));
@@ -4064,10 +4130,11 @@ public:
             const JsonValue* blocks = v->find("blocks");
             if (blocks != nullptr && blocks->isString() && !blocks->text.empty() && blocks->text[0] == '#') {
                 for (const std::size_t b : tags_.inOrder(blocks->text)) p.states.push_back(registry_.defaultState(static_cast<int>(b)));
-            } else if (blocks != nullptr && blocks->isArray()) {
+            } else if (blocks != nullptr && blocks->isArray()) {  // (an empty list: no block, Terralith's "passthrough")
                 for (const JsonValue& e : blocks->items) p.states.push_back(state(&e, p.ok));
+            } else {
+                p.states.push_back(state(blocks, p.ok));
             }
-            p.ok = p.ok && !p.states.empty();
         } else if (t == "noise" || t == "noise_threshold" || t == "dual_noise") {
             p.kind = t == "noise" ? Provider::Kind::Noise : t == "noise_threshold" ? Provider::Kind::NoiseThreshold : Provider::Kind::DualNoise;
             const std::int64_t seed = static_cast<std::int64_t>(doubleOf(v->find("seed")));  // (small seeds only; the game's are)
@@ -4149,7 +4216,7 @@ public:
         p->name = name;
         JsonValue root;
         std::string err;
-        if (worldgen::parseJsonFile(dir_ / "feature" / (name + ".json"), root, err)) {
+        if (worldgen::parseJsonFile(datapacks::in(dir_ / "feature", name), root, err)) {
             p->feature = feature(root);
             p->runnable = true;
         } else {
@@ -4173,9 +4240,9 @@ public:
         p.name = name;
         JsonValue root;
         std::string err;
-        if (worldgen::parseJsonFile(dir_ / "placed_feature" / (name + ".json"), root, err)) {
+        if (worldgen::parseJsonFile(datapacks::in(dir_ / "placed_feature", name), root, err)) {
             readPlaced(p, root);
-        } else if (worldgen::parseJsonFile(dir_ / "feature" / (name + ".json"), root, err)) {
+        } else if (worldgen::parseJsonFile(datapacks::in(dir_ / "feature", name), root, err)) {
             p.feature = feature(root);
             p.runnable = true;
         } else {
@@ -4183,7 +4250,36 @@ public:
         }
     }
 
+    // What a feature names, read before the feature itself: feature() takes 18 KB of stack, and a data pack's features name each other deep
+    // enough to overflow 1 MB (Terralith did). These two take little, so only one feature() is on the stack per inline nesting.
+    void preloadFeature(const JsonValue& v, int depth) {
+        if (depth > 64) return;
+        for (const auto& [key, value] : v.members) {
+            const bool names = key == "feature" || key == "feature_true" || key == "feature_false" || key == "default" || key == "vegetation_feature" ||
+                               key == "features" || key == "data" || key == "cap_feature";
+            const auto one = [&](const JsonValue& e) {
+                if (e.isString()) {
+                    if (names && datapacks::exists(datapacks::in(dir_ / "placed_feature", stripNs(e.text)))) (void)placedByName(e.text);
+                } else if (e.isObject()) {
+                    preloadFeature(e, depth + 1);
+                }
+            };
+            if (value.isArray()) {
+                for (const JsonValue& e : value.items) one(e);
+            } else {
+                one(value);
+            }
+        }
+    }
+    void preloadPlaced(const JsonValue& root) {
+        const JsonValue* ref = root.find("feature");
+        if (ref == nullptr) return;
+        if (ref->isString()) (void)configured(stripNs(ref->text));
+        else preloadFeature(*ref, 0);
+    }
+
     void readPlaced(Placed& p, const JsonValue& root) {
+        if (datapacks::active()) preloadPlaced(root);
         bool ok = true;
         if (const JsonValue* mods = root.find("placement"); mods && mods->isArray()) {
             for (const JsonValue& m : mods->items) {
@@ -4200,7 +4296,7 @@ public:
             if (!f) {
                 JsonValue body;
                 std::string err;
-                f = worldgen::parseJsonFile(dir_ / "feature" / (fname + ".json"), body, err) ? feature(body) : std::make_shared<Feature>();
+                f = worldgen::parseJsonFile(datapacks::in(dir_ / "feature", fname), body, err) ? feature(body) : std::make_shared<Feature>();
             }
             p.feature = f;
         } else if (ref != nullptr && ref->isObject()) {
@@ -4424,6 +4520,21 @@ public:
                 }
             }
             if (ok && f->size > 0) f->type = Feature::Type::Ore;
+        } else if (t == "replace_single_block") {
+            if (const JsonValue* targets = v.find("targets"); targets && targets->isArray()) {
+                for (const JsonValue& tv : targets->items) {
+                    f->targets.push_back({rule(tv.find("target")), state(tv.find("state"), ok)});
+                    ok = ok && f->targets.back().rule.ok;
+                }
+            }
+            if (ok) f->type = Feature::Type::ReplaceSingleBlock;
+        } else if (t == "fill_layer") {
+            f->size = intOf(v.find("height"));
+            f->state = state(v.find("state"), ok);
+            if (ok) f->type = Feature::Type::FillLayer;
+        } else if (t == "void_start_platform") {
+            f->state = registry_.parse("minecraft:stone").value_or(Block::Air);
+            f->type = Feature::Type::VoidStartPlatform;
         } else if (t == "simple_block") {
             f->providers.push_back(provider(v.find("to_place")));
             if (f->providers[0].ok) f->type = Feature::Type::SimpleBlock;
@@ -4459,8 +4570,10 @@ public:
         } else if (t == "simple_random_selector") {
             if (const JsonValue* list = v.find("features"); list && list->isArray()) {
                 for (const JsonValue& e : list->items) f->choices.push_back(placedOf(&e));
+            } else {
+                f->choices.push_back(placedOf(v.find("features")));
             }
-            f->type = Feature::Type::SimpleRandomSelector;
+            if (!f->choices.empty() && f->choices[0] != nullptr) f->type = Feature::Type::SimpleRandomSelector;
         } else if (t == "random_boolean_selector") {
             f->choices.push_back(placedOf(v.find("feature_true")));
             f->choices.push_back(placedOf(v.find("feature_false")));
@@ -4840,11 +4953,15 @@ public:
                 f->type = Feature::Type::RootSystem;
             }
         } else if (t == "sequence" || t == "overlay") {
-            if (const JsonValue* list = v.find("features"); list && list->isArray()) {
-                for (const JsonValue& e : list->items) {
-                    f->choices.push_back(placedOf(&e));
-                    ok = ok && f->choices.back() != nullptr && f->choices.back()->runnable && f->choices.back()->feature->type != Feature::Type::Unsupported;
-                }
+            const JsonValue* list = v.find("features");
+            const auto add = [&](const JsonValue& e) {
+                f->choices.push_back(placedOf(&e));
+                ok = ok && f->choices.back() != nullptr && f->choices.back()->runnable && f->choices.back()->feature->type != Feature::Type::Unsupported;
+            };
+            if (list != nullptr && list->isArray()) {
+                for (const JsonValue& e : list->items) add(e);
+            } else if (list != nullptr) {
+                add(*list);  // (one alone, not in a list)
             }
             if (ok && !f->choices.empty()) f->type = t == "sequence" ? Feature::Type::Sequence : Feature::Type::Overlay;
         } else if (t == "huge_fungus") {
@@ -4947,7 +5064,9 @@ public:
         if (!f) {
             JsonValue body;
             std::string err;
-            f = worldgen::parseJsonFile(dir_ / "feature" / (name + ".json"), body, err) ? feature(body) : std::make_shared<Feature>();
+            const bool read = worldgen::parseJsonFile(datapacks::in(dir_ / "feature", name), body, err);
+            if (read && datapacks::active()) preloadFeature(body, 0);
+            f = read ? feature(body) : std::make_shared<Feature>();  // (a reference into an unordered_map outlives its growth)
         }
         return f;
     }
@@ -5147,18 +5266,31 @@ std::unique_ptr<FeatureSet> FeatureSet::load(const std::filesystem::path& dataDi
     }
     std::set<Node> visited, onStack;
     std::vector<Node> sorted;
-    const std::function<bool(const Node&)> dfs = [&](const Node& n) -> bool {
-        if (visited.count(n)) return false;
-        if (onStack.count(n)) return true;
-        onStack.insert(n);
-        if (const auto it = edges.find(n); it != edges.end()) {
-            for (const Node& nx : it->second) {
-                if (dfs(nx)) return true;
+    // Depth first without recursion: with a data pack's biomes the chain is over a thousand features long, too deep for the stack.
+    using Out = std::set<Node>;
+    static const Out kNone;
+    const auto outOf = [&](const Node& n) -> const Out& {
+        const auto it = edges.find(n);
+        return it != edges.end() ? it->second : kNone;
+    };
+    const auto dfs = [&](const Node& start) {  // true: a cycle
+        std::vector<std::pair<Node, Out::const_iterator>> stack;
+        onStack.insert(start);
+        stack.emplace_back(start, outOf(start).begin());
+        while (!stack.empty()) {
+            auto& [n, next] = stack.back();
+            if (next == outOf(n).end()) {
+                onStack.erase(n);
+                visited.insert(n);
+                sorted.push_back(n);
+                stack.pop_back();
+                continue;
             }
+            const Node nx = *next++;
+            if (visited.count(nx)) continue;
+            if (!onStack.insert(nx).second) return true;
+            stack.emplace_back(nx, outOf(nx).begin());
         }
-        onStack.erase(n);
-        visited.insert(n);
-        sorted.push_back(n);
         return false;
     };
     for (const auto& [node, out] : edges) {
@@ -5176,22 +5308,25 @@ std::unique_ptr<FeatureSet> FeatureSet::load(const std::filesystem::path& dataDi
         loader.byName_[name] = &impl.placed.back();
     }
     for (std::size_t i = 0; i < names.size(); ++i) loader.fill(impl.placed[i], names[i]);
-    impl.positionInStep.assign(names.size(), -1);
+    std::map<Node, int> positionInStep;  // (a feature may be in one step for one biome and in another for the next: it has a place in each)
     impl.steps.assign(stepCount, {});
     for (const Node& n : sorted) {
         auto& step = impl.steps[static_cast<std::size_t>(n.first)];
-        impl.positionInStep[static_cast<std::size_t>(n.second)] = static_cast<int>(step.size());
+        positionInStep[n] = static_cast<int>(step.size());
         step.push_back(n.second);
     }
     {  // every other placed feature too, for the structures' feature pieces
         std::error_code ec;
-        for (const auto& e : std::filesystem::directory_iterator(dataDir / "data" / "minecraft" / "worldgen" / "placed_feature", ec)) {
-            if (e.path().extension() == ".json") (void)loader.placedByName(e.path().stem().string());
-        }
+        // (their names as the files elsewhere give them: without "minecraft:")
+        const auto names = [&](const char* kind) {
+            const std::filesystem::path dir = dataDir / "data" / "minecraft" / "worldgen" / kind;
+            std::vector<std::string> out;
+            for (const std::filesystem::path& file : datapacks::list(dir)) out.push_back(stripNs(datapacks::idOf(dir, file)));
+            return out;
+        };
+        for (const std::string& name : names("placed_feature")) (void)loader.placedByName(name);
         impl.byName = loader.byName_;
-        for (const auto& e : std::filesystem::directory_iterator(dataDir / "data" / "minecraft" / "worldgen" / "feature", ec)) {
-            if (e.path().extension() == ".json") impl.configuredByName[e.path().stem().string()] = loader.configured(e.path().stem().string());
-        }
+        for (const std::string& name : names("feature")) impl.configuredByName[name] = loader.configured(name);
     }
     impl.biomeSteps.assign(biomes.size(), {});
     impl.biomeHas.assign(biomes.size(), std::vector<bool>(names.size(), false));
@@ -5202,7 +5337,7 @@ std::unique_ptr<FeatureSet> FeatureSet::load(const std::filesystem::path& dataDi
             for (const std::string& name : info.featureSteps[step]) {
                 const auto it = indexOf.find(name);
                 if (it == indexOf.end()) continue;  // (a biome the biome source never gives)
-                impl.biomeSteps[b][step].push_back(it->second);
+                if (const auto at = positionInStep.find({static_cast<int>(step), it->second}); at != positionInStep.end()) impl.biomeSteps[b][step].push_back(at->second);
                 impl.biomeHas[b][static_cast<std::size_t>(it->second)] = true;
             }
         }
@@ -5251,10 +5386,7 @@ void FeatureSet::decorate(DecorationRegion& region, std::int64_t worldSeed, cons
         std::vector<int> ids;  // positions in the step's list
         for (const worldgen::BiomeId b : biomesNearby) {
             if (b >= impl.biomeSteps.size() || step >= impl.biomeSteps[b].size()) continue;
-            for (const int placed : impl.biomeSteps[b][step]) {
-                const int position = impl.positionInStep[static_cast<std::size_t>(placed)];
-                if (position >= 0) ids.push_back(position);
-            }
+            ids.insert(ids.end(), impl.biomeSteps[b][step].begin(), impl.biomeSteps[b][step].end());
         }
         std::sort(ids.begin(), ids.end());
         ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
@@ -5294,8 +5426,7 @@ std::size_t FeatureSet::stepCount() const { return impl_->steps.size(); }
 std::size_t FeatureSet::featureCount() const { return impl_->topCount; }
 std::vector<std::string> FeatureSet::notRunnable() const {
     std::vector<std::string> out;
-    for (std::size_t i = 0; i < impl_->topCount; ++i) {
-        const Placed& p = impl_->placed[i];
+    for (const Placed& p : impl_->placed) {  // (the ones a selector picks from too)
         if (p.runnable && p.feature->type != Feature::Type::Unsupported) continue;
         out.push_back(p.name + " (" + (p.runnable ? p.feature->typeName : std::string("placement")) + ")");
     }

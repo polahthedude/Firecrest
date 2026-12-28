@@ -1,10 +1,13 @@
 // Structure templates (StructureTemplate, StructurePlaceSettings, the processors) and the structures made of a few template pieces:
 // shipwrecks and igloos (docs/horizon-parity-gaps.md §1.5). Horizon is a behaviour reference only (LGPL).
 
+#include "falcon/assets/resource_source.hpp"
+#include "falcon/assets/data_packs.hpp"
 #include "structure_templates.hpp"
 
 #include "falcon/assets/snbt.hpp"
 #include "falcon/world/block_containers.hpp"
+#include "falcon/world/old_names.hpp"
 #include "falcon/worldgen/legacy_noise.hpp"
 
 #include <deque>
@@ -19,6 +22,95 @@
 namespace falcon {
 
 using worldgen::JsonValue;
+
+// ---------------------------------------------------------------------------------------------------------------
+// Files of older versions (falcon/world/old_names.hpp)
+
+std::string currentBlockText(std::string text) {
+    const std::size_t end = std::min(text.find('['), text.size());
+    const std::string_view name(text.data(), end);
+    if (name == "chain") return text.replace(0, end, "iron_chain");
+    if (name == "grass") return text.replace(0, end, "short_grass");
+    if (name == "grass_path") return text.replace(0, end, "dirt_path");
+    if (name == "cauldron" && text.find("level=") != std::string::npos && text.find("level=0") == std::string::npos) return text.replace(0, end, "water_cauldron");
+    return text;
+}
+
+void upgradeBlockEntity(NbtTag& nbt) {
+    static constexpr const char* kColors[16] = {"white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray",
+                                                "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black"};
+    static constexpr std::pair<const char*, const char*> kPatterns[] = {
+        {"b", "base"}, {"bl", "square_bottom_left"}, {"br", "square_bottom_right"}, {"tl", "square_top_left"}, {"tr", "square_top_right"},
+        {"bs", "stripe_bottom"}, {"ts", "stripe_top"}, {"ls", "stripe_left"}, {"rs", "stripe_right"}, {"cs", "stripe_center"}, {"ms", "stripe_middle"},
+        {"drs", "stripe_downright"}, {"dls", "stripe_downleft"}, {"ss", "small_stripes"}, {"cr", "cross"}, {"sc", "straight_cross"},
+        {"bt", "triangle_bottom"}, {"tt", "triangle_top"}, {"bts", "triangles_bottom"}, {"tts", "triangles_top"}, {"ld", "diagonal_left"},
+        {"rd", "diagonal_up_right"}, {"lud", "diagonal_up_left"}, {"rud", "diagonal_right"}, {"mc", "circle"}, {"mr", "rhombus"},
+        {"vh", "half_vertical"}, {"hh", "half_horizontal"}, {"vhr", "half_vertical_right"}, {"hhb", "half_horizontal_bottom"}, {"bo", "border"},
+        {"cbo", "curly_border"}, {"gra", "gradient"}, {"gru", "gradient_up"}, {"bri", "bricks"}, {"glb", "globe"}, {"cre", "creeper"},
+        {"sku", "skull"}, {"flo", "flower"}, {"moj", "mojang"}, {"pig", "piglin"}};
+    if (nbt.get("Text1") != nullptr && nbt.get("front_text") == nullptr) {  // (each line was a text component's JSON, which a line may still be here)
+        std::vector<NbtTag> lines;
+        for (const char* key : {"Text1", "Text2", "Text3", "Text4"}) lines.push_back(NbtTag::ofString(nbt.getString(key)));
+        NbtTag front = NbtTag::compound();
+        front.put("messages", NbtTag::ofList(std::move(lines))).put("color", NbtTag::ofString(nbt.getString("Color", "black"))).put("has_glowing_text", NbtTag::ofBool(nbt.getInt("GlowingText") != 0));
+        std::erase_if(nbt.fields, [](const auto& f) { return f.first.rfind("Text", 0) == 0 || f.first == "Color" || f.first == "GlowingText"; });
+        nbt.put("front_text", std::move(front));
+    }
+    if (const NbtTag* old = nbt.get("Patterns"); old != nullptr && nbt.get("patterns") == nullptr) {
+        std::vector<NbtTag> list;
+        for (const NbtTag& p : old->items) {
+            for (const auto& [code, name] : kPatterns) {
+                if (p.getString("Pattern") != code) continue;
+                NbtTag now = NbtTag::compound();
+                now.put("pattern", NbtTag::ofString(std::string("minecraft:") + name)).put("color", NbtTag::ofString(kColors[p.getInt("Color") & 15]));
+                list.push_back(std::move(now));
+            }
+        }
+        std::erase_if(nbt.fields, [](const auto& f) { return f.first == "Patterns"; });
+        nbt.put("patterns", NbtTag::ofList(std::move(list)));
+    }
+    for (auto& [key, value] : nbt.fields) {
+        if (key != "Items") continue;
+        for (NbtTag& item : value.items) {
+            if (item.get("Count") == nullptr) continue;
+            const std::int64_t count = item.getInt("Count");
+            std::erase_if(item.fields, [](const auto& f) { return f.first == "Count" || f.first == "tag"; });
+            item.put("count", NbtTag::ofInteger(NbtTag::Type::Int, count));
+        }
+    }
+}
+
+NbtTag mergedNbt(NbtTag under, const NbtTag& over) {
+    for (const auto& [key, value] : over.fields) {
+        const NbtTag* old = under.get(key);
+        const bool both = old != nullptr && old->type == NbtTag::Type::Compound && value.type == NbtTag::Type::Compound;
+        under.put(key, both ? mergedNbt(*old, value) : value);
+    }
+    return under;
+}
+
+namespace {
+// What a template's block entity holds that the player would see, for the game session to put in ("data:<snbt>"); empty: nothing.
+std::string shownData(NbtTag nbt) {
+    upgradeBlockEntity(nbt);
+    bool any = false;
+    if (const NbtTag* items = nbt.get("Items")) any = !items->items.empty();
+    for (const char* key : {"patterns", "sherds"}) {
+        if (const NbtTag* list = nbt.get(key)) any = any || !list->items.empty();
+    }
+    for (const char* side : {"front_text", "back_text"}) {
+        const NbtTag* text = nbt.get(side);
+        const NbtTag* lines = text != nullptr ? text->get("messages") : nullptr;
+        for (std::size_t i = 0; lines != nullptr && i < lines->items.size(); ++i) {
+            const NbtTag& line = lines->items[i];
+            any = any || line.type != NbtTag::Type::String || !(line.text.empty() || line.text == "\"\"" || line.text == "{\"text\":\"\"}");
+        }
+    }
+    if (!any) return {};
+    std::erase_if(nbt.fields, [](const auto& f) { return f.first == "id" || f.first == "x" || f.first == "y" || f.first == "z"; });
+    return "data:" + toSnbt(nbt);
+}
+}  // namespace
 
 // ---------------------------------------------------------------------------------------------------------------
 // Loading
@@ -53,12 +145,12 @@ std::shared_ptr<const StructureTemplate> StructureSystem::Impl::templateNamed(co
         std::lock_guard<std::mutex> lock(templateMutex);
         own = worldTemplates;
     }
-    std::ifstream in;
-    if (!own.empty()) in.open(own / ns / "structures" / (path + ".nbt"), std::ios::binary | std::ios::ate);
-    if (!in.is_open()) in.clear(), in.open(dataDir / "data" / ns / "structure" / (path + ".nbt"), std::ios::binary | std::ios::ate);
-    std::vector<unsigned char> bytes(in ? static_cast<std::size_t>(in.tellg()) : 0u);  // (sized at once: no doubling copies)
-    in.seekg(0);
-    in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    std::vector<unsigned char> bytes;
+    if (auto file = own.empty() ? std::nullopt : readWholeFile(own / ns / "structures" / (path + ".nbt"))) {
+        bytes = std::move(*file);
+    } else if (const auto text = datapacks::read(dataDir / "data" / ns / "structure" / (path + ".nbt"))) {
+        bytes.assign(text->begin(), text->end());
+    }
     const auto ints = [](const NbtTag* list) {
         std::array<int, 3> out{};
         if (list != nullptr) {
@@ -100,7 +192,7 @@ std::shared_ptr<const StructureTemplate> StructureSystem::Impl::templateNamed(co
                     for (std::size_t i = 0; i < props->fields.size(); ++i) text += (i ? "," : "") + props->fields[i].first + "=" + props->fields[i].second.text;
                     text += "]";
                 }
-                const auto parsed = registry->parse(text);
+                const auto parsed = registry->parse(currentBlockText(std::move(text)));
                 palette.push_back(parsed.value_or(Block::Air));
             }
             // Full blocks, then other blocks, then block entities, each from the bottom up: put into the list itself, as a second one of a big room
@@ -246,7 +338,11 @@ std::shared_ptr<const Processor> processorOf(const StructureSystem::Impl& s, con
                 }
                 if (const JsonValue* m = r.find("block_entity_modifier"); m && m->find("type")) {
                     rule.appendLoot = stripNs(m->find("type")->text) == "append_loot";
+                    rule.clearData = stripNs(m->find("type")->text) == "clear";
                     if (const JsonValue* t = m->find("loot_table")) rule.lootTable = stripNs(t->text);
+                    if (const JsonValue* d = m->find("data")) {  // (a compound, or one written as text)
+                        if (auto tag = parseSnbt(d->isString() ? d->text : worldgen::jsonText(*d))) rule.append = std::make_shared<const NbtTag>(std::move(*tag));
+                    }
                 }
                 p->rules.push_back(std::move(rule));
             }
@@ -402,7 +498,7 @@ bool processBlock(const PieceWorld& w, const Processor& p, const std::array<int,
         case Processor::Kind::JigsawReplacement: {
             if (s.nameOf(info.state) != "jigsaw" || !info.nbt) return true;
             std::string text = info.nbt->getString("final_state", "minecraft:air");
-            const auto state = s.registry->parse(stripNs(text));
+            const auto state = s.registry->parse(currentBlockText(stripNs(text)));
             if (!state) return false;
             if (s.nameOf(*state) == "structure_void") return false;
             info.state = *state;
@@ -498,6 +594,8 @@ bool processBlock(const PieceWorld& w, const Processor& p, const std::array<int,
                 }
                 info.state = rule.output;
                 if (rule.appendLoot) (void)r.nextLong(), info.lootSeed = true, info.lootTable = rule.lootTable;  // (the loot seed, from the rule's random)
+                if (rule.clearData) info.nbt.reset();
+                if (rule.append) info.nbt = info.nbt ? std::make_shared<const NbtTag>(mergedNbt(*info.nbt, *rule.append)) : rule.append;
                 return true;
             }
             (void)position;
@@ -603,6 +701,7 @@ bool placeTemplate(const PieceWorld& w, const StructureTemplate& t, const std::a
             std::string table = info.nbt->getString("LootTable");
             if (table.rfind("minecraft:", 0) == 0) table.erase(0, 10);
             (void)w.random.nextLong();
+            if (table.empty()) table = shownData(*info.nbt);  // (a chest with things of its own)
             if (!table.empty()) w.region.addLoot(info.pos[0], info.pos[1], info.pos[2], std::move(table));
         } else if (info.lootSeed && !info.lootTable.empty()) {  // (a suspicious block's table: brushing rolls it, GameSession::tickBrushing)
             w.region.addLoot(info.pos[0], info.pos[1], info.pos[2], "archaeology:" + info.lootTable);
@@ -614,6 +713,10 @@ bool placeTemplate(const PieceWorld& w, const StructureTemplate& t, const std::a
             if (const NbtTag* config = info.nbt->get("config"); config != nullptr && !config->fields.empty()) w.region.addLoot(info.pos[0], info.pos[1], info.pos[2], "vault:" + toSnbt(*config));
         } else if (info.nbt && s.nameOf(state) == "spawner") {  // (a bastion's magma cubes, a mansion's spiders)
             if (const std::string id = spawnerMob(*info.nbt); !id.empty()) w.region.addLoot(info.pos[0], info.pos[1], info.pos[2], "spawner:" + id);
+        } else if (info.nbt && s.nameOf(state).starts_with("suspicious_")) {  // (a loot table of the file's own)
+            if (std::string table = stripNs(info.nbt->getString("LootTable")); !table.empty()) w.region.addLoot(info.pos[0], info.pos[1], info.pos[2], "archaeology:" + table);
+        } else if (info.nbt) {  // (a sign's text, a banner's patterns, a pot's sherds)
+            if (std::string data = shownData(*info.nbt); !data.empty()) w.region.addLoot(info.pos[0], info.pos[1], info.pos[2], std::move(data));
         }
         if (settings.waterlogging) {
             const bool wet = s.registry->get(state, "waterlogged") == "false";

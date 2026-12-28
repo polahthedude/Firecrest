@@ -3,6 +3,7 @@
 // The compiled form of a density-function graph (shared by the builder and the evaluators). Private to src/worldgen.
 
 #include "falcon/worldgen/density.hpp"
+#include "falcon/worldgen/java_math.hpp"
 #include "falcon/worldgen/legacy_noise.hpp"
 #include "falcon/worldgen/noise.hpp"
 
@@ -31,11 +32,16 @@ enum class Op : std::uint8_t {
     DivCL,   // f0 / a           (div with a constant left side)
     MinC, MaxC,
     Abs, Square, Cube, HalfNegative, QuarterNegative, Squeeze, Negate,
+    Sqrt, Log, Sign,  // (these, Pow, Round and Warp are in no file of the game's own: only data packs have them)
+    Pow,              // a = base, b = exponent
+    Round,            // a, b = the multiple to round to, i0 = how (0 floor, 1 round, 2 ceil, 3 truncate)
+    Warp,             // a, b, c = how far to move x, y, z, i0 = the input, asked for there
     Clamp,           // a, f0 = min, f1 = max
     Lerp,            // a = alpha, b = first, c = second
     RangeChoice,     // a = input, b = when in range, c = when out of range, f0 = min inclusive, f1 = max exclusive
     IntervalSelect,  // a = input, i0 = first threshold, i1 = threshold count N, i2 = first function in `extra`, i3 = N + 1
-    Gradient,        // i0 = axis (0 x, 1 y, 2 z), i1 = from coordinate, i2/i3 = min/max coordinate, f0 = from value, f1 = factor
+    Gradient,        // i0 = axis (0 x, 1 y, 2 z), i1 = from coordinate, i2/i3 = min/max coordinate, f0 = from value, f1 = factor,
+                     // d0 = what is beyond them (0 the nearest end, 1 it all again, 2 it all again, turned round)
     Noise,           // i0 = noise slot, i1 = mode (0 plain, 1 shifted xz, 2 shifted xyz), d0 = xz scale, d1 = y scale,
                      // a/b/c = shift x/y/z (-1 when absent)
     ShiftA, ShiftB, Shift,  // i0 = noise slot
@@ -86,6 +92,7 @@ struct RootPlan {
     std::int32_t slotCount = 0;
     std::vector<std::int32_t> interps;  // Interpolated nodes of the region
     bool cells = false;                 // it can be made cell by cell (density_cells.cpp)
+    bool wide = false;                  // the region goes on below the `interpolated` nodes' neighbours, to the noises themselves (splitsWide)
     bool groundRules = false;           // the root is above 0 only where interps[0] is, and does not hang on how far above 0 that is
 };
 
@@ -101,6 +108,7 @@ struct GraphData {
     std::vector<float> thresholds;
     std::vector<std::int32_t> extra;  // interval_select functions, spline coordinate nodes
     std::vector<RootPlan> plans;
+    std::vector<RootPlan> widePlans;       // by plan: the same function noise by noise, for one that asks for several at every block (root -1: none)
     std::vector<std::int32_t> planOfNode;  // node id -> index into plans (-1: not a root)
     std::vector<Range> ranges;             // by node: what it can come to anywhere
     std::vector<std::int32_t> costs;       // by node: the noise layers under it that hang on y (0: it costs next to nothing in a column)
@@ -110,7 +118,18 @@ struct GraphData {
 // else in a plan's region (Interpolated itself, subtrees without one, and the few nodes that cannot combine child
 // buffers) is a "leaf": evaluated per position (an Interpolated one from its corner grid).
 [[nodiscard]] inline bool isElementwise(const Node& n) {
-    return n.hasInterp && n.op != Op::Interpolated && n.op != Op::FindTopSurface && n.op != Op::Noise;
+    return n.hasInterp && n.op != Op::Interpolated && n.op != Op::FindTopSurface && n.op != Op::Noise && n.op != Op::Warp;
+}
+
+// In a wide plan these are combined from columns too where no `interpolated` node is below them. (Not the choices: they leave one side out.)
+[[nodiscard]] inline bool splitsWide(const Node& n) {
+    if (n.hasInterp || (n.axes & kAxisY) == 0 || n.axes == kAxisY) return false;
+    switch (n.op) {
+        case Op::Add: case Op::Sub: case Op::Mul: case Op::Div: case Op::Min: case Op::Max: case Op::AddC: case Op::SubCL: case Op::MulC: case Op::DivCL: case Op::MinC:
+        case Op::MaxC: case Op::Abs: case Op::Square: case Op::Cube: case Op::HalfNegative: case Op::QuarterNegative: case Op::Squeeze: case Op::Negate: case Op::Sqrt:
+        case Op::Log: case Op::Sign: case Op::Pow: case Op::Round: case Op::Clamp: return true;
+        default: return false;
+    }
 }
 
 // Calls f(childNodeId) for every child edge of n (a spline's coordinates are listed once per reference).
@@ -132,6 +151,8 @@ void forEachChild(const GraphData& g, const Node& n, F&& f) {
             if (n.c >= 0) f(n.c);
             break;
         case Op::Add: case Op::Sub: case Op::Mul: case Op::Div: case Op::Min: case Op::Max:
+        case Op::Pow:
+        case Op::Round:
         case Op::FindTopSurface:
             f(n.a);
             f(n.b);
@@ -141,6 +162,12 @@ void forEachChild(const GraphData& g, const Node& n, F&& f) {
             f(n.a);
             f(n.b);
             f(n.c);
+            break;
+        case Op::Warp:
+            f(n.a);
+            f(n.b);
+            f(n.c);
+            f(n.i0);
             break;
         case Op::IntervalSelect:
             f(n.a);
@@ -153,6 +180,34 @@ void forEachChild(const GraphData& g, const Node& n, F&& f) {
             f(n.a);
             break;
     }
+}
+
+// GradientFunction: its value at a coordinate of its axis.
+[[nodiscard]] inline float gradientAt(const Node& n, int c) {
+    if (n.d0 == 0.0) return n.f0 + static_cast<float>((c < n.i2 ? n.i2 : c > n.i3 ? n.i3 : c) - n.i1) * n.f1;
+    const std::int64_t range = static_cast<std::int64_t>(n.i1 == n.i2 ? n.i3 : n.i2) - n.i1, d = static_cast<std::int64_t>(c) - n.i1;
+    const std::int64_t times = d / range - (d % range != 0 && (d < 0) != (range < 0) ? 1 : 0), in = d - times * range;
+    return n.f0 + static_cast<float>(n.d0 == 2.0 && (times & 1) != 0 ? range - in : in) * n.f1;
+}
+
+// UnaryFunction's square root, logarithm and sign.
+[[nodiscard]] inline float unaryValue(Op op, float x) {
+    if (op == Op::Sqrt) return std::sqrt(x);
+    if (op == Op::Log) return static_cast<float>(std::log(static_cast<double>(x)));
+    return x > 0.0f ? 1.0f : x < 0.0f ? -1.0f : x;  // (Math.signum: 0 and NaN stay as they are)
+}
+
+[[nodiscard]] inline float powValue(float base, float exponent) { return static_cast<float>(std::pow(static_cast<double>(base), static_cast<double>(exponent))); }
+
+// RoundFunction
+[[nodiscard]] inline float roundValue(int how, float x, float multiple) {
+    if (multiple == 0.0f) return x;
+    const double q = static_cast<double>(x / multiple);
+    const float whole = how == 0   ? static_cast<float>(std::floor(q))
+                        : how == 1 ? static_cast<float>(javaD2I(std::floor(q + 0.5)))  // Math.round(float)
+                        : how == 2 ? static_cast<float>(std::ceil(q))
+                                   : static_cast<float>(std::trunc(q));
+    return whole * multiple;
 }
 
 constexpr float kInf = std::numeric_limits<float>::infinity();
@@ -225,6 +280,8 @@ template <class F>
             return r;
         }
         case Op::Interpolated: return interpolatedRange(of(n.a));
+        case Op::Sign: return {-1.0f, 1.0f};
+        case Op::Warp: return of(n.i0);
         default: return {};
     }
 }

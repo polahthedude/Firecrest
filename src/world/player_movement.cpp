@@ -182,14 +182,17 @@ void Player::updateAutoJump(float dx, float dz) {
 }
 
 bool Player::onClimbable() {
-    if (spectator || flying) return false;
+    if (spectator || flying || level_ == nullptr) return false;
+    return climbable(*level_, inBlockState(), mthFloor(x), mthFloor(y), mthFloor(z));
+}
+
+bool climbable(const Level& level, Block here, int x, int y, int z) {
     const BlockRegistry& registry = blockRegistry();
-    const Block here = inBlockState();
     const std::uint32_t t = traitsOf(registry, here);
     if ((t & kClimbable) != 0) return true;
     if ((t & kTrapdoor) != 0 && registry.get(here, "open") == "true") {
         // A trapdoor over a ladder it faces the same way as can be climbed.
-        const Block below = blockAt(mthFloor(x), mthFloor(y) - 1, mthFloor(z));
+        const Block below = level.block(x, y - 1, z);
         return (traitsOf(registry, below) & kLadder) != 0 && registry.get(below, "facing") == registry.get(here, "facing");
     }
     return false;

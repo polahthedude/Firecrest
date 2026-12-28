@@ -49,6 +49,7 @@ int main() {
     testSwiftSneakSpeed();
     testFrostWalkerCells();
     testMinecarts();
+    testPushing();
     testMobEffects();
     testHazards();
     testGolemDetails();

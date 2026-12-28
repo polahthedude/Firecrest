@@ -35,11 +35,11 @@ bool GameSession::useBed(int x, int y, int z) {
     const auto& [hx, hy, hz] = *head;
     const auto text = [this](const std::string& key) { return services_.language.get(key); };
     const bool straw = registry_->type(renderer_.level().block(hx, hy, hz)).name == "straw_bed";  // (straw_bed_rule: no respawn point; it falls apart)
-    if (straw && dimension_ != 0) {
+    if (straw && rules().bedExplodes) {
         breakStrawBed(*head);
         return true;
     }
-    if (dimension_ != 0) {  // BedBlock: the bed is removed and goes off (BedRule explodes)
+    if (rules().bedExplodes) {  // BedBlock: the bed is removed and goes off (BedRule explodes)
         const Block b = renderer_.level().block(hx, hy, hz);
         const auto step = facingStep(registry_->get(b, "facing"));
         setBlock(hx, hy, hz, Block::Air);
@@ -60,7 +60,11 @@ bool GameSession::useBed(int x, int y, int z) {
         setActionBar(text("block.minecraft.bed.too_far_away"));
         return true;
     }
-    if (!straw) {
+    if (!rules().canSleep) {
+        setActionBar(text("block.minecraft.bed.no_sleep"));
+        return true;
+    }
+    if (!straw && dimension_ == 0) {  // (ponytail: the respawn point is kept without its dimension, so only the Overworld's beds set one)
         if (!bedSpawn_ || *bedSpawn_ != *head) addChatMessage(text("block.minecraft.set_spawn"));
         bedSpawn_ = *head;
         anchorSpawn_ = false;
@@ -97,7 +101,7 @@ bool GameSession::useRespawnAnchor(int x, int y, int z) {
     const int charges = std::atoi(std::string(registry_->get(b, "charges")).c_str());
     ItemStack& held = inventory_.selectedItem();
     const std::array<double, 3> where = {x + 0.5, y + 0.5, z + 0.5};
-    switch (respawnAnchorUse(charges, !held.isEmpty() && held.type().name == "glowstone", dimension_ == 1)) {
+    switch (respawnAnchorUse(charges, !held.isEmpty() && held.type().name == "glowstone", rules().anchorWorks)) {
         case AnchorUse::Pass: return false;
         case AnchorUse::Charge:
             setBlock(x, y, z, registry_->with(b, "charges", std::to_string(charges + 1)));
@@ -108,6 +112,7 @@ bool GameSession::useRespawnAnchor(int x, int y, int z) {
             }
             break;
         case AnchorUse::SetSpawn: {
+            if (dimension_ != 1) break;  // (ponytail: an anchor's respawn point is the Nether's; a pack dimension's sets none)
             const std::array<int, 3> at = {x, y, z};
             if (anchorSpawn_ && bedSpawn_ && *bedSpawn_ == at) break;
             bedSpawn_ = at;

@@ -213,7 +213,15 @@ std::unique_ptr<ResourceReloader::Job> ResourceReloader::prepare(const Request& 
     // English is always read, and the selected language on top of it: reload when either file
     // comes from somewhere else now, or when another language was picked.
     const auto langLoc = [](const std::string& code) { return ResourceLocation("minecraft", "lang/" + code + ".json"); };
-    if (request.language != request.previousLanguage || changed(langLoc("en_us")) || changed(langLoc(request.language))) {
+    // (A pack with namespaces of its own may bring translations for them: any change of packs where one has them.)
+    const auto ownWords = [](const ResourceManager& r) {
+        std::vector<const void*> who;
+        for (const auto& pack : r.packs())
+            for (const std::string& ns : pack->namespaces())
+                if (ns != "minecraft") { who.push_back(pack.get()); break; }
+        return who;
+    };
+    if (request.language != request.previousLanguage || changed(langLoc("en_us")) || changed(langLoc(request.language)) || ownWords(next) != ownWords(live)) {
         tasks.push_back(guarded([&] { job->language = Language::load(next, request.language); }));
     }
     if (changed(ResourceLocation("minecraft", "sounds.json"))) {

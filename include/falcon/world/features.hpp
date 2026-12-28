@@ -99,6 +99,10 @@ public:
     [[nodiscard]] bool insideColumns(int x, int z) const { return x >= minX_ && x < minX_ + kSpan && z >= minZ_ && z < minZ_ + kSpan; }
     // Air outside the build height (BulkSectionAccess) and outside the region.
     [[nodiscard]] Block get(int x, int y, int z) const { return inside(x, y, z) ? blocks_[index(x, y, z)] : Block::Air; }
+    // What another chunk's features put here before this one's turn (not one of writes(); before the first of them).
+    void setBefore(int x, int y, int z, Block b) {
+        if (inside(x, y, z)) blocks_[index(x, y, z)] = b;
+    }
     void set(int x, int y, int z, Block b);  // (outside the region: ignored, as WorldGenRegion.ensureCanWrite refuses it)
 
     struct Write {
@@ -114,7 +118,10 @@ public:
         std::shared_ptr<const NbtTag> entity;  // set: not a container but an entity of a template standing here (its NBT; table empty)
     };
     void addLoot(int x, int y, int z, std::string table) {
-        if (inside(x, y, z)) loot_.push_back({x, y, z, std::move(table), nullptr});
+        if (!inside(x, y, z)) return;
+        // (what is put there last counts, as its block entity does in the game: a pack's dungeon over the plain one)
+        std::erase_if(loot_, [&](const Loot& l) { return l.x == x && l.y == y && l.z == z && l.entity == nullptr; });
+        loot_.push_back({x, y, z, std::move(table), nullptr});
     }
     void addEntity(int x, int y, int z, std::shared_ptr<const NbtTag> nbt) {
         if (inside(x, y, z)) loot_.push_back({x, y, z, std::string(), std::move(nbt)});

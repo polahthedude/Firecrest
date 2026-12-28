@@ -90,6 +90,7 @@ private:
     CycleButton* difficultyButton_ = nullptr;
     CycleButton* cheatsButton_ = nullptr;
     CycleButton* typeButton_ = nullptr;
+    std::vector<std::string> typeIds_;  // its values (the game's world types and the data packs')
     Button* customizeButton_ = nullptr;  // grey: the world type has no editor
     CycleButton* structuresButton_ = nullptr;
     CycleButton* bonusChestButton_ = nullptr;

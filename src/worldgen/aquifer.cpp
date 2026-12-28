@@ -1,3 +1,4 @@
+#include "falcon/assets/data_packs.hpp"
 #include "falcon/worldgen/aquifer.hpp"
 
 #include "falcon/worldgen/java_math.hpp"
@@ -48,7 +49,7 @@ std::shared_ptr<AquiferShared> AquiferShared::create(const NoiseRouter& router, 
         s->exclusion = router.aquiferExclusion();
         s->surfaceLevel = router.aquiferSurfaceLevel();
         s->valid = true;
-    } else if (router.settings().defaultFluid != "minecraft:water" && router.settings().defaultFluid != "minecraft:lava" && router.settings().defaultFluid != "minecraft:air") {
+    } else if (router.settings().defaultFluid != "minecraft:water" && router.settings().defaultFluid != "minecraft:lava" && router.settings().defaultFluid != "minecraft:air" && !datapacks::active()) {
         error = "aquifer: unsupported default fluid " + router.settings().defaultFluid;
         return nullptr;
     }

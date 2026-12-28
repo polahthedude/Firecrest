@@ -1,4 +1,5 @@
 // Enchantments: the stack's component, the game's definitions, the enchanting table's picks (docs/horizon-parity-gaps.md, Stage 6).
+#include "falcon/assets/data_packs.hpp"
 #include "falcon/world/enchantments.hpp"
 
 #include "falcon/world/brewing.hpp"
@@ -76,7 +77,7 @@ void parseLevels(const std::string& text, std::size_t& pos, std::vector<std::pai
 }
 
 std::optional<json> readJson(const fs::path& path) {
-    std::ifstream in(path, std::ios::binary);
+    std::istringstream in = datapacks::open(path);
     if (!in) return std::nullopt;
     json doc = json::parse(in, nullptr, false);
     if (doc.is_discarded()) return std::nullopt;
@@ -111,6 +112,44 @@ std::string armorTrim(const ItemStack& s) {
     }
     return {};
 }
+
+namespace {
+std::mutex gTrimMutex;
+std::map<std::string, TrimPart> gTrimMaterials, gTrimPatterns;
+
+std::optional<TrimPart> trimPart(const std::map<std::string, TrimPart>& of, const std::string& id) {
+    const std::lock_guard<std::mutex> lock(gTrimMutex);
+    const auto it = of.find(id);
+    return it == of.end() ? std::nullopt : std::optional<TrimPart>(it->second);
+}
+}  // namespace
+
+void loadTrims(const fs::path& dir) {
+    const auto load = [&](const char* folder, const char* assetKey) {
+        std::map<std::string, TrimPart> out;
+        const fs::path root = dir / "data" / "minecraft" / folder;
+        for (const fs::path& file : datapacks::list(root)) {
+            const auto doc = readJson(file);
+            if (!doc || !doc->is_object()) continue;
+            TrimPart p;
+            p.asset = doc->value(assetKey, std::string());
+            if (const auto d = doc->find("description"); d != doc->end() && d->is_object()) {
+                p.translate = d->value("translate", std::string());
+                const std::string c = d->value("color", std::string());  // (ponytail: #rrggbb only, a named colour stays grey)
+                if (c.size() == 7 && c[0] == '#') p.color = 0xFF000000u | static_cast<std::uint32_t>(std::strtoul(c.c_str() + 1, nullptr, 16));
+            }
+            out.emplace(stripNs(datapacks::idOf(root, file)), std::move(p));
+        }
+        return out;
+    };
+    auto materials = load("trim_material", "palette_id"), patterns = load("trim_pattern", "asset_id");
+    const std::lock_guard<std::mutex> lock(gTrimMutex);
+    gTrimMaterials = std::move(materials);
+    gTrimPatterns = std::move(patterns);
+}
+
+std::optional<TrimPart> trimMaterial(const std::string& id) { return trimPart(gTrimMaterials, id); }
+std::optional<TrimPart> trimPattern(const std::string& id) { return trimPart(gTrimPatterns, id); }
 
 bool hasFoil(const ItemStack& s) {
     if (s.isEmpty()) return false;
@@ -196,7 +235,7 @@ std::shared_ptr<const Enchantments> Enchantments::load(const fs::path& dir, std:
         if (const auto it = resolved.find(name); it != resolved.end()) return it->second;
         if (!busy.insert(name).second) return kNone;
         std::vector<std::string> out;
-        if (const auto doc = readJson(tagRoot / (name + ".json")); doc && doc->contains("values")) {
+        if (const auto doc = readJson(datapacks::in(tagRoot, name)); doc && doc->contains("values")) {
             for (const json& v : (*doc)["values"]) {
                 const std::string s = v.is_string() ? v.get<std::string>() : v.is_object() ? v.value("id", std::string()) : std::string();
                 if (s.empty()) continue;
@@ -229,12 +268,11 @@ std::shared_ptr<const Enchantments> Enchantments::load(const fs::path& dir, std:
         return out;
     };
     std::vector<EnchantmentDef> defs;
-    for (fs::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
-        if (it->path().extension() != ".json") continue;
-        const auto doc = readJson(it->path());
+    for (const fs::path& file : datapacks::list(root)) {
+        const auto doc = readJson(file);
         if (!doc || !doc->is_object()) continue;
         EnchantmentDef d;
-        d.id = it->path().stem().string();
+        d.id = stripNs(datapacks::idOf(root, file));
         d.weight = doc->value("weight", 1);
         d.maxLevel = doc->value("max_level", 1);
         d.anvilCost = doc->value("anvil_cost", 1);
@@ -258,7 +296,50 @@ std::shared_ptr<const Enchantments> Enchantments::load(const fs::path& dir, std:
         error = "no enchantment could be read from " + root.string();
         return nullptr;
     }
-    return make(std::move(defs), tag("in_enchanting_table"));
+    auto made = make(std::move(defs), tag("in_enchanting_table"));
+    const fs::path provider = dir / "data" / "minecraft" / "enchantment_provider" / "mob_spawn_equipment.json";
+    if (!datapacks::provided(provider)) return made;
+    const auto doc = readJson(provider);
+    if (!doc || !doc->is_object()) return made;
+    Provider p;
+    p.type = stripNs(doc->value("type", std::string()));
+    const auto names = [&](const json& j) {
+        const auto add = [&](const std::string& s) {
+            if (s.empty()) return;
+            if (s[0] != '#') return p.pool.push_back(stripNs(s));
+            for (const std::string& e : tag(stripNs(s.substr(1)))) p.pool.push_back(e);
+        };
+        if (j.is_string()) add(j.get<std::string>());
+        for (const json& e : j.is_array() ? j : json::array())
+            if (e.is_string()) add(e.get<std::string>());
+    };
+    if (p.type == "single") {
+        names(doc->value("enchantment", json()));
+        if (const auto l = doc->find("level"); l != doc->end() && l->is_number()) p.level = l->get<int>();  // (ponytail: an int provider's object is level 1)
+    } else {
+        names(doc->value("enchantments", json()));
+        if (p.type == "by_cost_with_difficulty") {
+            p.minCost = doc->value("min_cost", 1);
+            p.maxCost = doc->value("max_cost_span", 0);
+        } else if (const auto cost = doc->find("cost"); cost != doc->end()) {
+            if (cost->is_number()) p.minCost = p.maxCost = cost->get<int>();
+            else if (cost->is_object()) p.minCost = cost->value("min_inclusive", 1), p.maxCost = cost->value("max_inclusive", p.minCost);
+        }
+    }
+    auto changed = std::const_pointer_cast<Enchantments>(made);
+    changed->spawnGear_ = std::move(p);
+    return changed;
+}
+
+std::optional<std::vector<Enchantments::Pick>> Enchantments::spawnGear(worldgen::RandomSource& random, const ItemStack& stack, float special) const {
+    if (!spawnGear_) return std::nullopt;
+    const Provider& p = *spawnGear_;
+    if (p.type == "single") {  // (SingleEnchantment: whatever the item, at a level the enchantment has)
+        const EnchantmentDef* d = p.pool.empty() ? nullptr : find(p.pool.front());
+        return d == nullptr ? std::vector<Pick>{} : std::vector<Pick>{{d, std::clamp(p.level, 1, d->maxLevel)}};
+    }
+    const int top = p.type == "by_cost_with_difficulty" ? p.minCost + static_cast<int>(special * static_cast<float>(p.maxCost)) : p.maxCost;
+    return select(random, stack, random.nextIntBetweenInclusive(p.minCost, std::max(p.minCost, top)), p.pool);
 }
 
 std::shared_ptr<const Enchantments> Enchantments::make(std::vector<EnchantmentDef> defs, std::vector<std::string> table) {
@@ -290,6 +371,10 @@ int Enchantments::tableCost(worldgen::RandomSource& random, int slot, int booksh
 }
 
 std::vector<Enchantments::Pick> Enchantments::select(worldgen::RandomSource& random, const ItemStack& stack, int level) const {
+    return select(random, stack, level, table_);
+}
+
+std::vector<Enchantments::Pick> Enchantments::select(worldgen::RandomSource& random, const ItemStack& stack, int level, const std::vector<std::string>& pool) const {
     std::vector<Pick> picked;
     const int enchantability = stack.type().enchantability;
     if (enchantability <= 0) return picked;
@@ -304,7 +389,7 @@ std::vector<Enchantments::Pick> Enchantments::select(worldgen::RandomSource& ran
     // getAvailableEnchantmentResults: each table enchantment the item takes, at the highest level whose costs hold this level.
     const bool book = stack.type().name == "book";
     std::vector<Pick> available;
-    for (const std::string& id : table_) {
+    for (const std::string& id : pool) {
         const EnchantmentDef* d = find(id);
         if (d == nullptr || !(book || d->isPrimary(stack.item))) continue;
         for (int l = d->maxLevel; l >= 1; --l) {

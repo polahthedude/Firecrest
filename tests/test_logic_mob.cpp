@@ -591,7 +591,7 @@ void testArrows() {
         for (int t = 0; t < 5; ++t) mobs.tick(in);
         const Mob* s = mobs.find(sid);
         const Mob* k = mobs.find(kid);
-        LCHECK(s != nullptr && k != nullptr && s->x > 0.6 && std::abs(k->x - s->x) < 1e-9 && std::abs(k->y - (s->y + 0.065)) < 1e-9);
+        LCHECK(s != nullptr && k != nullptr && s->x > 0.6 && std::abs(k->x - s->x) < 1e-6 && std::abs(k->y - (s->y + 0.065)) < 1e-6);
         Mobs reloaded(MobsHost{}, 9);
         reloaded.fromNbt(mobs.toNbt());
         int riders = 0;

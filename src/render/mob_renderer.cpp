@@ -102,7 +102,7 @@ constexpr MobSpec kMobs[] = {
     {"blaze", "blaze", "blaze/blaze", 's', 1.0f, 0.6f, 1.8f},
     {"ghast", "ghast", "ghast/ghast", 's', 1.0f, 4.0f, 4.0f},
     {"snow_golem", "snow_golem", "snow_golem/snow_golem", 's', 1.0f, 0.7f, 1.9f},
-    {"copper_golem", "copper_golem", "copper_golem/copper_golem", 's', 1.0f, 0.7f, 1.9f},  // (sizes copied from the snow golem; not measured)
+    {"copper_golem", "copper_golem", "copper_golem/copper_golem", 's', 1.0f, 0.49f, 0.98f},
     {"silverfish", "silverfish", "silverfish/silverfish", 's', 1.0f, 0.4f, 0.3f},
     {"endermite", "endermite", "endermite/endermite", 's', 1.0f, 0.4f, 0.3f},
     {"slime", "slime", "slime/slime", 's', 1.0f, 2.04f, 2.04f},
@@ -252,6 +252,8 @@ std::unique_ptr<MobRenderer> MobRenderer::create(const ResourceManager& resource
     out->dataDir_ = gameDataDir;
     out->cardReader_ = cardReader;
     out->shader_ = ShaderProgram("mob", kVertex, kFragment);
+    out->shader_.use();
+    gl::Uniform1f(out->shader_.uniform(entity_draw::kFaces), 1.0f);  // (every list drawn with it is faces)
     out->uProj_ = out->shader_.uniform("uProj");
     out->uLight_ = out->shader_.uniform("uLight");
     out->uSkin_ = out->shader_.uniform("uSkin");
@@ -1098,7 +1100,7 @@ void MobRenderer::render(const Matrix4f& viewProj, const std::array<double, 3>& 
     gl::Uniform1f(uHurt_, pose.hurt > 0.0f ? 1.0f : 0.0f);
     const std::string ownName = babyPicture(pose.texture), collarName = babyPicture(pose.collar), overlayName = babyPicture(pose.overlay);
     const Texture2D* own = ownName.empty() ? nullptr : entityTexture(ownName);
-    if (own == nullptr && !ownName.empty() && reading_.pending("entity/" + ownName)) return gl::BindVertexArray(0);  // (not in another's coat meanwhile)
+    if (own == nullptr && !ownName.empty() && reading_.pending(ownName.find(':') == std::string::npos ? "entity/" + ownName : ownName)) return gl::BindVertexArray(0);  // (not in another's coat meanwhile)
     if (pose.glowing) {  // (kept for the outline pass: renderGlowOutlines)
         Glow g;
         g.texture = own != nullptr ? own : loaded.texture.get();
@@ -1409,7 +1411,8 @@ void MobRenderer::render(const Matrix4f& viewProj, const std::array<double, 3>& 
 const Texture2D* MobRenderer::picture(Pictures& kept, const std::string& key, const std::string& path) {
     if (const auto it = kept.find(key); it != kept.end()) return it->second.get();
     const auto read = reading_.take(cardReader_, path, [path, resources = resources_] {
-        const auto bytes = resources->readBytes(ResourceLocation("minecraft", "textures/" + path + ".png"));
+        const ResourceLocation at = ResourceLocation::parse(path);  // (a resource pack's own: "ns:...")
+        const auto bytes = resources->readBytes(ResourceLocation(at.ns, "textures/" + at.path + ".png"));
         return bytes ? decodePng(*bytes) : std::nullopt;
     });
     if (!read) return nullptr;
@@ -1418,7 +1421,8 @@ const Texture2D* MobRenderer::picture(Pictures& kept, const std::string& key, co
 }
 
 const Texture2D* MobRenderer::entityTexture(const std::string& key) {
-    return picture(armorTextures_, key, (key.starts_with("block/") ? "" : "entity/") + key);  // (a block's picture: the snow golem's pumpkin)
+    // (A block's picture: the snow golem's pumpkin. "ns:entity/...": a data pack's variant, its asset id as it stands.)
+    return picture(armorTextures_, key, (key.starts_with("block/") || key.find(':') != std::string::npos ? "" : "entity/") + key);
 }
 
 // The model of an item frame (block/template_item_frame: a few boxes; template_item_frame_map, flat and full size, holding a map) with its two

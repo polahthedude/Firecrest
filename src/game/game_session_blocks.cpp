@@ -372,7 +372,7 @@ void GameSession::breakBlockAt(int x, int y, int z, bool survival) {
     const ItemStack tool = inventory_.selectedItem();
     if (!dropsFirst) collectDrop(broken, x, y, z, tool, !mining_ || mining_->correctForDrops(tool, broken));
     // IceBlock.playerDestroy: over water or anything solid it leaves water, unless silk touch took it (not in the Nether; packed, blue and brittle ice leave none).
-    if (const std::string& ice = registry_->type(broken).name; (ice == "ice" || ice == "frosted_ice") && dimension_ != 1 && enchantmentLevel(tool, "silk_touch") == 0) {
+    if (const std::string& ice = registry_->type(broken).name; (ice == "ice" || ice == "frosted_ice") && !rules().waterEvaporates && enchantmentLevel(tool, "silk_touch") == 0) {
         if (const StateInfo& below = registry_->state(renderer_.level().block(x, y - 1, z)); below.has(kStateLiquid) || below.has(kStateFullCollision)) setBlock(x, y, z, registry_->find("water").value_or(Block::Air));
     }
     // InfestedBlock.spawnAfterBreak: a silverfish comes out of it, unless silk touch took the block whole (#prevents_infested_spawns). Whatever the

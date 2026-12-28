@@ -156,7 +156,8 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
     models_.animate(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count() * 20.0);  // water, lava and fire move
     const float aspect = static_cast<float>(framebufferWidth) / static_cast<float>(std::max(1, framebufferHeight));
     float farPlane = farPlaneFor(drawRadius(renderDistance), camera.y);
-    if (lowMemory_) farPlane = std::max(farPlane, static_cast<float>(renderDistance) * 64.0f + 32.0f);  // (the clouds reach the far plane there: 4 render distances at least)
+    cloudReach_ = static_cast<float>(renderDistance) * 64.0f;
+    if (lowMemory_) farPlane = std::max(farPlane, cloudReach_ + 32.0f);  // (nothing is drawn past it there: the clouds must fit)
     // The far terrain, not underground (no sky reaches the camera: a cave keeps its close haze, and the ground far off does not show past the chunks' rock).
     int skyHere = 15, blockHere = 0;
     if (far_) lightAt(static_cast<int>(std::floor(camera.x)), static_cast<int>(std::floor(camera.y)), static_cast<int>(std::floor(camera.z)), skyHere, blockHere);

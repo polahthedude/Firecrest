@@ -347,10 +347,14 @@ void WorldMoreScreen::addWorldOptions() {
     Button* raw = customize.get();
     const auto editable = [this] { return !made_ && (settings_.type == NewWorldType::Superflat || settings_.type == NewWorldType::SingleBiome); };
     customize->onPress = [this] { customizeWorldType(navigator_, services_, settings_); };
+    const std::vector<std::string> ids = worldTypeIds(settings_.dataPacks);
     std::vector<std::string> types;
-    for (const char* id : {"normal", "flat", "large_biomes", "amplified", "single_biome_surface"}) types.push_back(std::string("generator.minecraft.") + id);
-    add(makeChoice("selectWorld.mapType", types, static_cast<int>(settings_.type), kBigWidth, [this, raw, editable](int i) {
-        settings_.type = static_cast<NewWorldType>(i);
+    for (const std::string& id : ids) {
+        const std::string key = worldTypeKey(id);
+        types.push_back(text(key) == key ? worldTypeFallback(id) : key);
+    }
+    add(makeChoice("selectWorld.mapType", types, worldTypeIndex(settings_, ids), kBigWidth, [this, raw, editable, ids](int i) {
+        chooseWorldType(settings_, ids, i);
         raw->active = editable();
     }));
     customize->active = editable();

@@ -209,8 +209,8 @@ void BoatBody::controlBoat(const BoatInput& in) {
 }
 
 // Entity.move(SELF) for a boat (it cannot step up): the move that its box is let make, what stops it, and the speed that is lost against a wall or the ground.
-void BoatBody::move(const Level& level) {
-    const std::array<double, 3> allowed = collideAabb(level, boundingBox(), vx, vy, vz);
+void BoatBody::move(const Level& level, const std::vector<Aabb>* solids) {
+    const std::array<double, 3> allowed = collideAabb(level, boundingBox(), vx, vy, vz, solids);
     if (allowed[0] * allowed[0] + allowed[1] * allowed[1] + allowed[2] * allowed[2] > 1.0E-7) {
         x += allowed[0];
         y += allowed[1];
@@ -228,12 +228,12 @@ void BoatBody::move(const Level& level) {
     if (verticalCollision) vy = 0.0;
 }
 
-void BoatBody::tick(const Level& level, const BoatInput& input) {
+void BoatBody::tick(const Level& level, const BoatInput& input, const std::vector<Aabb>* solids) {
     oldStatus_ = status_;
     status_ = findStatus(level);
     floatBoat(level);
     controlBoat(input);
-    move(level);
+    move(level, solids);
     tickBubbles(level);
 }
 

@@ -1,3 +1,4 @@
+#include "falcon/assets/data_packs.hpp"
 #include "falcon/world/loot.hpp"
 #include "falcon/world/enchantments.hpp"
 #include "falcon/world/random_sequences.hpp"
@@ -21,9 +22,9 @@ std::string withoutNamespace(std::string name) {
 }
 
 std::shared_ptr<json> readJson(const std::filesystem::path& file) {
-    std::ifstream in(file);
-    if (!in) return nullptr;
-    auto doc = std::make_shared<json>(json::parse(in, nullptr, /*allow_exceptions=*/false));
+    const auto text = datapacks::read(file);
+    if (!text) return nullptr;
+    auto doc = std::make_shared<json>(json::parse(*text, nullptr, /*allow_exceptions=*/false));
     if (doc->is_discarded()) return nullptr;
     return doc;
 }

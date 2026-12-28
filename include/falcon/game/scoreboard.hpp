@@ -36,6 +36,13 @@ struct Team {
     std::vector<std::string> members;
 };
 
+// EntitySelector.pushableBy: whether two bodies push each other, by their teams' collision rules (`same`: they are on one team).
+[[nodiscard]] inline bool teamsPush(const std::string& a, const std::string& b, bool same) {
+    if (a == "never" || b == "never") return false;
+    if ((a == "pushOwnTeam" || b == "pushOwnTeam") && same) return false;
+    return (a != "pushOtherTeams" && b != "pushOtherTeams") || same;
+}
+
 class Scoreboard {
 public:
     std::vector<Team> teams;

@@ -2215,7 +2215,7 @@ void Particles::renderClouds(WorldRenderer& world, const Camera& camera, double 
     const float inX = static_cast<float>(wx - static_cast<double>(cellX) * kCell), inZ = static_cast<float>(wz - static_cast<double>(cellZ) * kCell);
     const float y0 = static_cast<float>(height - camera.y), y1 = y0 + (fancy ? 4.0f : 0.0f);
     const float fogEnd = static_cast<float>(rangeChunks) * 16.0f;
-    // ponytail: FALCON_LOW_MEM also stops them at 128 blocks (past that the layer's buffer wanted 1.4 MB in one piece on the Wii and often failed).
+    // (FALCON_LOW_MEM: 4 render distances, as far as the game keeps its far plane; Ty, 2026-12-28)
     const float reach = lowMemory ? std::min({fogEnd, world.farPlane() - 16.0f, world.lowMemoryCloudReach()}) : fogEnd;
     // (FALCON_LOW_MEM: the layer ends near, so it fades out over its last 40% instead of from the camera, or the clouds overhead would be half fog)
     const float fogFar = lowMemory ? std::hypot(reach, std::abs(y0) + 4.0f) : fogEnd, fogNear = lowMemory ? fogFar * 0.6f : 0.0f;
@@ -2244,27 +2244,44 @@ void Particles::renderClouds(WorldRenderer& world, const Camera& camera, double 
             const entity_draw::Vertex vp{p[0], p[1], p[2], 0, 0, a}, vq{q[0], q[1], q[2], 0, 0, a}, vr{r[0], r[1], r[2], 0, 0, a}, vt{t[0], t[1], t[2], 0, 0, a};
             all.insert(all.end(), {vp, vq, vr, vp, vr, vt});
         };
+        // Which cells have a cloud (1) and are near enough (2); one more round the edge, for the sides' neighbours.
         const double limit = reach + kCell;
-        const auto cells = [&] {
-        for (int dz = -radius; dz <= radius; ++dz) {
-            for (int dx = -radius; dx <= radius; ++dx) {
+        const int across = 2 * radius + 3;
+        std::vector<unsigned char> grid(static_cast<std::size_t>(across) * static_cast<std::size_t>(across));
+        const auto cell = [&](int dx, int dz) -> unsigned char& { return grid[static_cast<std::size_t>(dz + radius + 1) * static_cast<std::size_t>(across) + static_cast<std::size_t>(dx + radius + 1)]; };
+        for (int dz = -radius - 1; dz <= radius + 1; ++dz) {
+            for (int dx = -radius - 1; dx <= radius + 1; ++dx) {
                 const double nx = std::max(0, std::abs(dx) - 1) * kCell, nz = std::max(0, std::abs(dz) - 1) * kCell;  // (the nearest the cell gets)
-                if (nx * nx + nz * nz > limit * limit) continue;
-                const long long cx = cellX + dx, cz = cellZ + dz;
-                if (!cloudAt(cx, cz)) continue;
-                const float x0 = static_cast<float>(dx * kCell), x1 = x0 + static_cast<float>(kCell), z0 = static_cast<float>(dz * kCell), z1 = z0 + static_cast<float>(kCell);
-                if (!fancy) {
-                    quad(side == 2 ? 0 : 1, {x0, 0, z0}, {x1, 0, z0}, {x1, 0, z1}, {x0, 0, z1});
-                    continue;
-                }
-                if (side >= 1) quad(0, {x0, h, z0}, {x1, h, z0}, {x1, h, z1}, {x0, h, z1});  // (seen from above, or from inside)
-                if (side <= 1) quad(1, {x0, 0, z0}, {x0, 0, z1}, {x1, 0, z1}, {x1, 0, z0});
-                if (dx > 0 && !cloudAt(cx - 1, cz)) quad(2, {x0, 0, z0}, {x0, h, z0}, {x0, h, z1}, {x0, 0, z1});
-                if (dx < 0 && !cloudAt(cx + 1, cz)) quad(2, {x1, 0, z0}, {x1, 0, z1}, {x1, h, z1}, {x1, h, z0});
-                if (dz > 0 && !cloudAt(cx, cz - 1)) quad(3, {x0, 0, z0}, {x1, 0, z0}, {x1, h, z0}, {x0, h, z0});
-                if (dz < 0 && !cloudAt(cx, cz + 1)) quad(3, {x0, 0, z1}, {x0, h, z1}, {x1, h, z1}, {x1, 0, z1});
+                const bool near = nx * nx + nz * nz <= limit * limit && std::abs(dx) <= radius && std::abs(dz) <= radius;
+                cell(dx, dz) = static_cast<unsigned char>((cloudAt(cellX + dx, cellZ + dz) ? 1 : 0) | (near ? 2 : 0));
             }
         }
+        // Cells in a row share one long face on a console: a third of the corners, so 4 render distances of clouds fit where 8 chunks did.
+        const int longest = lowMemory ? 8 : 1;
+        const auto runs = [&](bool alongX, const auto& has, const auto& emit) {
+            for (int row = -radius; row <= radius; ++row) {
+                for (int at = -radius; at <= radius;) {
+                    int n = 0;
+                    while (n < longest && at + n <= radius && (alongX ? has(at + n, row) : has(row, at + n))) ++n;
+                    if (n > 0) emit(static_cast<float>((alongX ? at : row) * kCell), static_cast<float>((alongX ? row : at) * kCell), static_cast<float>(n * kCell));
+                    at += std::max(1, n);
+                }
+            }
+        };
+        const float c = static_cast<float>(kCell);
+        const auto cells = [&] {
+            const auto here = [&](int dx, int dz) { return cell(dx, dz) == 3; };
+            if (!fancy) {
+                runs(true, here, [&](float x, float z, float l) { quad(side == 2 ? 0 : 1, {x, 0, z}, {x + l, 0, z}, {x + l, 0, z + c}, {x, 0, z + c}); });
+                return;
+            }
+            if (side >= 1) runs(true, here, [&](float x, float z, float l) { quad(0, {x, h, z}, {x + l, h, z}, {x + l, h, z + c}, {x, h, z + c}); });  // (seen from above, or from inside)
+            if (side <= 1) runs(true, here, [&](float x, float z, float l) { quad(1, {x, 0, z}, {x, 0, z + c}, {x + l, 0, z + c}, {x + l, 0, z}); });
+            // A side only where the next cell is clear, and only the one that faces the camera.
+            runs(false, [&](int dx, int dz) { return here(dx, dz) && ((dx > 0 && (cell(dx - 1, dz) & 1) == 0) || (dx < 0 && (cell(dx + 1, dz) & 1) == 0)); },
+                 [&](float x, float z, float l) { const float s = x > 0.0f ? x : x + c; quad(2, {s, 0, z}, {s, h, z}, {s, h, z + l}, {s, 0, z + l}); });
+            runs(true, [&](int dx, int dz) { return here(dx, dz) && ((dz > 0 && (cell(dx, dz - 1) & 1) == 0) || (dz < 0 && (cell(dx, dz + 1) & 1) == 0)); },
+                 [&](float x, float z, float l) { const float s = z > 0.0f ? z : z + c; quad(3, {x, 0, s}, {x + l, 0, s}, {x + l, h, s}, {x, h, s}); });
         };
         cells();
         all.reserve(count);
@@ -2276,6 +2293,8 @@ void Particles::renderClouds(WorldRenderer& world, const Camera& camera, double 
         gl::BindBuffer(gl::ARRAY_BUFFER, w.cloudVbo);
         gl::BufferData(gl::ARRAY_BUFFER, static_cast<gl::GLsizeiptr>(all.size() * sizeof(entity_draw::Vertex)), all.data(), gl::STATIC_DRAW);
         w.cloudKey = key;
+        static const bool tell = std::getenv("FALCON_CLOUDS_LOG") != nullptr;
+        if (tell) std::printf("clouds: to %.0f blocks, %zu corners, %zu KB\n", static_cast<double>(reach), all.size(), all.size() * sizeof(entity_draw::Vertex) / 1024);
     } catch (const std::bad_alloc&) {
     }
     if (w.cloudFirst[4] == 0) return;

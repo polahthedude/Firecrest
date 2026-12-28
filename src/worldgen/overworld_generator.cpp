@@ -1,3 +1,4 @@
+#include "falcon/assets/data_packs.hpp"
 #include "falcon/worldgen/overworld_generator.hpp"
 #include "falcon/util/thread_local.hpp"
 #include "falcon/util/console.hpp"
@@ -77,12 +78,54 @@ std::filesystem::path findParameterFile(const std::filesystem::path& worldgenDir
     return gd / "biome-parameters" / name;
 }
 
+// A multi-noise "preset" names a parameter list, and that says which of the game's two it is (a data pack may have a list of its own).
+std::string biomePresetOf(const std::filesystem::path& worldgen, const std::string& list) {
+    const std::filesystem::path own = datapacks::in(worldgen / "multi_noise_biome_source_parameter_list", stripNamespace(list));
+    JsonValue js;
+    std::string error;
+    if (!datapacks::active() || !datapacks::exists(own) || !parseJsonFile(own, js, error)) return list;
+    const JsonValue* preset = js.find("preset");
+    return preset != nullptr && preset->isString() ? preset->text : list;
+}
+
 }  // namespace
+
+bool applyPackDimension(const std::filesystem::path& namespaceDir, std::string_view name, GeneratorOptions& out, std::string& error) {
+    const std::filesystem::path own = datapacks::in(namespaceDir / "dimension", name);
+    if (!datapacks::active() || !datapacks::exists(own)) return true;
+    JsonValue dimension;
+    if (!parseJsonFile(own, dimension, error)) return false;
+    const JsonValue* made = dimension.find("generator");
+    const JsonValue* kind = made ? made->find("type") : nullptr;
+    const JsonValue* rules = made ? made->find("settings") : nullptr;
+    const JsonValue* from = made ? made->find("biome_source") : nullptr;
+    const JsonValue* fromType = from ? from->find("type") : nullptr;
+    if (!kind || kind->text != "minecraft:noise" || !rules || !rules->isString() || !fromType) {
+        error = "a data pack's " + std::string(name) + " that is not a noise generator with named settings";
+        return false;
+    }
+    out.noiseSettings = rules->text;
+    out.singleBiome.clear();
+    out.biomeListFile.clear();
+    if (fromType->text == "minecraft:fixed" && from->find("biome")) {
+        out.singleBiome = from->find("biome")->text;
+    } else if (fromType->text == "minecraft:multi_noise" && from->find("biomes")) {
+        out.biomeListFile = datapacks::in(namespaceDir / "dimension", name).string();
+    } else if (fromType->text == "minecraft:multi_noise" && from->find("preset")) {
+        out.biomePreset = biomePresetOf(namespaceDir / "worldgen", from->find("preset")->text);
+    } else if (fromType->text == "minecraft:the_end") {
+        out.biomePreset = "minecraft:the_end";
+    } else {
+        error = "a data pack's " + std::string(name) + " with a biome source that is not supported";
+        return false;
+    }
+    return true;
+}
 
 bool loadWorldPreset(const std::filesystem::path& gameDataDir, std::string_view preset, GeneratorOptions& out, std::string& error) {
     const std::filesystem::path worldgen = resolveWorldgenDir(gameDataDir);
     JsonValue js;
-    if (!parseJsonFile(worldgen / "world_preset" / (stripNamespace(preset) + ".json"), js, error)) return false;
+    if (!parseJsonFile(datapacks::in(worldgen / "world_preset", stripNamespace(preset)), js, error)) return false;
     const JsonValue* dims = js.find("dimensions");
     const JsonValue* overworld = dims ? dims->find("minecraft:overworld") : nullptr;
     const JsonValue* gen = overworld ? overworld->find("generator") : nullptr;
@@ -112,12 +155,12 @@ bool loadWorldPreset(const std::filesystem::path& gameDataDir, std::string_view 
         }
         out.singleBiome = biome->text;
     } else if (srcType && srcType->isString() && srcType->text == "minecraft:multi_noise") {
-        if (const JsonValue* p = src->find("preset"); p && p->isString()) out.biomePreset = p->text;
+        if (const JsonValue* p = src->find("preset"); p && p->isString()) out.biomePreset = biomePresetOf(worldgen, p->text);
     } else {
         error = "unsupported biome source in world preset";
         return false;
     }
-    return true;
+    return applyPackDimension(worldgen.parent_path(), "overworld", out, error);
 }
 
 // ===============================================================================================================
@@ -268,9 +311,9 @@ std::unique_ptr<OverworldGenerator> OverworldGenerator::create(const std::filesy
 
     // The noise settings: which rule tree, which spawn target.
     JsonValue settingsJson;
-    if (!parseJsonFile(wg / "noise_settings" / (stripNamespace(options.noiseSettings) + ".json"), settingsJson, error)) return nullptr;
+    if (!parseJsonFile(datapacks::in(wg / "noise_settings", stripNamespace(options.noiseSettings)), settingsJson, error)) return nullptr;
     std::string ruleName = "minecraft:overworld";
-    if (const JsonValue* mr = settingsJson.find("material_rule"); mr && mr->isString()) ruleName = mr->text;
+    if (const JsonValue* mr = settingsJson.find("material_rule"); mr && (mr->isString() || mr->isObject())) ruleName = mr->isString() ? mr->text : jsonText(*mr);
 
     std::vector<std::string> densityRefs;
     if (!MaterialSystem::collectDensityRefs(wg, ruleName, densityRefs, error)) return nullptr;
@@ -291,6 +334,15 @@ std::unique_ptr<OverworldGenerator> OverworldGenerator::create(const std::filesy
             return nullptr;
         }
         g->biomeSource_ = BiomeSource::createFixed(g->biomeRegistry_, id, seed, g->router_.get());
+    } else if (!options.biomeListFile.empty()) {
+        JsonValue dimension;
+        if (!parseJsonFile(options.biomeListFile, dimension, error)) return nullptr;
+        const JsonValue* made = dimension.find("generator");
+        const JsonValue* from = made ? made->find("biome_source") : nullptr;
+        climate::ParameterList list;
+        if (!from || !parseParameterList(*from, *g->biomeRegistry_, list, error)) return nullptr;
+        g->biomeSource_ = BiomeSource::createListed(g->biomeRegistry_, std::move(list), *g->router_, seed);
+        if (!g->biomeSource_) return nullptr;
     } else if (options.biomePreset == "minecraft:nether") {
         g->biomeSource_ = BiomeSource::createNether(g->biomeRegistry_, *g->router_, seed, error);
         if (!g->biomeSource_) return nullptr;
@@ -315,7 +367,8 @@ std::unique_ptr<OverworldGenerator> OverworldGenerator::create(const std::filesy
     if (!block(ns.defaultBlock, g->stone_) || !block(ns.defaultFluid, g->water_) || !block("minecraft:lava", g->lava_) || !block("minecraft:air", g->air_)) return nullptr;
     if (ns.defaultFluid == "minecraft:lava") g->water_ = g->lava_;       // (the Nether's sea is lava, and the End's is air: what the fluid picker puts where the terrain is open)
     else if (ns.defaultFluid == "minecraft:air") g->water_ = g->air_;
-    else if (ns.defaultFluid != "minecraft:water") {
+    // (A data pack's sea of some other block, ice say, is simply what the picker puts where water would be.)
+    else if (ns.defaultFluid != "minecraft:water" && !datapacks::active()) {
         error = "unsupported default fluid " + ns.defaultFluid;
         return nullptr;
     }

@@ -8,7 +8,12 @@
 #include "falcon/render/hand_renderer.hpp"
 #include "falcon/world/nether_decoration.hpp"
 #include "falcon/world/world_save.hpp"
-#include "falcon/worldgen/nether_carver.hpp"
+#include "falcon/world/flat_settings.hpp"
+#include "falcon/world/terrain.hpp"
+#include "falcon/assets/data_packs.hpp"
+
+#include <nlohmann/json.hpp>
+#include "falcon/worldgen/underground.hpp"
 #include "falcon/worldgen/overworld_generator.hpp"
 
 #include <new>
@@ -24,30 +29,52 @@ constexpr const char* kSection = "\xC2\xA7";
 
 const worldgen::OverworldGenerator* GameSession::activeGenerator() const { return dims_[static_cast<std::size_t>(dimension_)].generator.get(); }
 
+void GameSession::setUpDimensions() {
+    const std::vector<std::string> packs = packDimensions(dataRoot_);
+    dimensionIds_ = worldDimensions(savePath_.parent_path(), packs);
+    dims_.resize(dimensionIds_.size());
+    for (std::size_t i = 0; i < dims_.size(); ++i) {
+        dims_[i].present = i < 3 || std::find(packs.begin(), packs.end(), dimensionIds_[i]) != packs.end();
+        if (dims_[i].present) dims_[i].rules = dimensionRules(dataRoot_, dimensionIds_[i]);
+    }
+}
+
+int GameSession::dimensionIndex(std::string_view name) const {
+    const std::string full = name.find(':') == std::string_view::npos ? "minecraft:" + std::string(name) : std::string(name);
+    for (std::size_t i = 0; i < dimensionIds_.size(); ++i)
+        if (dimensionIds_[i] == full && dims_[i].present) return static_cast<int>(i);
+    return -1;
+}
+
 std::filesystem::path GameSession::dimensionSavePath(int dimension) const {
+    if (dimension > 2) {  // (where the game keeps a dimension's chunks: dimensions/<namespace>/<path>)
+        const std::string& id = dimensionId(dimension);
+        const std::size_t colon = id.find(':');
+        return savePath_.parent_path() / "dimensions" / id.substr(0, colon) / id.substr(colon + 1) / "falcon_save.dat";
+    }
     return savePath_.parent_path() / (dimension == 1 ? "falcon_save_nether.dat" : "falcon_save_end.dat");
 }
 
 // The generator, the decoration and the edits of a dimension, made the first time it is needed. False when the game's data for it cannot be read.
 bool GameSession::prepareDimension(int dimension) {
     DimensionState& dim = dims_[static_cast<std::size_t>(dimension)];
-    if (dim.generator) return true;
+    if (dim.generator || dim.makeChunk) return true;
+    if (dimension > 2) return preparePackDimension(dimension);
     worldgen::GeneratorOptions options;
     options.noiseSettings = dimension == 1 ? "minecraft:nether" : "minecraft:end";
     options.biomePreset = dimension == 1 ? "minecraft:nether" : "minecraft:the_end";
     std::string error;
-    std::unique_ptr<worldgen::OverworldGenerator> generator = worldgen::OverworldGenerator::create(dataRoot_, *registry_, info_.seed, error, options);
+    std::unique_ptr<worldgen::OverworldGenerator> generator;
+    if (worldgen::applyPackDimension(dataRoot_ / "data" / "minecraft", dimension == 1 ? "the_nether" : "the_end", options, error)) {
+        generator = worldgen::OverworldGenerator::create(dataRoot_, *registry_, info_.seed, error, options);
+    }
     if (!generator) {
         falcon::log::line("the %s could not be made (%s)\n", dimension == 1 ? "Nether" : "End", error.c_str());
         return false;
     }
-    if (dimension == 1) {  // the Nether's caves (the End has none)
-        auto carver = std::make_shared<const worldgen::NetherCarver>(info_.seed);
-        generator->setCarver([carver](worldgen::CarveMask& mask, int chunkX, int chunkZ) { carver->carve(mask, chunkX, chunkZ); });
-    }
     if (std::getenv("FALCON_OLD_DECORATION") == nullptr) {  // the game's own features and structures (world/world_pipeline.hpp)
         std::string pipelineError;
-        auto pipeline = WorldPipeline::create(*generator, *registry_, dataRoot_, services_.gameDir / "falcon_cache", info_.seed, pipelineError, false);
+        auto pipeline = WorldPipeline::create(*generator, *registry_, dataRoot_, services_.gameDir / "falcon_cache", info_.seed, pipelineError, info_.neighbours);
         if (pipeline) {
             dim.pipeline = pipeline;
             dim.makeChunk = withLoot(dimension, [pipeline](int x, int z, worldgen::ChunkExtras& extras) { return pipeline->generate(x, z, extras); });
@@ -55,12 +82,23 @@ bool GameSession::prepareDimension(int dimension) {
             falcon::log::line("the %s's features could not be read (%s): using the old decoration\n", dimension == 1 ? "Nether" : "End", pipelineError.c_str());
         }
     }
+    if (!dim.pipeline) {  // (the pipeline brings its own carvers)
+        auto carvers = std::make_shared<const worldgen::Underground>(*registry_, info_.seed, false);
+        carvers->attach(*generator, carvers);
+    }
     dim.generator = std::move(generator);
     const worldgen::OverworldGenerator* self = dim.generator.get();
     auto decoration = std::make_shared<const NetherDecorator>(*self, *registry_, info_.seed, dimension);
     dim.decorate = [decoration](Chunk& chunk, int cx, int cz, const worldgen::ChunkExtras& extras) { decoration->decorate(chunk, cx, cz, extras); };
     dim.edits = std::make_shared<WorldEdits>();
     dim.edits->nameBiomes(worldgen::biomeNamesOf(self->biomes()));
+    readDimension(dimension);
+    return true;
+}
+
+// What the player left in a dimension before.
+void GameSession::readDimension(int dimension) {
+    DimensionState& dim = dims_[static_cast<std::size_t>(dimension)];
     // What the player left there before.
     WorldSave saved;
     std::string readError;
@@ -69,6 +107,60 @@ bool GameSession::prepareDimension(int dimension) {
         dim.containers = std::move(saved.containers);
         dim.mobs = std::move(saved.mobs);
     }
+}
+
+// A data pack's own dimension: its file's generator, "minecraft:noise" (named noise settings, any biome source the Overworld takes)
+// or "minecraft:flat". ponytail: no other generator, and no noise settings written out inside the dimension file.
+bool GameSession::preparePackDimension(int dimension) {
+    DimensionState& dim = dims_[static_cast<std::size_t>(dimension)];
+    const std::string id = dimensionId(dimension);
+    const std::filesystem::path minecraft = dataRoot_ / "data" / "minecraft";
+    std::istringstream in = datapacks::open(datapacks::in(minecraft / "dimension", id));
+    const nlohmann::json file = in ? nlohmann::json::parse(in, nullptr, false) : nlohmann::json();
+    const nlohmann::json made = file.is_object() ? file.value("generator", nlohmann::json::object()) : nlohmann::json::object();
+    const std::string kind = made.value("type", std::string());
+    std::string error = "its generator is not noise or flat";
+    std::unique_ptr<worldgen::OverworldGenerator> generator;
+    if (kind == "minecraft:flat") {
+        const nlohmann::json settings = made.value("settings", nlohmann::json::object());
+        std::string text;
+        for (const nlohmann::json& layer : settings.value("layers", nlohmann::json::array()))
+            text += (text.empty() ? "" : ",") + std::to_string(layer.value("height", 1)) + "*" + layer.value("block", std::string("minecraft:air"));
+        auto flat = std::make_shared<FlatSettings>(FlatSettings::parse(text + ";" + settings.value("biome", std::string("minecraft:plains")), [this](const std::string& block) { return registry_->find(block).has_value(); }));
+        auto biomes = worldgen::BiomeRegistry::load(minecraft / "worldgen" / "biome", error);
+        if (biomes) {
+            const worldgen::BiomeId biome = biomes->find(flat->biome);
+            auto grid = std::make_shared<BiomeGrid>();
+            grid->ids.fill(static_cast<std::uint8_t>(biome == worldgen::kNoBiome ? 0 : biome));
+            auto terrain = std::make_shared<const TerrainGenerator>(info_.seed, TerrainStyle::Flat, flat.get(), std::move(grid));
+            // ponytail: a biome's own colour is taken for a flat dimension, which has one; a noise one keeps its type's.
+            if (const auto own = biomeAmbientColor(dataRoot_, flat->biome)) dim.rules.ambientColor = own;
+            dim.flatBiomes = biomes, dim.flatBiome = biome == worldgen::kNoBiome ? 0 : biome;
+            dim.makeChunk = [terrain, flat, biomes](int x, int z, worldgen::ChunkExtras&) { return terrain->generate(x, z); };
+            dim.edits = std::make_shared<WorldEdits>();
+            dim.edits->nameBiomes(worldgen::biomeNamesOf(*biomes));
+            readDimension(dimension);
+            return true;
+        }
+    } else if (kind == "minecraft:noise") {
+        worldgen::GeneratorOptions options;
+        if (worldgen::applyPackDimension(minecraft, id, options, error)) generator = worldgen::OverworldGenerator::create(dataRoot_, *registry_, info_.seed, error, options);
+    }
+    if (!generator) {
+        falcon::log::line("the dimension %s could not be made (%s)\n", id.c_str(), error.c_str());
+        return false;
+    }
+    auto pipeline = WorldPipeline::create(*generator, *registry_, dataRoot_, services_.gameDir / "falcon_cache", info_.seed, error, info_.neighbours);
+    if (pipeline) {
+        dim.pipeline = pipeline;
+        dim.makeChunk = withLoot(dimension, [pipeline](int x, int z, worldgen::ChunkExtras& extras) { return pipeline->generate(x, z, extras); });
+    } else {
+        falcon::log::line("the features of %s could not be read (%s): bare terrain\n", id.c_str(), error.c_str());
+    }
+    dim.generator = std::move(generator);
+    dim.edits = std::make_shared<WorldEdits>();
+    dim.edits->nameBiomes(worldgen::biomeNamesOf(dim.generator->biomes()));
+    readDimension(dimension);
     return true;
 }
 
@@ -139,7 +231,7 @@ void GameSession::redstoneFromNbt(const NbtTag* mobs) {
 }
 
 void GameSession::travelTo(int dimension, double x, double y, double z, bool portal) {
-    if (remote_ || trip_.pending || dimension < 0 || dimension > 2 || (dimension == dimension_ && !arrival_.pending)) return;
+    if (remote_ || trip_.pending || dimension < 0 || dimension >= static_cast<int>(dims_.size()) || !dims_[static_cast<std::size_t>(dimension)].present || (dimension == dimension_ && !arrival_.pending)) return;
     if (ready_ && dimension != dimension_) return bookTrip(dimension, x, y, z, portal);  // (the tick that asked goes on in the world it began in)
     if (dimension != dimension_) leaveForTrip();
     arrive(dimension, x, y, z, portal, readForTrip(dimension));
@@ -184,7 +276,7 @@ void GameSession::leaveForTrip() {
 }
 
 bool GameSession::readForTrip(int dimension) {
-    const bool fresh = !dims_[static_cast<std::size_t>(dimension)].generator;
+    const bool fresh = !dims_[static_cast<std::size_t>(dimension)].generator && !dims_[static_cast<std::size_t>(dimension)].makeChunk;
     if (const auto& leaving = dims_[static_cast<std::size_t>(dimension_)].pipeline; leaving && dimension != dimension_) leaving->finishParking();
     try {
         if (dimension != 0 && !prepareDimension(dimension)) return false;
@@ -195,7 +287,11 @@ bool GameSession::readForTrip(int dimension) {
         const auto& arriving = dims_[static_cast<std::size_t>(dimension)].pipeline;
         return !arriving || arriving->wake(wakeError);
     } catch (const std::bad_alloc&) {
-        if (fresh) dims_[static_cast<std::size_t>(dimension)] = DimensionState{};  // (what was made of it so far)
+        if (fresh) {  // (what was made of it so far)
+            const DimensionRules rules = dims_[static_cast<std::size_t>(dimension)].rules;
+            dims_[static_cast<std::size_t>(dimension)] = DimensionState{};
+            dims_[static_cast<std::size_t>(dimension)].rules = rules;
+        }
         return false;
     }
 }
@@ -204,7 +300,7 @@ void GameSession::arrive(int dimension, double x, double y, double z, bool porta
     if (!prepared) {
         if (const auto& leaving = dims_[static_cast<std::size_t>(dimension_)].pipeline) leaving->settle();
         portalWait_ = kPortalWait;  // (not tried again every tick while the player stands in the portal: once they have stepped out)
-        addChatMessage(std::string(kSection) + "cThe game's data for that dimension cannot be read");
+        addChatMessage(std::string(kSection) + (dimension > 2 ? "cThat dimension could not be made (the log says why)" : "cThe game's data for that dimension cannot be read"));
         return;  // (the world left loads again)
     }
     if (dimension == dimension_) return;
@@ -228,7 +324,7 @@ void GameSession::arrive(int dimension, double x, double y, double z, bool porta
     if (physics_) physics_->reset();
     fluids_.reset();
     lavaFluids_.reset();
-    lavaFluids_.setUltrawarm(dimension == 1);  // (the Nether's lava flows fast and far)
+    lavaFluids_.setUltrawarm(dim.rules.fastLava);  // (the Nether's lava flows fast and far)
     fluidTouched_.clear();
     if (mobSim_) {
         mobSim_->clear();
@@ -244,7 +340,7 @@ void GameSession::arrive(int dimension, double x, double y, double z, bool porta
     world.decorate = dim.decorate;
     world.makeChunk = dim.makeChunk;
     world.edits = dim.edits;
-    world.skylight = dimension != 1;
+    world.skylight = dim.rules.skylight;
     world.lods = dimension == 0;
     renderer_.enterDimension(std::move(world));
     renderer_.setEdits(dim.edits);
@@ -253,7 +349,8 @@ void GameSession::arrive(int dimension, double x, double y, double z, bool porta
     // Through a nether portal: the world is loaded round the portal at the other end, which may be far from the point itself.
     if (portal && dimension != 2) {
         if (const auto exit = closestPortal(*edits_, x, y, z, dimension)) x = (*exit)[0] + 0.5, y = (*exit)[1], z = (*exit)[2] + 0.5;
-        y = std::clamp(y, dimension == 1 ? 1.0 : kMinY + 1.0, dimension == 1 ? 126.0 : kMaxY - 2.0);
+        // (under a roof: not over it; else anywhere the world goes, as /execute in ... tp may)
+        y = std::clamp(y, dim.rules.ceiling ? dim.rules.minY + 1.0 : kMinY + 1.0, dim.rules.ceiling ? std::min(kMaxY, dim.rules.minY + dim.rules.logicalHeight) - 2.0 : kMaxY - 2.0);
     }
     if (!pinnedPose_) player_.setPosition(x, y, z);
     player_.vx = player_.vy = player_.vz = 0.0;
@@ -266,7 +363,7 @@ void GameSession::arrive(int dimension, double x, double y, double z, bool porta
     portalTicks_ = 0;
     portalWait_ = kPortalWait;
     fogSmoothSet_ = false;  // (the first fog of a dimension is the right one at once)
-    falcon::log::line("travelling to the %s at %.1f %.1f %.1f\n", dimension == 0 ? "Overworld" : dimension == 1 ? "Nether" : "End", x, y, z);
+    falcon::log::line("travelling to %s at %.1f %.1f %.1f\n", dimensionId(dimension).c_str(), x, y, z);
 }
 
 // A teleport far from the loaded area (/tp): the loading screen holds the player, as the game waits for the chunks of a place it sends someone to, so that they do not fall through
@@ -354,6 +451,11 @@ daycycle::Sky GameSession::dimensionSky(const Camera& cam) const {
         sky.sinAngle = 0.0f;
         sky.cosAngle = 1.0f;
     }
+    if (!remote_ && rules().fogColor) {  // (a data pack's dimension type: its own air)
+        sky.horizon = *rules().fogColor;
+        sky.zenith = rules().skyColor.value_or(*rules().fogColor);
+    }
+    if (!remote_ && dimension_ > 2 && rules().sky != 0 && rules().ambientColor) sky.ambient = *rules().ambientColor;
     return sky;
 }
 

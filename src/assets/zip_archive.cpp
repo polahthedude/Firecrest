@@ -5,12 +5,38 @@
 #include <stb_image.h>  // declarations only; also provides the raw-deflate decoder we reuse
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <string>
+#include <system_error>
 #include <fstream>
 #include <mutex>
+#ifdef FALCON_CONSOLE
+#include <sys/stat.h>
+#endif
+#ifdef __3DS__
+#include <3ds/types.h>
+#include <3ds/result.h>
+#include <3ds/archive.h>
+#endif
 
 namespace falcon {
+
+long long writtenSecond(const std::filesystem::path& file) {
+#ifdef FALCON_CONSOLE
+#ifdef __3DS__
+    u64 when = 0;  // (libctru's stat leaves the time of a file on the card at nought)
+    return R_SUCCEEDED(archive_getmtime(file.string().c_str(), &when)) ? static_cast<long long>(when) : 0;
+#else
+    struct stat at {};
+    return ::stat(file.string().c_str(), &at) == 0 ? static_cast<long long>(at.st_mtime) : 0;
+#endif
+#else
+    std::error_code ec;
+    return std::chrono::duration_cast<std::chrono::seconds>(std::filesystem::last_write_time(file, ec).time_since_epoch()).count();
+#endif
+}
 namespace {
 
 std::uint16_t u16(const unsigned char* d, std::size_t at) {
@@ -67,6 +93,17 @@ std::optional<ZipArchive> ZipArchive::open(const std::filesystem::path& file) {
         zip.owner_ = std::move(mapped);
     }
     if (!zip.readEntries()) return std::nullopt;
+    // Its name, length and table of contents (which holds a checksum of every file): the same on every machine at every start,
+    // which a file's date is not on the consoles.
+    std::uint64_t h = 1469598103934665603ull;  // FNV-1a
+    std::vector<unsigned char> room;
+    for (std::size_t at = 0; at < zip.tableSize_; at += 32 * 1024) {
+        const std::size_t n = std::min<std::size_t>(32 * 1024, zip.tableSize_ - at);
+        const unsigned char* piece = zip.bytes(zip.table_ + at, n, room);
+        if (piece == nullptr) return std::nullopt;
+        for (std::size_t i = 0; i < n; ++i) h = (h ^ piece[i]) * 1099511628211ull;
+    }
+    zip.stamp_ = file.filename().string() + "|" + std::to_string(zip.size_) + "|" + std::to_string(h);
     return zip;
 }
 

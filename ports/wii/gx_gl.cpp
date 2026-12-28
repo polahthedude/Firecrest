@@ -1017,6 +1017,25 @@ void drawGui(const Program& p, int first, int count) {
         GX_Begin(GX_TRIANGLES, GX_VTXFMT0, static_cast<u16>(n));
         float last[4] = {-1.0f, -1.0f, -1.0f, -1.0f};
         u32 packed = 0;
+        // The renderer's own layout (x y u v, then the colour's 4 bytes: 20 bytes, gui_renderer.cpp): read in one piece, the range checked once. The bytes
+        // are the colour as GX takes it. (A colour of bytes went through readAttribute: 15 % of the frame in a lobby full of writing, 2026-12-28.)
+        const Attribute& tint = va.attributes[2];
+        const bool plain = positions.base != nullptr && uvs.base == positions.base + 8 && positions.stride == 20 && uvs.stride == 20 && positions.a.size == 2 &&
+                           uvs.a.size == 2 && tint.on && tint.type == UNSIGNED_BYTE && tint.normalized && tint.size == 4 && tint.stride == 20 &&
+                           tint.buffer == positions.a.buffer && tint.offset == positions.a.offset + 16 && first + start >= 0 &&
+                           static_cast<std::size_t>(first + start + n) <= std::min(positions.end, uvs.end);
+        if (plain) {
+            const u8* from = positions.base + static_cast<std::size_t>(first + start) * 20;
+            for (int i = 0; i < n; ++i, from += 20) {
+                float v[4];
+                std::memcpy(v, from, 16);
+                std::memcpy(&packed, from + 16, 4);
+                vertex(m[0] * v[0] + m[4] * v[1] + m[12], m[1] * v[0] + m[5] * v[1] + m[13], std::clamp((m[2] * v[0] + m[6] * v[1] + m[14]) * 0.5f + 0.5f, 0.0f, 1.0f), packed,
+                       v[2], v[3]);
+            }
+            GX_End();
+            continue;
+        }
         for (int i = first + start; i < first + start + n; ++i) {
             float pos[4], uv[4], color[4];
             positions.read(i, pos);
@@ -1792,6 +1811,35 @@ void drawEntity(const Program& p, int first, int count) {
         GX_SetTevColorOp(GX_TEVSTAGE1, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV);
         GX_SetTevAlphaIn(GX_TEVSTAGE1, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, GX_CA_APREV);
         GX_SetTevAlphaOp(GX_TEVSTAGE1, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV);
+    }
+    // Faces (entity_draw.hpp, kFaces: the corners 0 1 2, 0 2 3 of each) go as quads of their 4 corners, a third less to read and send.
+    if (value("uFaces", {0})[0] > 0.5f && positions.base != nullptr && uvs.base == positions.base + 12 && shades.base == positions.base + 20 && positions.stride == 24 && uvs.stride == 24 &&
+        shades.stride == 24 && positions.a.size == 3 && uvs.a.size == 2 && shades.a.size == 1 && first >= 0 && count % 6 == 0 && static_cast<std::size_t>(first + count) <= shades.end) {
+        const u8* from = positions.base + static_cast<std::size_t>(first) * 24;
+        constexpr int kMost = 65535 / 4;
+        float lastShade = -1.0f;
+        u32 colour = 0;
+        for (int faces = count / 6; faces > 0; faces -= kMost) {
+            const int n = std::min(faces, kMost);
+            GX_Begin(GX_QUADS, GX_VTXFMT0, static_cast<u16>(n * 4));
+            for (int i = 0; i < n; ++i, from += 6 * 24) {
+                for (const int corner : {0, 1, 2, 5}) {
+                    float v[6];
+                    std::memcpy(v, from + corner * 24, 24);
+                    if (v[5] != lastShade) {
+                        lastShade = v[5];
+                        const float s = shadeIsAlpha ? 1.0f : v[5], red = hurt > 0.0f ? 0.7f : 1.0f;
+                        const float c[4] = {tint[0] * s * light[0] * red, tint[1] * s * light[1] * red, tint[2] * s * light[2] * red, shadeIsAlpha ? v[5] : 1.0f};
+                        colour = packColor(c);
+                    }
+                    GX_Position3f32(v[0] + offset[0], v[1] + offset[1], v[2] + offset[2]);
+                    GX_Color1u32(colour);
+                    GX_TexCoord2f32(v[3], v[4]);
+                }
+            }
+            GX_End();
+        }
+        count = 0;
     }
     constexpr int kBatch = 65535 / 3 * 3;
     for (int start = 0; start < count; start += kBatch) {

@@ -1,3 +1,4 @@
+#include "falcon/assets/data_packs.hpp"
 #include "falcon/world/block_support.hpp"
 
 #include <array>
@@ -27,7 +28,7 @@ std::string stripNamespace(std::string name) {
 // The blocks of a block tag, following `#ns:other_tag` references.
 void collectTag(const fs::path& tagDir, const BlockRegistry& registry, const std::string& tag, std::vector<std::uint8_t>& out, std::set<std::string>& seen) {
     if (!seen.insert(tag).second) return;
-    std::ifstream in(tagDir / (tag + ".json"));
+    std::istringstream in = datapacks::open(tagDir / (tag + ".json"));
     if (!in) return;
     json doc = json::parse(in, nullptr, /*allow_exceptions=*/false);
     if (!doc.is_object() || !doc.contains("values") || !doc["values"].is_array()) return;
@@ -180,10 +181,10 @@ std::shared_ptr<const BlockSupport> BlockSupport::loadFromGameData(const fs::pat
         Soil soil = Soil::None;
         // The nether plants stand on their own supports_<name> tag (nylium, soul soil, soul sand ...).
         const bool netherPlant = has("NetherFungusBlock") || has("NetherRootsBlock") || has("NetherSproutsBlock") || has("NetherWartBlock");
-        if (netherPlant && std::filesystem::exists(dir / "data" / "minecraft" / "tags" / "block" / ("supports_" + name + ".json"))) {
+        if (netherPlant && datapacks::exists(dir / "data" / "minecraft" / "tags" / "block" / ("supports_" + name + ".json"))) {
             soil = Soil::Own;
             out->ownTags_[static_cast<std::size_t>(*block)] = tagBlocks(dir / "data" / "minecraft" / "tags" / "block", registry, "supports_" + name);
-        } else if (has("MangrovePropaguleBlock") && std::filesystem::exists(dir / "data" / "minecraft" / "tags" / "block" / "supports_mangrove_propagule.json")) {
+        } else if (has("MangrovePropaguleBlock") && datapacks::exists(dir / "data" / "minecraft" / "tags" / "block" / "supports_mangrove_propagule.json")) {
             soil = Soil::Own;  // (planted; a hanging one is under its leaves instead, see canSurvive)
             out->ownTags_[static_cast<std::size_t>(*block)] = tagBlocks(dir / "data" / "minecraft" / "tags" / "block", registry, "supports_mangrove_propagule");
         } else if (has("CropBlock")) soil = Soil::Crops;

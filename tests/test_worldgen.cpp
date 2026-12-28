@@ -3,6 +3,8 @@
 
 #include "falcon/world/java_hash_set.hpp"
 
+#include <functional>
+
 // =================================================================================================================
 // The density engine itself on small hand-made graphs (no game data): node semantics, the game's compile-time
 // rewrites, volume interpolation. The expected values are computed with the same float operations written out here.
@@ -260,6 +262,75 @@ void testSyntheticGraphs() {
                 }
             }
             checkInt("volume of functions above interpolated, case " + std::to_string(idx), bad, 0);
+        }
+    }
+    // The types that only data packs use (26.4.1's UnaryFunction, PowFunction, RoundFunction, DomainWarpFunction and a gradient that repeats), on x + 3z + 2y:
+    // at one spot and over a volume, by itself and above `interpolated`.
+    {
+        const std::string sum = bin("add", bin("add", X, bin("mul", Z, "3.0")), bin("mul", Y, "2.0"));
+        const auto warp = [&](const std::string& in, const char* offsets) { return "{\"type\":\"minecraft:domain_warp\",\"input\":" + in + offsets + "}"; };
+        const auto pow = [](const std::string& base, const std::string& exponent) { return "{\"type\":\"minecraft:pow\",\"base\":" + base + ",\"exponent\":" + exponent + "}"; };
+        const auto tiled = [](const char* how, int from, int to) {
+            return std::string("{\"type\":\"minecraft:gradient\",\"axis\":\"y\",\"tiling\":\"") + how + "\",\"from_coordinate\":" + std::to_string(from) + ",\"to_coordinate\":" + std::to_string(to) + ",\"from_value\":0.0,\"to_value\":8.0}";
+        };
+        const auto d = [](float v) { return static_cast<double>(v); };
+        const auto mod = [](int a, int b) { return ((a % b) + b) % b; };
+        struct Case {
+            std::string json;
+            std::function<float(float, int, int, int)> want;  // (the sum at the spot; the spot)
+        };
+        for (const bool above : {false, true}) {
+            const std::string S = above ? R"({"type":"minecraft:interpolated","cell_size_xz":4,"cell_size_y":8,"input":)" + sum + "}" : sum;
+            const std::string half = un("abs", bin("mul", S, "0.5"));  // (never below 0)
+            const std::vector<Case> cases = {
+                {un("reciprocal", S), [](float v, int, int, int) { return 1.0f / v; }},
+                {un("sqrt", half), [](float v, int, int, int) { return std::sqrt(std::fabs(v * 0.5f)); }},
+                {un("log", half), [&](float v, int, int, int) { return static_cast<float>(std::log(d(std::fabs(v * 0.5f)))); }},
+                {un("sign", S), [](float v, int, int, int) { return v > 0.0f ? 1.0f : v < 0.0f ? -1.0f : v; }},
+                {un("floor", bin("mul", S, "0.5")), [](float v, int, int, int) { return std::floor(v * 0.5f); }},
+                {un("ceil", bin("mul", S, "0.5")), [](float v, int, int, int) { return std::ceil(v * 0.5f); }},
+                {un("truncate", bin("mul", S, "0.5")), [](float v, int, int, int) { return std::trunc(v * 0.5f); }},
+                {un("round", bin("mul", S, "0.5")), [](float v, int, int, int) { return std::floor(v * 0.5f + 0.5f) + 0.0f; }},  // (a half goes up: -2.5 is -2)
+                {R"({"type":"minecraft:floor","input":)" + S + R"(,"multiple":5.0})", [](float v, int, int, int) { return std::floor(v / 5.0f) * 5.0f; }},
+                {R"({"type":"minecraft:round","input":)" + S + R"(,"multiple":0.0})", [](float v, int, int, int) { return v; }},
+                {pow(S, "2.0"), [](float v, int, int, int) { return v * v; }},
+                {pow(S, "-1.0"), [](float v, int, int, int) { return 1.0f / v; }},
+                {pow(half, "-0.5"), [](float v, int, int, int) { return 1.0f / std::sqrt(std::fabs(v * 0.5f)); }},
+                {pow(half, "1.7"), [&](float v, int, int, int) { return static_cast<float>(std::pow(d(std::fabs(v * 0.5f)), d(1.7f))); }},
+                {pow("1.1", S), [&](float v, int, int, int) { return static_cast<float>(std::pow(d(1.1f), d(v))); }},
+                {warp(S, R"(,"offset_x":3.9,"offset_y":-2.9)"), [](float v, int, int, int) { return v + 3.0f - 4.0f; }},  // (3 and -2 whole blocks)
+                {warp(S, (",\"offset_z\":" + bin("mul", X, "0.5")).c_str()), [](float v, int x, int, int) { return v + 3.0f * static_cast<float>(x / 2); }},
+                {bin("add", S, tiled("repeat", 2, 10)), [&](float v, int, int y, int) { return v + static_cast<float>(mod(y - 2, 8)); }},
+                {bin("add", S, tiled("repeat", 10, 2)), [&](float v, int, int y, int) { return v + static_cast<float>(mod(10 - y, 8)); }},
+                {bin("add", S, tiled("mirrored_repeat", 2, 10)), [&](float v, int, int y, int) { const int m = mod(y - 2, 16); return v + static_cast<float>(m < 8 ? m : 16 - m); }},
+            };
+            std::vector<std::string> all;
+            for (const Case& c : cases) all.push_back(c.json);
+            Synth s3;
+            if (!buildSynth(all, s3)) {
+                CHECK(false);
+                return;
+            }
+            DensityVolume v;
+            v.sizeX = 8, v.sizeY = 40, v.sizeZ = 8, v.minX = -4, v.minY = -16, v.minZ = 4;
+            std::vector<float> out(v.size());
+            for (std::size_t q = 0; q < cases.size(); ++q) {
+                s3.fns[q].fillVolume(v, out.data());
+                int badVolume = 0, badPoint = 0;
+                for (int k = 0; k < v.sizeZ; ++k) {
+                    for (int i = 0; i < v.sizeX; ++i) {
+                        for (int j = 0; j < v.sizeY; ++j) {
+                            const int x = v.blockX(i), y = v.blockY(j), z = v.blockZ(k);
+                            const float want = cases[q].want(static_cast<float>(x + 3 * z + 2 * y), x, y, z);
+                            badVolume += out[v.index(i, j, k)] != want ? 1 : 0;
+                            badPoint += s3.fns[q].compute(x, y, z) != want ? 1 : 0;
+                        }
+                    }
+                }
+                const std::string name = "only in data packs, case " + std::to_string(q) + (above ? " above interpolated" : "");
+                checkInt(name + ", volume", badVolume, 0);
+                checkInt(name + ", point", badPoint, 0);
+            }
         }
     }
     // errors are reported, not thrown

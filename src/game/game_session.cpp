@@ -1,4 +1,6 @@
+#include "falcon/assets/data_packs.hpp"
 #include "falcon/game/game_session.hpp"
+#include "falcon/game/pack_icons.hpp"
 #include "falcon/platform/second_screen.hpp"
 #include "falcon/platform/control_schemes.hpp"
 #include "falcon/render/entity_model.hpp"
@@ -37,6 +39,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <numeric>
 #include <stdexcept>
 #include <thread>
@@ -47,7 +50,11 @@ namespace falcon {
 namespace {
 
 // The block registry, read from the game's data on first use and then shared by every world this run opens.
+// (a world opening and the pictures made for a set of resource packs (pack_icons.hpp) read these, each on a thread of its own)
+std::mutex gRegistryMutex;
+
 std::shared_ptr<const BlockRegistry> loadRegistry(const ScreenServices& services, const ResourceManager& resources) {
+    const std::lock_guard<std::mutex> lock(gRegistryMutex);
     std::shared_ptr<const BlockRegistry> registry = currentBlockRegistry();
     if (!registry || !registry->isFromGameData()) {
         std::string error;
@@ -79,10 +86,30 @@ std::shared_ptr<const BlockRegistry> loadRegistry(const ScreenServices& services
     return registry;
 }
 
+std::uint64_t gRecipePacks = 0;  // datapacks::revision() the recipes were read at
+
+// Recipes and enchantments on a thread of their own; read again when the packs in use change.
+void loadRecipes(const std::shared_ptr<const ItemRegistry>& items, const std::filesystem::path& dataDir, const std::filesystem::path& cache) {
+    gRecipePacks = datapacks::revision();
+    std::thread([items, dataDir, cache] {
+        std::string recipeError;
+        if (auto recipes = RecipeManager::loadFromGameData(dataDir, cache, *items, recipeError)) {
+            installRecipeManager(std::move(recipes));
+        } else {
+            falcon::log::line("recipes: %s\n", recipeError.c_str());
+        }
+        loadTrims(dataDir);  // (armour trims: tooltips and pictures)
+        std::string enchantError;  // (the enchantments: tooltips, the enchanting table)
+        if (auto enchantments = Enchantments::load(dataDir, enchantError)) installEnchantments(std::move(enchantments));
+        else falcon::log::line("enchantments: %s\n", enchantError.c_str());
+    }).detach();
+}
+
 // The item registry, the creative tabs and the recipes, read from the game's data on first use and shared by every world this run
 // opens. The recipes (about 2000 small files the first time, one cache file afterwards) load on a background thread: until
 // they are there the crafting grids simply show no result.
 std::shared_ptr<const ItemRegistry> loadItems(const ScreenServices& services, const ResourceManager& resources, const BlockRegistry& blocks) {
+    const std::lock_guard<std::mutex> lock(gRegistryMutex);
     std::shared_ptr<const ItemRegistry> items = currentItemRegistry();
     if (!items || !items->isFromGameData()) {
         std::string error;
@@ -98,20 +125,13 @@ std::shared_ptr<const ItemRegistry> loadItems(const ScreenServices& services, co
         } else {
             falcon::log::line("creative tabs: %s\n", tabError.c_str());
         }
-        std::thread([items, dataDir, cache] {
-            std::string recipeError;
-            if (auto recipes = RecipeManager::loadFromGameData(dataDir, cache, *items, recipeError)) {
-                installRecipeManager(std::move(recipes));
-            } else {
-                falcon::log::line("recipes: %s\n", recipeError.c_str());
-            }
-            std::string enchantError;  // (the enchantments: tooltips, the enchanting table)
-            if (auto enchantments = Enchantments::load(dataDir, enchantError)) installEnchantments(std::move(enchantments));
-            else falcon::log::line("enchantments: %s\n", enchantError.c_str());
-        }).detach();
+        loadRecipes(items, dataDir, cache);
+    } else if (gRecipePacks != datapacks::revision()) {
+        loadRecipes(items, resources.dataRoot(), services.gameDir / "falcon_cache");  // (another world, other packs)
     }
     return items;
 }
+
 
 // The game-exact world generator for this world's type (normal, amplified), or null for Superflat and when the game's
 // data cannot be read (the simple built-in terrain is used then).
@@ -127,8 +147,10 @@ std::shared_ptr<const worldgen::OverworldGenerator> makeOverworld(const Resource
     worldgen::GeneratorOptions options;
     std::string error;
     if (!worldgen::loadWorldPreset(dataDir, preset, options, error)) {
-        falcon::log::line("world preset %s unreadable (%s): using the simple terrain\n", preset, error.c_str());
-        return nullptr;
+        // A data pack's world type whose pack is gone: the normal world's terrain (the chat tells of the changed packs).
+        falcon::log::line("world preset %s unreadable (%s): using the normal world's\n", preset, error.c_str());
+        options = {};
+        if (info.preset.empty() || !worldgen::loadWorldPreset(dataDir, "minecraft:normal", options, error)) return nullptr;
     }
     if (!info.singleBiome.empty()) options.singleBiome = info.singleBiome;
     std::unique_ptr<worldgen::OverworldGenerator> generator = worldgen::OverworldGenerator::create(dataDir, registry, info.seed, error, options);
@@ -137,18 +159,19 @@ std::shared_ptr<const worldgen::OverworldGenerator> makeOverworld(const Resource
         falcon::log::line("the world generator could not start (%s): using the simple terrain\n", error.c_str());
         return nullptr;
     }
-    // After the terrain and its surface: the game's caves and canyons, and the ores (see worldgen/underground.hpp).
-    auto underground = std::make_shared<const worldgen::Underground>(registry, info.seed);
-    underground->attach(*generator, underground);
     if (std::getenv("FALCON_OLD_DECORATION") == nullptr) {
         const auto started = std::chrono::steady_clock::now();
-        pipeline = WorldPipeline::create(*generator, registry, dataDir, cacheDir, info.seed, error);
+        pipeline = WorldPipeline::create(*generator, registry, dataDir, cacheDir, info.seed, error, info.neighbours);
         if (pipeline) {
             falcon::log::line("the game's features and structures loaded (%.0f ms)\n",
                               std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
         } else {
             falcon::log::line("the game's features and structures could not be read (%s): using the old decoration\n", error.c_str());
         }
+    }
+    if (!pipeline) {  // the old decoration's caves and ores (the pipeline has its own carvers, and its ores are features; see worldgen/underground.hpp)
+        auto underground = std::make_shared<const worldgen::Underground>(registry, info.seed);
+        underground->attach(*generator, underground);
     }
     return generator;
 }
@@ -196,11 +219,18 @@ GameSession::FlatWorld GameSession::makeFlatWorld(const ResourceManager& resourc
     return out;
 }
 
+void loadGameRegistries(const ScreenServices& services, const ResourceManager& resources) {
+    const auto registry = loadRegistry(services, resources);
+    (void)loadItems(services, resources, *registry);
+}
+
 GameSession::Prepared GameSession::prepare(const ScreenServices& services, const ResourceManager& resources, const LevelInfo& info) {
     SlowSteps steps;
     Prepared p;
     p.registry = loadRegistry(services, resources);
     steps.done("prepare: registry");
+    // The world's data packs, before anything of the game's data is read for it (a server's world has none of its own).
+    datapacks::use(resources.dataRoot(), info.remote ? std::vector<std::filesystem::path>{} : worldDataPacks(services.gameDir / "saves" / info.folder));
     (void)loadItems(services, resources, *p.registry);
     steps.done("prepare: items");
     nextThreadMakesChunks(1);  // (a New 3DS: on the chunk workers' other core)
@@ -328,7 +358,7 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
                     for (const int id : under) mobSim_->hurt(id, amount, box.minX, box.minZ, 0.0f, false);
                 };
                 host.destroyBlock = [this](int x, int y, int z) { popOff(x, y, z, renderer_.level().block(x, y, z)); };
-                host.waterEvaporates = [this] { return dimension_ == 1; };
+                host.waterEvaporates = [this] { return this->rules().waterEvaporates; };
                 host.debris = [this](Block b, int x, int y, int z) { particles_.blockBroken(b, x, y, z, services_.options.particles); };
                 host.stands = [this](Block b, int x, int y, int z) {
                     return !support_ || support_->stands(b, x, y, z, [this](int bx, int by, int bz) { return renderer_.level().block(bx, by, bz); });
@@ -373,8 +403,7 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
                     if (!mobSim_) return;
                     if (Mob* m = mobSim_->spawn(id, sx, sy, sz, false); m != nullptr && baby) {
                         m->growth = -24000;
-                        m->width *= 0.5f;
-                        m->height *= 0.5f;
+                        m->fitSize();
                     }
                 };
                 host.infestedBreak = [this](int x, int y, int z) {  // (InfestedBlock.spawnAfterBreak: a blast breaks it, so its silverfish, unless block_drops is off)
@@ -1001,8 +1030,13 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
             };
             mobHost.cartOnRail = [this](int x, int y, int z) { detectorsHit_[{x, y, z}] = gameTime_; };
             mobHost.fireworkBurst = [this](const Projectile& rocket) { fireworkBurst(rocket); };
+            mobHost.carryPlayer = [this](double dx, double dy, double dz) {
+                const auto moved = collideAabb(renderer_.level(), player_.boundingBox(), dx, dy, dz);
+                player_.x += moved[0], player_.y += moved[1], player_.z += moved[2];
+            };
             mobHost.pushPlayer = [this](double dx, double dz) { player_.vx += dx, player_.vz += dz; };
-            // EntitySelector.pushableBy: a team's collision rule (never; pushOtherTeams: not its own team; pushOwnTeam: only its own).
+            // EntitySelector.pushableBy: a team's collision rule. The two named ones do the opposite of what they say, in the game too (measured,
+            // 26.4.1): pushOwnTeam keeps team mates from pushing each other, pushOtherTeams lets only them.
             mobHost.mayPush = [this](int a, int b) {
                 if (scoreboard_.teams.empty() || !mobSim_) return true;
                 const auto teamOf = [&](int id) -> const Team* {
@@ -1012,12 +1046,7 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
                 };
                 const Team* ta = teamOf(a);
                 const Team* tb = teamOf(b);
-                const std::string ra = ta ? ta->collisionRule : "always", rb = tb ? tb->collisionRule : "always";
-                if (ra == "never" || rb == "never") return false;
-                const bool same = ta != nullptr && ta == tb;
-                if ((ra == "pushOtherTeams" || rb == "pushOtherTeams") && same) return false;
-                if ((ra == "pushOwnTeam" || rb == "pushOwnTeam") && !same) return false;
-                return true;
+                return teamsPush(ta ? ta->collisionRule : "always", tb ? tb->collisionRule : "always", ta != nullptr && ta == tb);
             };
             // ChannelingEnchantment (the enchantment's data): in a thunderstorm, a mob hit under the open sky, or a lightning rod hit with the
             // sky above it, is struck, with the trident's thunder.
@@ -1061,7 +1090,7 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
         }
         if (!support_) falcon::log::line("plant rules: %s (plants will not pop off)\n", supportError.c_str());
         std::string bodyError;
-        body_ = PlayerBodyRenderer::create(resources, resources.dataRoot(), bodyError);
+        body_ = PlayerBodyRenderer::create(resources, resources.dataRoot(), bodyError, models_.cardReader());
     steps.done("session: body");
         if (!body_) falcon::log::line("player model: %s (F5 will not show the player)\n", bodyError.c_str());
         std::string mobError;
@@ -1088,6 +1117,8 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
     }
     renderer_.setEdits(edits_);
     lavaFluids_.setFizz([this](int fx, int fy, int fz) { fizzAt(fx, fy, fz); });
+    if (!remote_) setUpDimensions();
+    else for (int d = 1; d < 3; ++d) dims_[static_cast<std::size_t>(d)].rules = dimensionRules(dataRoot_, dimensionIds_[static_cast<std::size_t>(d)]);
     dims_[0].generator = overworld_;
     dims_[0].decorator = renderer_.decoratorPtr();
     dims_[0].pipeline = pipeline_;
@@ -1136,6 +1167,13 @@ void GameSession::placeAtSpawn() {
         const std::array<double, 3> at = worldSpawn();
         player_.setPosition(at[0], at[1], at[2]);
     }
+}
+
+std::string GameSession::packChat(const char* type, const std::string& sender, const std::string& content, const std::string& target) const {
+    if (remote_ || !datapacks::active()) return {};
+    const auto json = datapacks::read(datapacks::in(dataRoot_ / "data" / "minecraft" / "chat_type", type));
+    if (!json) return {};
+    return decorateChat(*json, [this](const std::string& key) { return services_.language.get(key); }, sender, content, target);
 }
 
 GameSession::~GameSession() {
@@ -1282,7 +1320,14 @@ void GameSession::loadSave() {
         pendingGatewayPos_ = endGatewayRingPos(info_.seed, dragonGatewaysUsed_);
         pendingGateway_ = true;  // (made again if it is broken or was never in; tickPendingGateway finds out)
     }
-    if ((saved.dimension == 1 || saved.dimension == 2) && saved.hasPlayer) bookTrip(saved.dimension, saved.player.x, saved.player.y, saved.player.z, false);  // (back in the Nether or the End)
+    if (saved.dimension >= 1 && saved.hasPlayer) {  // (back in the dimension the player was in)
+        if (saved.dimension < static_cast<int>(dims_.size()) && dims_[static_cast<std::size_t>(saved.dimension)].present) {
+            bookTrip(saved.dimension, saved.player.x, saved.player.y, saved.player.z, false);
+        } else {
+            playerPlaced_ = false;  // (its pack is off: to the world's spawn, and what was left there stays in its file)
+            addChatMessage("The dimension you were in is not there any more: you are at the spawn");
+        }
+    }
 }
 
 bool GameSession::save(bool aside) try {
@@ -1401,14 +1446,15 @@ bool GameSession::save(bool aside) try {
     out.gameTime = gameTime_;
     if (!spawnKept_) spawnKept_ = static_cast<bool>(std::ofstream(savePath_.parent_path() / "falcon_spawn.txt") << format("%.3f %.3f %.3f\n", spawn_[0], spawn_[1], spawn_[2]) << std::flush);
     parts.push_back({"world", savePath_, std::move(out), dims_[0].edits});
-    for (int d = 1; d <= 2; ++d) {  // the Nether and the End, if the player has been
+    for (int d = 1; d < static_cast<int>(dims_.size()); ++d) {  // the other dimensions, where the player has been
         const DimensionState& dim = dims_[static_cast<std::size_t>(d)];
         if (!dim.visited || !dim.edits) continue;
         WorldSave other;
         other.items = dim.items;
         other.containers = dim.containers;
         other.mobs = dim.mobs;
-        parts.push_back({d == 1 ? "Nether" : "End", dimensionSavePath(d), std::move(other), dim.edits});
+        if (std::error_code ec; d > 2) std::filesystem::create_directories(dimensionSavePath(d).parent_path(), ec);
+        parts.push_back({d == 1 ? "Nether" : d == 2 ? "End" : "a pack's dimension", dimensionSavePath(d), std::move(other), dim.edits});
     }
     if (aside) {
         for (Part& p : parts) p.edits = std::make_shared<WorldEdits>(*p.edits);  // (the player goes on building)
@@ -1473,7 +1519,7 @@ std::string GameSession::describe() const {
     const RenderStats rs = renderer_.stats();
     char buffer[480];
     std::snprintf(buffer, sizeof(buffer), "world '%s' (seed %lld), %s, game mode %s, %s at %.1f %.1f %.1f, render distance %d, %d chunks loaded, %d jobs waiting, %.0f fps", info_.name.c_str(),
-                  static_cast<long long>(info_.seed), dimension_ == 0 ? "Overworld" : dimension_ == 1 ? "Nether" : "End", kModes[std::clamp(info_.gameType, 0, 3)], ready_ ? "playing" : "loading", player_.x, player_.y, player_.z,
+                  static_cast<long long>(info_.seed), dimensionId(dimension_).c_str(), kModes[std::clamp(info_.gameType, 0, 3)], ready_ ? "playing" : "loading", player_.x, player_.y, player_.z,
                   renderDistance(), rs.chunksLoaded, rs.jobsWaiting, fps_);
     return buffer;
 }
@@ -1693,7 +1739,7 @@ bool GameSession::setBlock(int x, int y, int z, Block block) {
     fluids_.blockChanged(renderer_.level(), x, y, z);  // water next to it looks round again (flows into a hole, or loses its source)
     lavaFluids_.blockChanged(renderer_.level(), x, y, z);
     if (registry_->type(block).name == "sponge") absorbWater(x, y, z);  // (SpongeBlock.onPlace)
-    if (dimension_ == 1 && !remote_ && registry_->type(block).name == "wet_sponge") {  // WetSpongeBlock.onPlace: the Nether's heat dries it (LevelEvent 2009)
+    if (rules().waterEvaporates && !remote_ && registry_->type(block).name == "wet_sponge") {  // WetSpongeBlock.onPlace: the Nether's heat dries it (LevelEvent 2009)
         const std::array<double, 3> at = {x + 0.5, y + 0.5, z + 0.5};
         playWorldSound("block.wet_sponge.dries", SoundSource::Blocks, 1.0f, (1.0f + randomFloat() * 0.2f) * 0.7f, &at);
         for (int i = 0; i < 8; ++i) {
@@ -2068,7 +2114,7 @@ void GameSession::drawMountPreview(GuiGraphics& g, int x0, int y0, int x1, int y
     const Mob* m = mobSim_ && openCartId_ != 0 ? mobSim_->find(openCartId_) : nullptr;
     Mob told;
     if (remote_ && (told.species = mobSpecies(serverMount_.first)) != nullptr) {  // ponytail: a horse's coat is not read from the server: it is the first one, as in the world
-        (void)MobRenderer::sizeOf(serverMount_.first, told.width, told.height);
+        told.fitSize();
         told.chested = serverMount_.second;
         told.saddled = !saddle.isEmpty();
         told.body = bodyItem;
@@ -2270,7 +2316,8 @@ void GameSession::chatInput(const std::string& text) {
         runCommand(text.substr(1));
     } else {
         if (services_.options.chatVisibility == ChatVisibility::Hidden) return addChatMessage("\xC2\xA7" "c" + services_.language.get("chat.disabled.options"));
-        addChatMessage({TextSpan{"<" + services_.playerName + "> " + text}}, true);
+        if (const std::string own = packChat("chat", services_.playerName, text); !own.empty()) addChatMessage(own);
+        else addChatMessage({TextSpan{"<" + services_.playerName + "> " + text}}, true);
     }
 }
 

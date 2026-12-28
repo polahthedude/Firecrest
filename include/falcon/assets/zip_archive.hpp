@@ -11,6 +11,10 @@
 
 namespace falcon {
 
+// When a file was last written, in whole seconds of no particular clock: for telling whether it changed. (The Wii's libfat leaves
+// the parts of a second to chance, so its std::filesystem times differ from one start to the next.)
+[[nodiscard]] long long writtenSecond(const std::filesystem::path& file);
+
 // Minimal read-only .zip reader (stored and deflate entries), enough for resource packs.
 //
 // A zip opened from a file is memory-mapped: opening reads only the table of contents, and an
@@ -28,6 +32,7 @@ public:
     [[nodiscard]] std::optional<std::vector<unsigned char>> read(const std::string& name) const;
     [[nodiscard]] std::optional<std::string> readText(const std::string& name) const;
     [[nodiscard]] std::size_t entryCount() const { return entries_.size(); }
+    [[nodiscard]] const std::string& stamp() const { return stamp_; }  // the file's name, size and date as it was opened
     [[nodiscard]] std::vector<std::string> entryNames() const;
     [[nodiscard]] bool anyEntry(const std::function<bool(const std::string&)>& is) const;  // (without a list of the names)
 
@@ -46,6 +51,7 @@ private:
     [[nodiscard]] const Entry* find(const std::string& name) const;
     [[nodiscard]] const unsigned char* bytes(std::size_t offset, std::size_t n, std::vector<unsigned char>& room) const;
 
+    std::string stamp_;
     std::shared_ptr<const void> owner_;  // keeps the mapped file / byte buffer alive
     std::shared_ptr<File> file_;         // or, with FALCON_LOW_MEM, the open file
     const unsigned char* data_ = nullptr;

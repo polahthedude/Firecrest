@@ -83,6 +83,14 @@ struct KindName : std::string_view {
     operator std::string() const { return std::string(data(), size()); }
 };
 
+// How its kind takes a push (Entity.isPushable, by kind): worked out once, every pair of mobs that touch asks it.
+enum class PushKind : std::uint8_t { Plain, Never, Vehicle, Parrot, Creaking, Warden, Horse, Shulker };
+
+// Its box, how high its eyes are, where its rider sits (0: on its top) and how far ahead of its middle, and how far below that seat it sits itself when it rides.
+struct MobSize {
+    float width = 0.0f, height = 0.0f, eye = 0.0f, seat = 0.0f, ahead = 0.0f, hang = 0.0f;
+};
+
 struct MobSpecies {
     KindName id;  // "zombie"
     MobKind kind;
@@ -93,6 +101,8 @@ struct MobSpecies {
     std::uint32_t traits;
     int xp;
     std::array<MobDrop, 4> drops;
+    MobSize grown{}, young{};  // (young: no width, it has none of its own)
+    PushKind push = PushKind::Plain;
 };
 
 [[nodiscard]] const MobSpecies* mobSpecies(const std::string& id);
@@ -144,7 +154,7 @@ struct Mob {
     const MobSpecies* species = nullptr;
     bool shielded = false;   // nothing hurts it: an end crystal on a pillar built again while the dragon is being brought back
     bool respawned = false;  // a dragon brought back with crystals: 500 experience, not 12000
-    float width = 0.6f, height = 1.8f;
+    float width = 0.6f, height = 1.8f, eyeHeight = 1.53f;
     double x = 0.0, y = 0.0, z = 0.0;  // the middle of the feet
     double vx = 0.0, vy = 0.0, vz = 0.0;
     double xo = 0.0, yo = 0.0, zo = 0.0;
@@ -401,6 +411,8 @@ struct Mob {
     // A parrot: on the player's shoulder (1 left, 2 right, 0 none) and its ticks there; ticks since it was last put down (it may land
     // again after 100: ShoulderRidingEntity.canSitOnShoulder); its wings (Parrot.calculateFlapping); dancing to a jukebox within 3.46.
     int shoulder = 0, shoulderTicks = 0, shoulderWait = 0;
+    bool climbing = false;  // on a ladder or in vines, or a spider against a wall (LivingEntity.onClimbable): nothing pushes it
+    int touchWait = 0;  // a warden: ticks until being touched angers it again
     int stillTimeout = 0;  // a happy ghast with a player standing on it: ticks it keeps still (HappyGhast.serverStillTimeout)
     float flap = 0.0f, flapO = 0.0f, flapSpeed = 0.0f, flapSpeedO = 0.0f, flapping = 1.0f;
     bool cold = false;       // a strider out of lava: it shivers, turns purple and slows down
@@ -455,9 +467,12 @@ struct Mob {
     [[nodiscard]] bool dead() const { return health <= 0.0f; }
     [[nodiscard]] Aabb box() const {
         const double h = static_cast<double>(width) / 2.0;
-        return {x - h, y, z - h, x + h, y + static_cast<double>(height), z + h};
+        const Aabb b{x - h, y, z - h, x + h, y + static_cast<double>(height), z + h};
+        return peek > 0.0f ? opened(b, peek) : b;
     }
-    [[nodiscard]] double eyeY() const { return y + static_cast<double>(height) * 0.85; }
+    [[nodiscard]] double eyeY() const { return y + static_cast<double>(eyeHeight); }
+    void fitSize();  // Entity.refreshDimensions: the box and the eyes for its age, size and pose; after any of them changes
+    [[nodiscard]] Aabb opened(Aabb shut, float open) const;  // Shulker.getProgressAabb: as far as its shell is up, away from what it clings to
 };
 
 // Entity.startRiding and stopRiding for two mobs: the first free of the mount's two seats, and whoever is behind moves up. `seatRider` does not ask how
@@ -614,6 +629,7 @@ struct MobsHost {
     // LivingEntity.pushEntities: whether these two may push each other (`b` -1: the player), by their teams' collision rules; unset: always.
     std::function<bool(int a, int b)> mayPush;
     std::function<void(double dx, double dy, double dz)> flingPlayer;  // the player is thrown (a ravager's strongKnockback)
+    std::function<void(double dx, double dy, double dz)> carryPlayer;  // the player is moved by that much, as far as the blocks let them (a shulker opens under them)
     std::function<void(double dx, double dz)> pushPlayer;  // the player is pushed by a mob it stands in  // a blue wither skull's blast (power 1, resistances capped at 0.8)
     std::function<void(ItemStack stack, double x, double y, double z)> dropItem;
     std::function<void(int x, int y, int z)> stepOnIce;  // a mob stands on brittle ice there
@@ -723,7 +739,8 @@ struct MobTick {
     float playerYaw = 0.0f, playerPitch = 0.0f;
     float playerWidth = 0.6f, playerHeight = 1.8f;
     bool playerTargetable = false;   // alive, in survival or adventure
-    bool playerPushable = false;     // alive and not a spectator (mobs and the player push each other)
+    bool playerPushable = false;     // on its feet: alive, not a spectator, not riding, not asleep
+    bool playerThere = false, playerClimbing = false;  // alive and no spectator (it pushes mobs, also as it rides); on a ladder (then nothing pushes it)
     bool spectating = false;         // (nothing comes by itself round a spectator)
     float playerHealth = 20.0f;
     bool playerSneaking = false;
@@ -751,7 +768,15 @@ struct MobTick {
     int difficulty = 2;              // 0 peaceful .. 3 hard
     long long dayTime = 0;
     float darkSteps = 0.0f;          // how many levels of sky light the night takes away
-    int dimension = 0;               // 0 overworld, 1 the Nether, 2 the End
+    int dimension = 0;               // 0 overworld, 1 the Nether, 2 the End, 3 and up a data pack's
+    bool zombify = true;             // piglins and hoglins turn here (the dimension type's piglins_zombify)
+    bool heat = false;               // snow golems melt here (snow_golem_melts)
+    // A data pack's dimension (3 and up), from its dimension type: the floor, the highest spot under a roof (0: open sky) and how
+    // dark monsters need it.
+    int minY = -64, roof = 0;
+    int monsterBlockLight = 0, monsterLightMin = 0, monsterLightMax = 7;
+    // LevelReader.getMaxLocalRawBrightness of a spot with this light of the sky and of blocks.
+    [[nodiscard]] int rawLight(int sky, int block) const { return std::max(block, sky - static_cast<int>(darkSteps)); }
     bool spawnMobs = true, spawnMonsters = true, mobGriefing = true, daylightBurns = true;
     int maxCramming = 24;         // the game rules max_entity_cramming (0: no limit) and universal_anger
     bool universalAnger = false;
@@ -908,7 +933,8 @@ public:
     [[nodiscard]] static int seatsOf(const Mob& m);  // how many it carries (a camel and a boat two, a chest boat and the rest one)
     // The seat (EntityType passengerAttachments): how high over its feet the rider sits.
     void camelPose(Mob& m, bool sit);  // a camel sits down or gets up, unless it already does
-    [[nodiscard]] static double seatHeight(const Mob& m);
+    [[nodiscard]] static double seatHeight(const Mob& m);  // (Entity.getPassengerAttachmentPoint)
+    [[nodiscard]] static double seatAhead(const Mob& m);
     [[nodiscard]] float effectiveDifficulty(double x, double z) const;  // DifficultyInstance.getEffectiveDifficulty at a place
 
     // CatRelaxOnOwnerGoal.stop: the player at (x, y, z) slept the night; a cat that kept them company leaves a present, 7 times in 10.
@@ -930,8 +956,28 @@ private:
     void splash(const Projectile& p, int directMob, bool directPlayer, const MobTick& in);
     void tickClouds(const MobTick& in);
     void tickEffects(Mob& m);
+    // Who pushes whom (Entity.push and LivingEntity.pushEntities; measured against the game, 2026-12-28).
+    struct Spot {
+        float x, z, half;
+    };
+    std::vector<Spot> spots_;  // where each mob is and half its width: near enough to look at its box
+    std::vector<int> solid_;   // the places in mobs_ of those that others bump into: boats, shulkers, grown happy ghasts
+    std::vector<Aabb> inWay_;
     int playerCrowd_ = 0;
-    std::vector<int> crowd_;  // per mob: how many others push it this tick
+    const MobTick* now_ = nullptr;
+    [[nodiscard]] Aabb playerBox() const;
+    [[nodiscard]] int rootOf(const Mob& m);        // what it rides on, at the bottom; itself when it rides nothing
+    [[nodiscard]] int playerRoot();
+    [[nodiscard]] bool pushable(const Mob& m) const;
+    [[nodiscard]] bool ridden(const Mob& m) const;
+    [[nodiscard]] const std::vector<Aabb>* inWayOf(const Mob& m, double dx, double dy, double dz);  // the boxes it bumps into on that way; null: none
+    void apart(Mob* self, Mob* by, bool onClient);  // the two go apart; null: the player, who goes only when that is worked out on their own machine
+    void pushBy(Mob& self, Mob* by, bool onClient);  // self.push(by)
+    void cartPushBy(Mob& cart, Mob* by);
+    void pushFrom(std::size_t at);     // a mob's own turn, at the end of its tick: all that touch it
+    void pushFromPlayer();
+    void vehicleMeets(Mob& v);         // a boat or cart: who touches it gets in, or is pushed
+    [[nodiscard]] bool boards(Mob& v, const Mob& r) const;
     bool universalAnger_ = false;
     int maxCramming_ = 24;
     void flingPlayerFrom(const Mob& m);
@@ -981,6 +1027,7 @@ private:
     void populateChunks(const MobTick& in);
     void despawn(const MobTick& in);
     void die(Mob& m);
+    [[nodiscard]] bool darkEnough(const MobTick& in, int sky, int block);
     int spawnGroup(const std::string& id, int count, int x, int y, int z, const MobTick& in, bool monster, bool exact = false);
 
     MobsHost host_;
@@ -1024,7 +1071,6 @@ private:
     int shooter_ = 0;
     const char* shotCause_ = nullptr;
     const Projectile* shot_ = nullptr;
-    void boardVehicles(const MobTick& in);
     void tell(const char* event, const Mob& m, const std::string& subject = {}, float amount = 0.0f) { if (host_.advancement) host_.advancement(event, m, subject, amount); }
     // The way a dragon flies (its phase's Path and target), and how it turns.
     struct DragonRoute {
@@ -1075,6 +1121,8 @@ struct RidingJump {
                                                           bool canSwim, bool opensDoors = false,  // (opensDoors: through closed wooden doors)
                                                           SnowWalk snow = SnowWalk::Never);
 // HappyGhast.getRiddenInput with travel's speed: what a tick of the rider's keys adds to a harnessed happy ghast's motion (it then moves and keeps 0.91 of it).
+// Entity.push: what a body (dx, dz) away from another gets from it in a tick; the other gets the opposite.
+[[nodiscard]] std::array<double, 2> entityPush(double dx, double dz);
 [[nodiscard]] std::array<double, 3> happyGhastPush(float yawDegrees, float pitchDegrees, float forward, float strafe, bool jump);
 // A flyer's path through the air (open, dry, safe cells) to next to `goal`; the nearest it got if out of reach.
 [[nodiscard]] std::vector<std::array<int, 3>> findFlyPath(const Level& level, const std::array<int, 3>& from, const std::array<int, 3>& goal, int maxNodes);

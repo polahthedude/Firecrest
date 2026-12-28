@@ -100,6 +100,25 @@ static void testAnimals(Level& level, MobTick in) {
         }
         LCHECK(ground ? found > 0 && young > 0 && young < found : found == 0);
     }
+
+    // A data pack's dimension: what the biome's list names, and nothing where there is no list.
+    for (const bool listed : {true, false}) {
+        int found = 0;
+        MobTick pack = in;
+        pack.dimension = 3, pack.minY = -64;
+        for (int seed = 0; seed < 60; ++seed) {
+            MobsHost h;
+            h.surfaceY = [](int, int) { return -1; };
+            h.light = [](int, int, int, int& sky, int& block) { sky = 15, block = 0; };
+            const std::vector<MobSpawnChoice> list = {{"rabbit", 1, 3, 3}};
+            h.blockInTag = [](const char* tag, Block) { return std::string_view(tag) == "rabbits_spawnable_on"; };
+            h.spawnTable = [&](const char* category, int, int, int) { return listed && std::string_view(category) == "creature" ? &list : nullptr; };
+            Mobs herd(h, static_cast<std::uint64_t>(seed));
+            for (int i = 0; i < 11; ++i) herd.tick(pack);
+            found += static_cast<int>(herd.mobs().size());
+        }
+        LCHECK(listed == (found > 0));
+    }
 }
 
 void testGolemDetails() {
@@ -141,6 +160,7 @@ void testGolemDetails() {
             warm = round == 1;
             MobTick here = in;
             here.dimension = round == 2 ? 1 : 0;
+            here.heat = round == 2;  // (what the dimension type says: snow_golem_melts)
             Mobs mobs(host, 52 + round);
             const int golem = mobs.spawn("snow_golem", 0.5, 0.0, 0.5, true)->id;
             for (int t = 0; t < 120; ++t) mobs.tick(here);

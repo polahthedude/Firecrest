@@ -10,6 +10,7 @@
 #include "falcon/assets/asset_locator.hpp"
 #include "falcon/assets/image.hpp"
 #include "falcon/assets/resource_manager.hpp"
+#include "falcon/assets/resource_source.hpp"
 #include "falcon/gfx/gl.hpp"
 #include "falcon/gfx/shader.hpp"
 #include "falcon/gfx/gui_renderer.hpp"
@@ -23,6 +24,8 @@
 #include "falcon/game/server_packs.hpp"
 #include "falcon/platform/download.hpp"
 #include "falcon/resource_reloader.hpp"
+#include "falcon/game/pack_icons.hpp"
+#include "falcon/game/pack_progress_screen.hpp"
 #include "falcon/world/server_list.hpp"
 #include "falcon/text/font.hpp"
 #include "falcon/text/language.hpp"
@@ -621,6 +624,12 @@ int Client::run() {
     ResourceReloader reloader(ReloadTargets{resources, packs, language, font, textures, sprites,
                                             panoramaRenderer, splashes, sounds, !options_.keepOriginalBadge,
                                             gameOptions.language});
+    // The item pictures of the packs that are on, made behind the game (and the screen that shows it).
+    std::function<void(const ResourceManager&)> loadRegistries;  // (set below, once there are screen services)
+    PackIcons packIconMaker(gameDir / "falcon_cache" / "icons", FALCON_VERSION_STRING " " + std::string(kGameVersion) + "/1",
+                            [&loadRegistries](const ResourceManager& r) { loadRegistries(r); });
+    enum class Ask { None, Player, Server, Start } packScreen = Ask::None;  // who the progress screen is to be opened for
+    bool packWork = false;  // pictures were being made last frame
     int framebufferNowW = options_.width;  // the window's current size, for the GUI Scale button's range
     int framebufferNowH = options_.height;
     ScreenServices services{language, font, panorama, gameOptions, sounds, music, packs, {}, gameDir, {}, {},
@@ -634,8 +643,15 @@ int Client::run() {
     services.videoModes = [&window] { return window.videoModes(); };
     GameUiContext gameUi(services);  // what the UI library needs from the game
     navigator.setUi(gameUi);
-    services.packsChanged = [&] { reloader.request(gameOptions.resourcePacks, gameOptions.language); };
-    if (!gameOptions.resourcePacks.empty()) reloader.request(gameOptions.resourcePacks, gameOptions.language);  // the saved selection
+    loadRegistries = [&services](const ResourceManager& r) { loadGameRegistries(services, r); };
+    services.packsChanged = [&] {
+        reloader.request(gameOptions.resourcePacks, gameOptions.language);
+        packScreen = Ask::Player;
+    };
+    if (!gameOptions.resourcePacks.empty()) {  // the saved selection
+        reloader.request(gameOptions.resourcePacks, gameOptions.language);
+        packScreen = Ask::Start;
+    }
     // The world being played (null in the menus). Declared before the screens: they hold a pointer to it, so they
     // must be destroyed first. The renderer inside owns GL objects, so it also has to go before the window.
     std::unique_ptr<GameSession> session;
@@ -671,6 +687,7 @@ int Client::run() {
     serverPacks.apply = [&](ServerPacks::Sources sources) {
         reloader.setServerPacks(std::move(sources));
         reloader.request(gameOptions.resourcePacks, gameOptions.language);
+        if (reloader.busy()) packScreen = Ask::Server;
     };
     serverPacks.loading = [&] { return reloader.busy(); };
     serverPacks.answer = [&session](const PackId& id, PackAnswer what) {
@@ -919,6 +936,14 @@ int Client::run() {
         }
 
         nowMillis = millis;
+        // (A test aid for slow frames, as a console has: FALCON_TEST_HITCH=<ms>,<every> makes every so-manyth frame of a world that much longer.)
+        if (static const char* const hitch = std::getenv("FALCON_TEST_HITCH"); hitch != nullptr && session != nullptr && session->ready()) {
+            static unsigned frame = 0;
+            int ms = 0, every = 1;
+            if (std::sscanf(hitch, "%d,%d", &ms, &every) >= 1 && ++frame % static_cast<unsigned>(std::max(1, every)) == 0) std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+        }
+        // (FALCON_TEST_CARD=<ms>: from when a world is ready, each file the main thread reads takes that much longer and is named in the log: a console's card.)
+        if (static const char* const card = std::getenv("FALCON_TEST_CARD"); card != nullptr) slowReadsOfThisThread(session != nullptr && session->ready() ? std::atoi(card) : 0);
         // (A test aid for the crash report: FALCON_TEST_CRASH=null|abort|throw|thread makes the client fail four seconds after it starts, the way the kind says.)
         if (static const char* const crashKind = std::getenv("FALCON_TEST_CRASH"); crashKind != nullptr && millis > 4000.0) {
             falcon::log::warn("test", "FALCON_TEST_CRASH=%s: failing now", crashKind);
@@ -993,6 +1018,11 @@ int Client::run() {
         // Resource packs that finished loading in the background go live here, between frames.
         // Screens are rebuilt so they pick up new text, and memory the old resources used is returned.
         const bool resourcesReloaded = reloader.update();
+#ifdef FALCON_CONSOLE
+        packIconMaker.update(resources, ItemIcons::kMaxSize, session != nullptr || preparing.valid());
+#else
+        packIconMaker.update(resources, std::clamp(16 * (secondScreen.there() ? 2 : guiScale), 16, ItemIcons::kMaxSize), session != nullptr || preparing.valid());
+#endif
         if (resourcesReloaded) {
             if (session) session->resourcesReloaded();
             trimWorkingSet();
@@ -1141,6 +1171,32 @@ int Client::run() {
         const bool steering = session != nullptr && dynamic_cast<InGameScreen*>(screens.back().get()) != nullptr;
         if (steering && !window.background() && !window.focused()) screens.back()->keyPressed(256, 0);
 
+        // The progress screen for packs just picked, once it is known that pictures have to be made (or, for a player's own choice,
+        // while their textures load). Not over a world that is still being read: its loading screen stays on top.
+        if (packScreen != Ask::None && !preparing.valid() && (session == nullptr || session->ready())) {
+            const PackIcons::Stage stage = packIconMaker.progress().stage;
+            const bool making = stage == PackIcons::Stage::Reading || stage == PackIcons::Stage::Making;
+            const bool loading = reloader.busy();
+            if (making || (loading && packScreen == Ask::Player)) {
+                if (dynamic_cast<PackProgressScreen*>(screens.back().get()) == nullptr) {
+                    screens.push_back(std::make_unique<PackProgressScreen>(navigator, packIconMaker, [&reloader] { return reloader.busy(); },
+                                                                           session != nullptr && session->isRemote(), packScreen != Ask::Player));
+                    fitScreen();
+                    appliedEarly = true;
+                }
+                packScreen = Ask::None;
+            } else if (!loading && !packIconMaker.working()) {
+                packScreen = Ask::None;  // (nothing to make: the default look, or pictures kept from before)
+            }
+        }
+        if (const bool working = packIconMaker.working(); packWork != working) {
+            packWork = working;
+            if (!working && dynamic_cast<PackProgressScreen*>(screens.back().get()) == nullptr && packIconMaker.progress().stage == PackIcons::Stage::Done && !packIconMaker.progress().cached) {
+                overlayMessage = "Item icons are ready";  // (the screen was put away)
+                overlayUntilMillis = millis + 4000.0;
+            }
+        }
+
         // Screen changes requested by buttons / Escape; a new top screen is laid out first.
         steps.done("frame: before screens");
         static const Screen* shownBefore = nullptr;
@@ -1182,6 +1238,7 @@ int Client::run() {
                 selection.seconds = -1.0;
                 gameOptions.resourcePacks = selection.ids;
                 reloader.request(gameOptions.resourcePacks, gameOptions.language);
+                packScreen = Ask::Player;
             }
         }
 
@@ -1266,7 +1323,7 @@ int Client::run() {
         window.setCursorCaptured(steering && session->ready());  // (not on the loading screen, as in the game; the Wii gives the loading its frames)
         if (session != nullptr) {
             // The inventory leaves the world running behind it (singleplayer does not pause for it): only the player cannot steer.
-            const bool keepTicking = !steering && screens.back()->keepsWorldTicking();
+            const bool keepTicking = !steering && (screens.back()->keepsWorldTicking() || session->isRemote());  // (a server's world never stops, the pause menu up or not)
             try {
                 { const SlowPart slow("session update"); session->update(static_cast<double>(deltaTicks) * 0.05, steering, fbW, fbH, keepTicking); }
             } catch (const std::bad_alloc&) {  // (the Wii's heap full: the rest of this tick is left out; it ended the game)

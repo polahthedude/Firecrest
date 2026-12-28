@@ -1,4 +1,5 @@
 // The commands about data packs and their functions, advancements, recipes, attributes, the clock, forced chunks, biomes and the like, and the predicates the commands ask.
+#include "falcon/assets/data_packs.hpp"
 #include "command_runner.hpp"
 #include "falcon/game/dialog_screen.hpp"
 #include "falcon/util/log.hpp"
@@ -54,7 +55,7 @@ std::int64_t ticksOf(const std::string& text) {
 }
 
 json readJsonFile(const std::filesystem::path& file) {
-    std::ifstream in(file, std::ios::binary);
+    std::istringstream in = datapacks::open(file);
     return in ? json::parse(in, nullptr, false) : json(json::value_t::discarded);
 }
 std::string bareId(const json& v) { return v.is_string() ? stripNamespace(v.get<std::string>()) : std::string(); }
@@ -111,6 +112,8 @@ std::optional<CommandRunner::Found> CommandRunner::oneEntity(const std::string& 
 // Whether a tag of the game's data ("entity_type", "skeletons") holds an id, tags within tags followed. Each tag asked for is kept.
 bool CommandRunner::inTag(const std::string& registry, const std::string& tag, const std::string& id) {
     static std::map<std::string, std::set<std::string>> kept;
+    static std::uint64_t of = 0;
+    if (of != datapacks::revision()) kept.clear(), of = datapacks::revision();
     const std::string key = registry + "/" + full(tag);
     if (kept.count(key) == 0) {
         std::set<std::string>& ids = kept[key];
@@ -355,6 +358,11 @@ void GameSession::tickCommands() {
     };
     if (!loadedPacks_) {
         loadedPacks_ = true;
+        const std::filesystem::path world = savePath_.parent_path();
+        for (const std::string& note : worldPackNotes(world, worldDataPacks(world))) {
+            falcon::log::line("%s\n", note.c_str());
+            addChatMessage(note);
+        }
         run("#minecraft:load");
         packsTick_ = !CommandRunner::packs(*this).named("#minecraft:tick").empty();
     }
@@ -563,7 +571,7 @@ std::optional<json> CommandRunner::dataArgument(const char* kind, const std::str
     const std::string id = full(text);
     const std::size_t colon = id.find(':');
     const auto own = packs(s).file(kind, id);
-    json doc = readJsonFile(own ? *own : s.dataRoot_ / "data" / id.substr(0, colon) / kind / (id.substr(colon + 1) + ".json"));
+    json doc = own ? json::parse(*own, nullptr, false) : readJsonFile(s.dataRoot_ / "data" / id.substr(0, colon) / kind / (id.substr(colon + 1) + ".json"));
     return doc.is_discarded() ? std::nullopt : std::optional<json>(std::move(doc));
 }
 
@@ -578,8 +586,7 @@ bool CommandRunner::placeMatches(const json& predicate, double x, double y, doub
             const std::string here(s.biomeNameAt(bx, by, bz));
             if (!any([&](const json& b) { return b.is_string() && (b.get<std::string>().starts_with('#') ? s.biomeInTag(here, b.get<std::string>().substr(1)) : bareId(b) == stripNamespace(here)); })) return false;
         } else if (key == "dimension") {
-            static const char* const kDims[3] = {"overworld", "the_nether", "the_end"};
-            if (bareId(value) != kDims[std::clamp(s.dimension_, 0, 2)]) return false;
+            if (s.dimensionIndex(bareId(value)) != s.dimension_) return false;
         } else if (key == "block") {
             const Block here = s.renderer_.level().block(bx, by, bz);
             const json blocks = value.value("blocks", json());

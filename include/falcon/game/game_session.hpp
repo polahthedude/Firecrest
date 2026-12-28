@@ -1,5 +1,6 @@
 #pragma once
 
+#include "falcon/world/dimensions.hpp"
 #include "falcon/world/attributes.hpp"
 #include <chrono>
 #include <future>
@@ -276,6 +277,8 @@ public:
     [[nodiscard]] bool gameRuleOn(const std::string& rule) const;
     void addChatMessage(const std::string& text);
     void addChatMessage(StyledText text, bool fromPlayer = false);
+    // A data pack's chat type ("chat", "say_command" ...) for a line; "" without one.
+    [[nodiscard]] std::string packChat(const char* type, const std::string& sender, const std::string& content, const std::string& target = {}) const;
     // The Social Interactions screen's: the players whose chat is hidden while this is played (their names, for a server that sends chat as its own words).
     std::map<net::Uuid, std::string> hiddenPlayers_;
     [[nodiscard]] const net::MultiplayerClient* server() const { return remote_.get(); }
@@ -530,7 +533,7 @@ public:
     const std::vector<MobSpawnChoice>* biomeSpawns(const char* category, int x, int y, int z);
     std::map<std::string, std::map<std::string, std::vector<MobSpawnChoice>>> biomeSpawns_;
     // A file of the game's data; on a New 3DS read beside the game, null until it is there (the card kept a tick waiting for 2 s, 2026-12-25).
-    std::optional<nlohmann::json> dataFileSoon(const std::string& file);
+    std::optional<nlohmann::json> dataFileSoon(const std::string& folder, const std::string& id);  // data/<ns>/<folder>/<path>.json
     FirstUse<nlohmann::json> filesComing_;
 
 public:
@@ -1082,7 +1085,7 @@ private:
     const std::vector<MobVariant>& mobVariants(const std::string& kind);
     std::string pickMobVariant(const std::string& kind, int x, int y, int z);
     std::vector<CubeKind> readCubeKinds();  // the sulfur_cube_archetype registry, with the world's data packs
-    bool biomeInTag(const std::string& biome, const std::string& tag, int depth = 0);
+    bool biomeInTag(const std::string& biome, const std::string& tag, int depth = 0, const std::string& registry = "biome");  // (or "structure")
     std::map<std::string, std::vector<MobVariant>> mobVariants_;
     std::map<std::string, std::vector<std::string>> biomeTags_;
     void stopJukebox(const std::array<int, 3>& pos);
@@ -1164,6 +1167,10 @@ private:
         NbtTag mobs, containers;
         std::vector<ItemEntity> items;
         bool visited = false;
+        DimensionRules rules;
+        bool present = true;  // (false: a pack dimension whose pack is not on; its files are left as they are)
+        std::shared_ptr<const worldgen::BiomeRegistry> flatBiomes;  // a pack's flat dimension: its one biome
+        worldgen::BiomeId flatBiome = 0;
     };
     struct Arrival {
         bool pending = false;
@@ -1189,9 +1196,9 @@ private:
     void completeArrival();
     [[nodiscard]] const worldgen::OverworldGenerator* activeGenerator() const;
     // The dimension whose sky and air are round the player (on a server `dimension_` stays 0 and the server says which it is; a data pack's own: the Overworld's).
-    [[nodiscard]] int skyDimension() const { return remote_ ? std::max(0, remoteDimension_) : dimension_; }
+    [[nodiscard]] int skyDimension() const { return remote_ ? std::max(0, remoteDimension_) : rules().sky; }  // (as which of the three it is drawn)
     // The biome at a place: the generator's, or on a server what its chunk says. Null (and "") when it is not known.
-    [[nodiscard]] const worldgen::BiomeRegistry* biomes() const { return remote_ ? serverBiomes_.get() : activeGenerator() != nullptr ? &activeGenerator()->biomes() : dimension_ == 0 ? flatWorld_.registry.get() : nullptr; }
+    [[nodiscard]] const worldgen::BiomeRegistry* biomes() const { return remote_ ? serverBiomes_.get() : activeGenerator() != nullptr ? &activeGenerator()->biomes() : dimension_ == 0 ? flatWorld_.registry.get() : dims_[static_cast<std::size_t>(dimension_)].flatBiomes.get(); }
     [[nodiscard]] worldgen::BiomeId madeBiomeAt(int x, int y, int z) const;  // as the world was made, without /fillbiome
     std::shared_ptr<const worldgen::BiomeRegistry> serverBiomes_;  // (a server's world has no generator here to ask)
     [[nodiscard]] const worldgen::BiomeInfo* biomeAt(int x, int y, int z) const;
@@ -1483,6 +1490,8 @@ private:
     void renderTestMobs(const std::array<double, 3>& camPos);
     // The player or mob (or boat) that the line from the eye along the look meets first within `maxDistance`, or -1 (its entity id): what a click hits.
     // The entity under the crosshair (its number or -1), and how far along the look the ray reaches it.
+    [[nodiscard]] bool remoteBox(const net::RemotePlayer& p, Aabb& box) const;  // the box of a server's player, mob, boat or cart; false for anything else
+    void pushedByRemotes();
     [[nodiscard]] int entityUnderCrosshair(const std::array<double, 3>& eye, const std::array<double, 3>& look, double maxDistance, double* distance = nullptr) const;
     // The look through the Wii Remote's crosshair while it is free (else the player's).
     [[nodiscard]] Look aimLook() const;
@@ -1582,7 +1591,15 @@ private:
     bool bonusChestPending_ = false;
     std::shared_ptr<LootInbox> lootInbox_ = std::make_shared<LootInbox>();
     std::vector<std::pair<worldgen::ChunkExtras::Loot, int>> pendingLoot_;  // waiting for their chunk (and how many ticks they have waited)  // Player.takeXpDelay: ticks until the next orb may be taken
-    std::array<DimensionState, 3> dims_;
+    // The game's three, then the data packs' (worldDimensions: a number keeps meaning the same one). Sized once, as the world opens.
+    std::vector<DimensionState> dims_ = std::vector<DimensionState>(3);
+    std::vector<std::string> dimensionIds_ = {"minecraft:overworld", "minecraft:the_nether", "minecraft:the_end"};
+    void setUpDimensions();
+    [[nodiscard]] const DimensionRules& rules() const { return dims_[static_cast<std::size_t>(dimension_)].rules; }
+    [[nodiscard]] int dimensionIndex(std::string_view name) const;  // -1: the world has none of that name ("minecraft:" may be left off)
+    [[nodiscard]] const std::string& dimensionId(int dimension) const { return dimensionIds_[static_cast<std::size_t>(std::clamp(dimension, 0, static_cast<int>(dimensionIds_.size()) - 1))]; }
+    [[nodiscard]] bool preparePackDimension(int dimension);
+    void readDimension(int dimension);
     int dimension_ = 0;
     Arrival arrival_;
     Trip trip_;
@@ -1848,6 +1865,7 @@ private:
     bool usingRemote_ = false;                 // an item is being used (eaten, drawn) on a server: the release must be told
     std::array<ItemStack, 41> remoteSlots_{};  // what the server thinks the inventory holds (to tell it only what differs)
     bool lastSprintSent_ = false;
+    bool lastFlyingSent_ = false;
     bool loadedSent_ = false;
     bool remoteTeleported_ = false;  // the server has put the player somewhere
     std::optional<BoatBody> boat_;   // the boat the player steers, worked out here

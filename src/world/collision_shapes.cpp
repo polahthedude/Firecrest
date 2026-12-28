@@ -385,6 +385,7 @@ VoxelShape CollisionShapes::view(std::uint16_t index) const {
     s.bitBase_ = r.bitBase;
     for (int a = 0; a < 3; ++a) s.n_[a] = r.n[a];
     s.flags_ = r.flags;
+    s.offset_ = r.reserved;
     return s;
 }
 
@@ -421,6 +422,44 @@ std::size_t CollisionShapes::memoryBytes() const {
     return shapes_.capacity() * sizeof(Record) + coords_.capacity() * sizeof(float) + bits_.capacity() + stateShape_.capacity() * sizeof(std::uint16_t) +
            specials_.capacity() * sizeof(Special);
 }
+
+namespace {
+// The blocks the game's table has no shape for (-1: it depends on where the block is or what it holds), added after loading so the cache keeps its
+// format. ponytail: a shulker box is always shut (an opening one is bigger), scaffolding is only its top (Player::collectColliders), powder snow stays
+// something to sink into.
+void addContextShapes(CollisionShapes& table, const BlockRegistry& registry) {
+    auto& stateShape = Builder::stateShape(table);
+    const auto column = [&](float width, float bottom, float top, int offsetThousandths) {
+        const float a = 0.5f - width / 32.0f, b = 0.5f + width / 32.0f;
+        const float x[2] = {a, b}, y[2] = {bottom / 16.0f, top / 16.0f};
+        const std::uint16_t index = addShape(table, x, 1, y, 1, x, 1, {true});
+        Builder::shapes(table)[index].reserved = static_cast<std::uint16_t>(offsetThousandths);
+        return index;
+    };
+    for (const BlockType& type : registry.blocks()) {
+        const std::string& n = type.name;
+        const bool shulker = n.size() >= 11 && n.compare(n.size() - 11, 11, "shulker_box") == 0;
+        const bool speleothem = n == "pointed_dripstone" || n == "sulfur_spike" || n == "icicle";
+        if (!shulker && !speleothem && n != "bamboo") continue;
+        std::uint16_t bamboo = 0;
+        if (n == "bamboo") bamboo = column(3, 0, 16, 250);  // BambooStalkBlock.SHAPE_COLLISION
+        for (std::uint32_t i = type.firstState; i < static_cast<std::uint32_t>(type.firstState) + type.stateCount && i < stateShape.size(); ++i) {
+            if (shulker) {
+                stateShape[i] = Builder::unitCube(table);
+            } else if (!speleothem) {
+                stateShape[i] = bamboo;
+            } else {  // SpeleothemBlock.getShape
+                const Block block = static_cast<Block>(i);
+                const std::string_view thickness = registry.get(block, "thickness");
+                const bool down = registry.get(block, "vertical_direction") == "down";
+                if (thickness == "tip_merge") stateShape[i] = column(6, 0, 16, 125);
+                else if (thickness == "tip") stateShape[i] = column(6, down ? 5.0f : 0.0f, down ? 16.0f : 11.0f, 125);
+                else stateShape[i] = column(thickness == "frustum" ? 8.0f : thickness == "middle" ? 10.0f : 12.0f, 0, 16, 125);
+            }
+        }
+    }
+}
+}  // namespace
 
 std::shared_ptr<const CollisionShapes> CollisionShapes::makeMinimal(const BlockRegistry& registry) {
     auto table = std::make_shared<CollisionShapes>();
@@ -476,6 +515,7 @@ std::shared_ptr<const CollisionShapes> CollisionShapes::makeFromBoxes(const Bloc
     }
     auto& specials = Builder::specials(*table);
     std::sort(specials.begin(), specials.end(), [](const Special& a, const Special& b) { return a.firstState < b.firstState; });
+    addContextShapes(*table, registry);
     return table;
 }
 
@@ -511,6 +551,7 @@ std::shared_ptr<const CollisionShapes> CollisionShapes::loadFromGameData(const f
                 empty < Builder::shapes(*table).size()) {
                 Builder::setUnit(*table, unit, empty);
                 Builder::setGameData(*table, true);
+                addContextShapes(*table, registry);
                 return table;
             }
         }
@@ -617,6 +658,7 @@ std::shared_ptr<const CollisionShapes> CollisionShapes::loadFromGameData(const f
             }
         }
     }
+    addContextShapes(*table, registry);
     return table;
 }
 

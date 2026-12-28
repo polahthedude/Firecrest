@@ -41,7 +41,7 @@ void GameSession::tickPanelMap() {
             for (int x = std::max(0, -dx); x < std::min(128, 128 - dx); ++x) map.colors[static_cast<std::size_t>(y * 128 + x)] = old[static_cast<std::size_t>((y + dz) * 128 + x + dx)];
         map.centerX = cx, map.centerZ = cz, map.changed = true;
     }
-    updateMap(map, renderer_.level(), *registry_, mapColors_, player_.x, player_.z, dimension_ == 1);
+    updateMap(map, renderer_.level(), *registry_, mapColors_, player_.x, player_.z, rules().ceiling);
 }
 
 bool GameSession::renderTouchPanel(GuiGraphics& g, double millis, bool fresh) {

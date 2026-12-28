@@ -116,6 +116,8 @@ struct ProcessorRule {
     Block output = Block::Air;
     bool appendLoot = false;  // block_entity_modifier append_loot: a loot seed
     std::string lootTable;    // its loot_table ("archaeology/trail_ruins_common")
+    bool clearData = false;   // block_entity_modifier clear: what the file says of the block is dropped
+    std::shared_ptr<const NbtTag> append;  // block_entity_modifier append_static: this goes over it (a spawner's mob)
 };
 struct Processor {
     enum class Kind { Nop, BlockIgnore, BlockRot, Gravity, Rule, Protected, Capped, JigsawReplacement, BlockAge, LavaSubmerged, BlackstoneReplace } kind = Kind::Nop;

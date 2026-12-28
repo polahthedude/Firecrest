@@ -41,6 +41,15 @@ void Player::collectColliders(const Aabb& box, std::vector<Collider>& out) const
         out.push_back(c);
         return false;
     });
+    // Scaffolding holds up whoever is above it and not sneaking (ScaffoldingBlock.getCollisionShape); a whole cube does that for someone above.
+    if (keys_.shift) return;
+    for (int by = mthFloor(box.minY) - 1; by <= mthFloor(box.maxY) && static_cast<double>(by + 1) <= y + 1.0e-5; ++by) {
+        for (int bx = mthFloor(box.minX); bx <= mthFloor(box.maxX); ++bx) {
+            for (int bz = mthFloor(box.minZ); bz <= mthFloor(box.maxZ); ++bz) {
+                if ((traitsOf(blockRegistry(), level_->block(bx, by, bz)) & kScaffolding) != 0) out.push_back({collisionShapes().unitCube(), bx, by, bz});
+            }
+        }
+    }
 }
 
 bool Player::noCollision(const Aabb& box) const {
@@ -143,16 +152,8 @@ Player::Vec3 Player::collideWithShapes(Vec3 v, const Aabb& box, const std::vecto
             }
             d = c.shape.collide(axis, moved, d, c.x, c.y, c.z);
         }
-        for (const Aabb& e : entityBoxes) {  // (Shapes.collide against an entity's box)
-            const double lo[3] = {moved.minX, moved.minY, moved.minZ}, hi[3] = {moved.maxX, moved.maxY, moved.maxZ};
-            const double elo[3] = {e.minX, e.minY, e.minZ}, ehi[3] = {e.maxX, e.maxY, e.maxZ};
-            bool across = true;
-            for (int a = 0; a < 3; ++a) {
-                if (a != axis && (hi[a] <= elo[a] + 1.0E-7 || lo[a] >= ehi[a] - 1.0E-7)) across = false;
-            }
-            if (!across) continue;
-            if (d > 0.0 && hi[axis] <= elo[axis] + 1.0E-7) d = std::min(d, elo[axis] - hi[axis]);
-            else if (d < 0.0 && lo[axis] >= ehi[axis] - 1.0E-7) d = std::max(d, ehi[axis] - lo[axis]);
+        for (const Aabb& e : entityBoxes) {
+            d = stopAtBox(axis, moved, d, e);
         }
         allowed.set(axis, d);
     }
@@ -658,8 +659,19 @@ ViewBob Player::viewBob(double partial) const {
 
 namespace falcon {
 
+double stopAtBox(int axis, const Aabb& moved, double d, const Aabb& e) {
+    const double lo[3] = {moved.minX, moved.minY, moved.minZ}, hi[3] = {moved.maxX, moved.maxY, moved.maxZ};
+    const double elo[3] = {e.minX, e.minY, e.minZ}, ehi[3] = {e.maxX, e.maxY, e.maxZ};
+    for (int a = 0; a < 3; ++a) {
+        if (a != axis && (hi[a] <= elo[a] + 1.0E-7 || lo[a] >= ehi[a] - 1.0E-7)) return d;
+    }
+    if (d > 0.0 && hi[axis] <= elo[axis] + 1.0E-7) return std::min(d, elo[axis] - hi[axis]);
+    if (d < 0.0 && lo[axis] >= ehi[axis] - 1.0E-7) return std::max(d, ehi[axis] - lo[axis]);
+    return d;
+}
+
 // Entity.collide for a box that is not the player: Y first, then the longer of X and Z, each stopped by the shapes in its way.
-std::array<double, 3> collideAabb(const Level& level, const Aabb& box, double dx, double dy, double dz) {
+std::array<double, 3> collideAabb(const Level& level, const Aabb& box, double dx, double dy, double dz, const std::vector<Aabb>* solids) {
     struct Hit {
         VoxelShape shape;
         int x, y, z;
@@ -671,7 +683,7 @@ std::array<double, 3> collideAabb(const Level& level, const Aabb& box, double dx
         return false;
     });
     std::array<double, 3> want = {dx, dy, dz}, allowed = {0.0, 0.0, 0.0};
-    if (shapes.empty()) return want;
+    if (shapes.empty() && (solids == nullptr || solids->empty())) return want;
     const bool zFirst = std::abs(dx) < std::abs(dz);
     const int order[3] = {1, zFirst ? 2 : 0, zFirst ? 0 : 2};
     for (const int axis : order) {
@@ -684,6 +696,9 @@ std::array<double, 3> collideAabb(const Level& level, const Aabb& box, double dx
                 break;
             }
             d = h.shape.collide(axis, moved, d, h.x, h.y, h.z);
+        }
+        if (solids != nullptr) {
+            for (const Aabb& e : *solids) d = stopAtBox(axis, moved, d, e);
         }
         allowed[static_cast<std::size_t>(axis)] = d;
     }

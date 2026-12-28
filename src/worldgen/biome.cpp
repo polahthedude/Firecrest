@@ -1,3 +1,4 @@
+#include "falcon/assets/data_packs.hpp"
 #include "falcon/worldgen/biome.hpp"
 #include "falcon/util/thread_local.hpp"
 #include "falcon/util/console.hpp"
@@ -161,6 +162,12 @@ bool parseBiome(const JsonValue& js, BiomeInfo& b) {
             else if (m->text == "swamp") b.grassColorModifier = GrassColorModifier::Swamp;
         }
     }
+    if (const JsonValue* c = js.find("carvers")) {  // one name or a list (ponytail: a "#tag" of carvers is not followed)
+        if (c->isString()) b.carvers.push_back(c->text);
+        for (const JsonValue& name : c->items) {
+            if (name.isString()) b.carvers.push_back(name.text);
+        }
+    }
     if (const JsonValue* list = js.find("features"); list && list->isArray()) {
         for (const JsonValue& step : list->items) {
             b.featureSteps.emplace_back();
@@ -190,12 +197,7 @@ std::shared_ptr<const BiomeRegistry> BiomeRegistry::load(const std::filesystem::
         return nullptr;
     }
     std::vector<std::pair<std::string, fs::path>> files;
-    for (fs::recursive_directory_iterator it(biomeDir, ec), end; !ec && it != end; it.increment(ec)) {
-        if (!it->is_regular_file() || it->path().extension() != ".json") continue;
-        // (lexically: fs::relative asks the system for real paths, which a console's SD card cannot answer)
-        const std::string rel = it->path().lexically_relative(biomeDir).replace_extension().generic_string();
-        files.emplace_back("minecraft:" + rel, it->path());
-    }
+    for (fs::path& file : datapacks::list(biomeDir)) files.emplace_back(datapacks::idOf(biomeDir, file), std::move(file));
     if (files.empty()) {
         error = "no biome files in " + biomeDir.string();
         return nullptr;
@@ -756,7 +758,7 @@ std::unique_ptr<BiomeSource> BiomeSource::create(const std::filesystem::path& pa
     static std::string loadedKey;
     static climate::ParameterList loadedList;
     static std::shared_ptr<const climate::RTree> loadedTree;
-    const std::string key = parameterFile.string() + '#' + std::to_string(s->registry_->size());  // (ids follow the registry's sorted names)
+    const std::string key = parameterFile.string() + '#' + std::to_string(s->registry_->size()) + '#' + std::to_string(datapacks::revision());  // (ids follow the registry's sorted names)
     std::lock_guard lock(loadedMutex);
     if (key != loadedKey || !loadedTree) {
         loadedKey.clear(), loadedTree.reset(), loadedList = {};
@@ -770,6 +772,20 @@ std::unique_ptr<BiomeSource> BiomeSource::create(const std::filesystem::path& pa
     }
     s->list_ = loadedList;
     s->tree_ = loadedTree;
+    s->seed_ = seed;
+    s->zoomSeed_ = obfuscateSeed(seed);
+    s->id_ = g_nextSourceId.fetch_add(1);
+    return s;
+}
+
+std::unique_ptr<BiomeSource> BiomeSource::createListed(std::shared_ptr<const BiomeRegistry> registry, climate::ParameterList list, const NoiseRouter& router,
+                                                       std::int64_t seed) {
+    std::unique_ptr<BiomeSource> s(new BiomeSource());
+    s->registry_ = std::move(registry);
+    s->router_ = &router;
+    s->list_ = std::move(list);
+    s->tree_ = std::make_shared<const climate::RTree>(s->list_);
+    if (std::getenv("FALCON_LOW_MEM") != nullptr) std::vector<climate::ParameterPoint>().swap(s->list_.points);  // (the tree holds them now)
     s->seed_ = seed;
     s->zoomSeed_ = obfuscateSeed(seed);
     s->id_ = g_nextSourceId.fetch_add(1);

@@ -83,7 +83,7 @@ void GameSession::tickMaps() {
         const auto it = maps_.find(session::mapIdOf(*stack));
         if (it == maps_.end() || it->second.dimension != dimension_) continue;
         ensureMapColors();
-        updateMap(it->second, renderer_.level(), *registry_, mapColors_, player_.x, player_.z, dimension_ == 1);
+        updateMap(it->second, renderer_.level(), *registry_, mapColors_, player_.x, player_.z, rules().ceiling);
         // (checkBanners) ponytail: every marked banner whose chunk is in, not only those in the columns painted this tick
         checkBanners(it->second, [&](const std::array<int, 3>& pos) -> std::optional<MapBanner> {
             if (renderer_.level().chunk({chunkOf(pos[0]), chunkOf(pos[2])}) == nullptr) {
@@ -239,7 +239,7 @@ const Texture2D* GameSession::mapTexture(const ItemStack& stack, bool framed) {
         if (auto d = mapDecoration(map, "frame", f.pos[0], f.pos[2], facing2d * 90.0)) decorations.push_back(std::move(*d));
     }
     if (map.dimension == dimension_) {
-        if (auto d = playerDecoration(map, player_.x, player_.z, player_.yaw, dimension_ == 1, dayTime_)) decorations.push_back(std::move(*d));
+        if (auto d = playerDecoration(map, player_.x, player_.z, player_.yaw, rules().ceiling, dayTime_)) decorations.push_back(std::move(*d));
     }
     if (framed) std::erase_if(decorations, [](const MapDecoration& d) { return !shownOnFrame(d.type); });
     if (map.changed) {  // (both pictures of it are made again)

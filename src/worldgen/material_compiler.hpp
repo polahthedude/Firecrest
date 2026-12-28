@@ -1,6 +1,7 @@
 #pragma once
 
 // The compiler of the material system (material.cpp): reads the game's surface rules, density functions and ore veins (worldgen JSON) into the nodes the system runs.
+#include "falcon/assets/data_packs.hpp"
 #include "material_internal.hpp"
 
 #include "falcon/worldgen/java_math.hpp"
@@ -13,7 +14,11 @@ public:
     Compiler(MaterialSystem::Impl& m, std::string& error) : m_(m), error_(error) {}
 
     [[nodiscard]] bool compileRoot(const std::string& ruleName) {
-        const std::int32_t r = rule(JsonValueRef(ruleName));
+        // (The settings' material_rule: a rule's name, or the rule written out there, as data packs do.)
+        JsonValue written;
+        std::string why;
+        if (!ruleName.empty() && ruleName[0] == '{' && !parseJson(ruleName, written, why)) return fail("material_rule: " + why);
+        const std::int32_t r = written.isObject() ? rule(written) : rule(JsonValueRef(ruleName));
         if (r < 0) return false;
         m_.rootRule = r;
         // Each sequence child's reach (MaterialSystem::Impl::childReach)
@@ -70,7 +75,7 @@ private:
     }
 
     bool loadNamed(const char* registry, const std::string& id, JsonValue& out) {
-        const std::filesystem::path file = m_.worldgenDir / registry / (stripNs(id) + ".json");
+        const std::filesystem::path file = datapacks::in(m_.worldgenDir / registry, stripNs(id));
         std::string err;
         if (!parseJsonFile(file, out, err)) return fail(std::string(registry) + " '" + id + "': " + err);
         return true;
@@ -122,10 +127,12 @@ private:
         if (v->isString()) {
             text = v->text;
         } else if (v->isObject()) {
-            const JsonValue* name = v->find("Name");
+            const JsonValue* name = v->find("id");  // (older files say "Name" and "Properties")
+            if (!name) name = v->find("Name");
             if (!name || !name->isString()) return fail("block state without Name");
             text = name->text;
-            if (const JsonValue* props = v->find("Properties"); props && props->isObject() && !props->members.empty()) {
+            const JsonValue* props = v->find("properties") != nullptr ? v->find("properties") : v->find("Properties");
+            if (props && props->isObject() && !props->members.empty()) {
                 text += '[';
                 bool first = true;
                 for (const auto& [k, val] : props->members) {
@@ -150,7 +157,7 @@ private:
     bool addBiomeEntry(const std::string& entry, std::array<std::uint64_t, 4>& set, int depth) {
         if (!entry.empty() && entry[0] == '#') {
             if (depth > 8) return fail("biome tag nesting too deep");
-            const std::filesystem::path file = m_.worldgenDir.parent_path() / "tags" / "worldgen" / "biome" / (stripNs(entry.substr(1)) + ".json");
+            const std::filesystem::path file = datapacks::in(m_.worldgenDir.parent_path() / "tags" / "worldgen" / "biome", stripNs(entry.substr(1)));
             JsonValue tag;
             std::string err;
             if (!parseJsonFile(file, tag, err)) return fail("biome tag " + entry + ": " + err);
@@ -211,7 +218,7 @@ private:
     void veinYRange(const std::string& ref, int& lo, int& hi) {
         JsonValue js;
         std::string err;
-        if (!parseJsonFile(m_.worldgenDir / "density_function" / (stripNs(ref) + ".json"), js, err) || !js.isObject()) return;
+        if (!parseJsonFile(datapacks::in(m_.worldgenDir / "density_function", stripNs(ref)), js, err) || !js.isObject()) return;
         const JsonValue* type = js.find("type");
         const JsonValue* input = js.find("input");
         const JsonValue* out = js.find("when_out_of_range");
@@ -396,9 +403,10 @@ private:
             OreVein v;
             const auto fn = [&](const char* key, DensityFunction& out) {
                 const JsonValue* ref = js.find(key);
-                if (!ref || !ref->isString()) return fail(std::string("ore_vein without ") + key);
-                out = m_.router->function(ref->text);
-                if (!out.valid()) return fail("density function " + ref->text + " was not built into the router (pass collectDensityRefs() to NoiseRouter::create)");
+                if (!ref || (!ref->isString() && !ref->isObject() && !ref->isNumber())) return fail(std::string("ore_vein without ") + key);
+                const std::string name = ref->isString() ? ref->text : jsonText(*ref);
+                out = m_.router->function(name);
+                if (!out.valid()) return fail("density function " + name + " was not built into the router (pass collectDensityRefs() to NoiseRouter::create)");
                 return true;
             };
             DensityFunction density, richness;
@@ -439,7 +447,7 @@ inline bool collectRefs(const std::filesystem::path& worldgenDir, const JsonValu
     if (js.isString()) {
         if (!visitedRules.insert(js.text).second) return true;
         JsonValue file;
-        if (!parseJsonFile(worldgenDir / "material_rule" / (stripNs(js.text) + ".json"), file, error)) return false;
+        if (!parseJsonFile(datapacks::in(worldgenDir / "material_rule", stripNs(js.text)), file, error)) return false;
         return collectRefs(worldgenDir, file, visitedRules, refs, error, depth + 1);
     }
     if (!js.isObject()) return true;
@@ -456,7 +464,10 @@ inline bool collectRefs(const std::filesystem::path& worldgenDir, const JsonValu
         if (const JsonValue* r = js.find("then_run")) return collectRefs(worldgenDir, *r, visitedRules, refs, error, depth + 1);
     } else if (t == "ore_vein") {
         for (const char* key : {"density", "richness", "filler_gap"}) {
-            if (const JsonValue* ref = js.find(key); ref && ref->isString() && std::find(refs.begin(), refs.end(), ref->text) == refs.end()) refs.push_back(ref->text);
+            const JsonValue* ref = js.find(key);
+            if (!ref || (!ref->isString() && !ref->isObject() && !ref->isNumber())) continue;
+            const std::string name = ref->isString() ? ref->text : jsonText(*ref);
+            if (std::find(refs.begin(), refs.end(), name) == refs.end()) refs.push_back(name);
         }
     }
     return true;

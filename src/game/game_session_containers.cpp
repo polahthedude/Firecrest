@@ -1,5 +1,7 @@
+#include "falcon/assets/data_packs.hpp"
 #include "falcon/game/game_session.hpp"
 #include "falcon/util/log.hpp"
+#include "command_runner.hpp"
 #include "game_session_internal.hpp"
 
 #include "falcon/world/block_containers.hpp"
@@ -14,6 +16,7 @@
 #include "falcon/game/creative_tabs.hpp"
 #include "falcon/game/item_names.hpp"
 
+#include <sstream>
 #include <nlohmann/json.hpp>
 #include <fstream>
 #include <algorithm>
@@ -809,7 +812,7 @@ void GameSession::setBookshelfSlot(int x, int y, int z, int slot, bool occupied)
 std::pair<double, int> GameSession::jukeboxSong(const std::string& song) const {
     std::pair<double, int> out{180.0, 0};
     if (song.find_first_of("/\\.") != std::string::npos) return out;
-    if (std::ifstream in(dataRoot_ / "data" / "minecraft" / "jukebox_song" / (song + ".json")); in) {
+    if (std::istringstream in = datapacks::open(dataRoot_ / "data" / "minecraft" / "jukebox_song" / (song + ".json")); in) {
         const nlohmann::json j = nlohmann::json::parse(in, nullptr, false);
         if (j.is_object()) out = {j.value("length_in_seconds", 180.0), j.value("comparator_output", 0)};
     }
@@ -1707,6 +1710,13 @@ void GameSession::fillGeneratedLoot(bool mayWait) {
                 storages_.ensure({l.x, l.y, l.z}, StorageKind::Vault).data.put("config", std::move(*config));
             return true;
         }
+        if (l.table.rfind("data:", 0) == 0) {  // (a structure's sign, banner, pot or chest with things of its own)
+            if (const auto data = parseSnbt(l.table.substr(5)); data && blockEntityKindOf(registry_->type(level.block(l.x, l.y, l.z)).name) != StorageKind::None && storages_.find({l.x, l.y, l.z}) == nullptr) {
+                CommandRunner writer{*this, {}, {}, {}};
+                (void)writer.writeData({'b', 0, {l.x, l.y, l.z}, {}, {}}, *data);
+            }
+            return true;
+        }
         if (l.table.rfind("trial_spawner:", 0) == 0) {
             addTrialSpawner(l.x, l.y, l.z, l.table.substr(14));
             return true;
@@ -2328,7 +2338,7 @@ int GameSession::dispenseSpecial(int x, int y, int z, int facing, ItemStack& slo
     if (item == "water_bucket" || item == "lava_bucket" || isMobBucket(item)) {  // DispensibleContainerItem.emptyContents: into an empty or replaceable cell in front
         const bool lava = item == "lava_bucket";
         if (!registry_->state(ahead).has(kStateAir) && !registry_->state(ahead).has(kStateReplaceable)) return 0;
-        if (!lava && dimension_ == 1) return 0;  // (ultrawarm: the water would boil off)
+        if (!lava && rules().waterEvaporates) return 0;  // (ultrawarm: the water would boil off)
         setBlock(front[0], front[1], front[2], registry_->with(lava ? commonBlocks().lava : commonBlocks().water, "level", "0"));
         releaseFromBucket(slot, front);
         playWorldSound(lava ? "item.bucket.empty_lava" : "item.bucket.empty", SoundSource::Blocks, 1.0f, 1.0f, &frontAt);

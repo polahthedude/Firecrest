@@ -111,7 +111,7 @@ std::string numberFormat(const net::NumberFormat& f) {  // (as Scoreboard keeps 
 
 worldgen::BiomeId GameSession::madeBiomeAt(int x, int y, int z) const {
     const worldgen::OverworldGenerator* generator = activeGenerator();
-    if (generator == nullptr) return flatWorld_.biome;
+    if (generator == nullptr) return !remote_ && dimension_ > 2 ? dims_[static_cast<std::size_t>(dimension_)].flatBiome : flatWorld_.biome;
     // A chunk that is there holds its cells' biomes: working one out from the noises took natural spawning tens of ms a tick on a console.
     const worldgen::BiomeSource::QuartPos cell = generator->biomeSource().zoom(x, y, z);
     if (const Chunk* c = remote_ ? nullptr : renderer_.level().chunk({cell.x >> 2, cell.z >> 2}); c != nullptr && c->biomes) {
@@ -394,6 +394,9 @@ void GameSession::setServerHandlers() {
         if (!keepAttributes) serverAttributes_.clear();
         absorption_ = 0.0f;
         nausea_ = frozenTicks_ = 0;
+        lastSprintSent_ = false;  // (the game makes a new player: the server has it standing with no keys down, and is told anew)
+        lastInputFlags_ = 0;
+        player_.sprinting = false;
     };
     h.time = [this](std::int64_t gameTime, const std::vector<net::ClockUpdate>& clocks) {
         gameTime_ = gameTime;
@@ -632,14 +635,23 @@ void GameSession::wantHeadSkins() {
 }
 
 void GameSession::resourcesReloaded() {
-    if (models_.reload(resources_)) renderer_.reloadChunks();
+    if (models_.reload(resources_)) {
+        models_.setBiomes(serverBiomes_ ? serverBiomes_.get() : overworld_ ? &overworld_->biomes() : flatWorld_.registry.get());  // (a pack's colour maps)
+        renderer_.reloadChunks();
+    }
+    // What was read once and kept: the sun, moon and End sky, the weather's and the beams' pictures, a map's own.
+    renderer_.reloadSkyPictures();
+    particles_.reloadPictures();
+    mapSprites_.clear();
+    fontSheet_ = {};
+    for (auto& [id, picture] : mapPictures_) picture.stale = true;
 #ifdef FALCON_CONSOLE
     body_.reset(), mobs_.reset();  // (not the room for both the old pictures and the new)
 #endif
     itemIcons_.reload();
     hand_.reload();
     std::string error;
-    if (auto fresh = PlayerBodyRenderer::create(resources_, resources_.dataRoot(), error)) body_ = std::move(fresh);
+    if (auto fresh = PlayerBodyRenderer::create(resources_, resources_.dataRoot(), error, models_.cardReader())) body_ = std::move(fresh);
     if (auto fresh = MobRenderer::create(resources_, resources_.dataRoot(), error, models_.cardReader())) mobs_ = std::move(fresh);
 }
 

@@ -191,7 +191,7 @@ void Mobs::callReinforcement(Mob& m, const MobTick& in) {
         if (!level.isLoaded(x, z) || !mobBlocks(level.block(x, y - 1, z)) || mobBlocks(level.block(x, y, z)) || mobBlocks(level.block(x, y + 1, z)) || mobHazard(level.block(x, y, z))) continue;
         int sky = 0, block = 0;
         if (host_.light) host_.light(x, y, z, sky, block);
-        if (block > 0 || std::max(0, sky - static_cast<int>(std::lround(in.darkSteps))) > randomInt(8)) continue;
+        if (!darkEnough(in, sky, block)) continue;
         const double dx = x + 0.5 - in.player[0], dy = y - in.player[1], dz = z + 0.5 - in.player[2];
         if (dx * dx + dy * dy + dz * dz < 49.0) continue;
         pending_.push_back({m.species->id, x + 0.5, static_cast<double>(y), z + 0.5, 0, [chance = std::max(0.0f, random() * 0.1f - 0.05f)](Mob& z2) {

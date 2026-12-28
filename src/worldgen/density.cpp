@@ -36,21 +36,17 @@ float splineSample(const GraphData& g, int multiIndex, CoordFn& coord) {
     const SplinePoint* pts = &g.points[static_cast<std::size_t>(m.firstPoint)];
     const int n = m.count;
     const float x = coord(m.coordNode);
-    // Mth.binarySearch: the first index whose location is greater than x
-    int lo = 0, len = n;
-    while (len > 0) {
-        const int half = len / 2;
-        const int mid = lo + half;
-        if (x < pts[mid].location) {
-            len = half;
-        } else {
-            lo = mid + 1;
-            len -= half + 1;
-        }
-    }
-    const int i = lo - 1;
+    // CubicSpline.Multipoint.sample: beyond the ends first, then the first location above x (a data pack's need not be in order).
     const int last = n - 1;
     const auto value = [&](const SplinePoint& p) { return p.sub >= 0 ? splineSample(g, p.sub, coord) : p.constant; };
+    int i = -1;
+    if (x > pts[0].location) {
+        if (x >= pts[last].location) {
+            i = last;
+        } else {
+            for (i = 0; i + 1 < last && !(x < pts[i + 1].location); ++i) {}
+        }
+    }
     if (i < 0) {
         const float y = value(pts[0]);
         const float d = pts[0].derivative;
@@ -179,6 +175,20 @@ float DensityEvaluator::compute(const Node& n) {
             return c / 2.0f - (c * c * c) / 24.0f;
         }
         case Op::Negate: return -eval(n.a);
+        case Op::Sqrt: case Op::Log: case Op::Sign: return unaryValue(n.op, eval(n.a));
+        case Op::Pow: {
+            const float base = eval(n.a);
+            return powValue(base, eval(n.b));
+        }
+        case Op::Round: {
+            const float x = eval(n.a);
+            return roundValue(n.i0, x, eval(n.b));
+        }
+        case Op::Warp: {
+            const auto moved = [](int at, float by) { return static_cast<int>(static_cast<std::uint32_t>(at) + static_cast<std::uint32_t>(javaD2I(static_cast<double>(by)))); };
+            const int x = moved(x_, eval(n.a)), y = moved(y_, eval(n.b)), z = moved(z_, eval(n.c));
+            return evalAt(n.i0, x, y, z);
+        }
         case Op::Clamp: return clampf(eval(n.a), n.f0, n.f1);
         case Op::Lerp: {
             const float alpha = eval(n.a);
@@ -200,9 +210,7 @@ float DensityEvaluator::compute(const Node& n) {
             return eval(g_->extra[static_cast<std::size_t>(n.i2 + n.i1)]);
         }
         case Op::Gradient: {
-            const int c = n.i0 == 0 ? x_ : n.i0 == 1 ? y_ : z_;
-            const int cc = c < n.i2 ? n.i2 : (c > n.i3 ? n.i3 : c);
-            return n.f0 + static_cast<float>(cc - n.i1) * n.f1;
+            return gradientAt(n, n.i0 == 0 ? x_ : n.i0 == 1 ? y_ : z_);
         }
         case Op::Noise: {
             const NormalNoise& nz = *g_->noises[static_cast<std::size_t>(n.i0)];
@@ -384,6 +392,13 @@ struct InterpState {
 
 struct VolumeScratch {
     std::vector<float> arena;
+    std::vector<float> sum;                   // runWide: a noise as far as its layers have been added up
+    std::vector<PerlinNoise::Column> layers;  // one noise's, of the column being made
+    std::vector<std::vector<PerlinNoise::Height>> heights;  // runWide: by slot, a noise's layers one after the other, for the heights `heightsOf` says
+    std::array<std::uint64_t, 5> heightsOf{};
+    std::vector<std::uint64_t> open;          // runWide: the blocks of the column whose value is still wanted, a bit each
+    std::vector<char> changed;                // runWide: by slot, whether it is to be combined again
+    std::vector<char> known;                  // runWide: by slot, what is known of the node's column
     std::vector<InterpState> interps;
 };
 
@@ -478,15 +493,94 @@ struct Opnd {
 
 template <class F>
 inline void map1(float* o, Opnd a, int n, F f) {
+    if (a.s == 1) {
+        for (int i = 0; i < n; ++i) o[i] = f(a.p[i]);
+        return;
+    }
     for (int i = 0; i < n; ++i) o[i] = f(a[i]);
 }
 template <class F>
 inline void map2(float* o, Opnd a, Opnd b, int n, F f) {
+    if (a.s == 1 && b.s == 1) {
+        for (int i = 0; i < n; ++i) o[i] = f(a.p[i], b.p[i]);
+        return;
+    }
     for (int i = 0; i < n; ++i) o[i] = f(a[i], b[i]);
 }
 template <class F>
 inline void map3(float* o, Opnd a, Opnd b, Opnd c, int n, F f) {
     for (int i = 0; i < n; ++i) o[i] = f(a[i], b[i], c[i]);
+}
+
+// A node's column from its children's; false for one that is not made that way. (`operand` gives a child's column.)
+template <class Operands>
+bool combine(const GraphData& g, const Node& n, const Operands& operand, float* o, int sy) {
+    switch (n.op) {
+        case Op::Add: map2(o, operand(n.a), operand(n.b), sy, [](float a, float b) { return a + b; }); break;
+        case Op::Sub: map2(o, operand(n.a), operand(n.b), sy, [](float a, float b) { return a - b; }); break;
+        case Op::Mul: map2(o, operand(n.a), operand(n.b), sy, [](float a, float b) { return a * b; }); break;
+        case Op::Div: map2(o, operand(n.a), operand(n.b), sy, [](float a, float b) { return a / b; }); break;
+        case Op::Min: map2(o, operand(n.a), operand(n.b), sy, [](float a, float b) { return jmin(a, b); }); break;
+        case Op::Max: map2(o, operand(n.a), operand(n.b), sy, [](float a, float b) { return jmax(a, b); }); break;
+        case Op::AddC: { const float c = n.f0; map1(o, operand(n.a), sy, [c](float a) { return a + c; }); break; }
+        case Op::SubCL: { const float c = n.f0; map1(o, operand(n.a), sy, [c](float a) { return c - a; }); break; }
+        case Op::MulC: { const float c = n.f0; map1(o, operand(n.a), sy, [c](float a) { return a * c; }); break; }
+        case Op::DivCL: { const float c = n.f0; map1(o, operand(n.a), sy, [c](float a) { return c / a; }); break; }
+        case Op::MinC: { const float c = n.f0; map1(o, operand(n.a), sy, [c](float a) { return jmin(a, c); }); break; }
+        case Op::MaxC: { const float c = n.f0; map1(o, operand(n.a), sy, [c](float a) { return jmax(a, c); }); break; }
+        case Op::Abs: map1(o, operand(n.a), sy, [](float x) { return std::fabs(x); }); break;
+        case Op::Square: map1(o, operand(n.a), sy, [](float x) { return x * x; }); break;
+        case Op::Cube: map1(o, operand(n.a), sy, [](float x) { return x * x * x; }); break;
+        case Op::HalfNegative: map1(o, operand(n.a), sy, [](float x) { return x > 0.0f ? x : x * 0.5f; }); break;
+        case Op::QuarterNegative: map1(o, operand(n.a), sy, [](float x) { return x > 0.0f ? x : x * 0.25f; }); break;
+        case Op::Squeeze:
+            map1(o, operand(n.a), sy, [](float x) {
+                const float c = clampf(x, -1.0f, 1.0f);
+                return c / 2.0f - (c * c * c) / 24.0f;
+            });
+            break;
+        case Op::Negate: map1(o, operand(n.a), sy, [](float x) { return -x; }); break;
+        case Op::Sqrt: case Op::Log: case Op::Sign: map1(o, operand(n.a), sy, [&n](float x) { return unaryValue(n.op, x); }); break;
+        case Op::Pow: map2(o, operand(n.a), operand(n.b), sy, powValue); break;
+        case Op::Round: map2(o, operand(n.a), operand(n.b), sy, [&n](float x, float multiple) { return roundValue(n.i0, x, multiple); }); break;
+        case Op::Clamp: { const float lo = n.f0, hi = n.f1; map1(o, operand(n.a), sy, [lo, hi](float x) { return clampf(x, lo, hi); }); break; }
+        case Op::Lerp:
+            map3(o, operand(n.a), operand(n.b), operand(n.c), sy, [](float alpha, float first, float second) {
+                if (alpha == 0.0f) return first;
+                if (alpha == 1.0f) return second;
+                return lerpf(alpha, first, second);
+            });
+            break;
+        case Op::RangeChoice: {
+            const float lo = n.f0, hi = n.f1;
+            map3(o, operand(n.a), operand(n.b), operand(n.c), sy, [lo, hi](float x, float in, float outside) { return (x >= lo && x < hi) ? in : outside; });
+            break;
+        }
+        case Op::IntervalSelect: {
+            const Opnd in = operand(n.a);
+            for (int j = 0; j < sy; ++j) {
+                const float x = in[j];
+                int pick = n.i1;
+                for (int t = 0; t < n.i1; ++t) {
+                    if (x < g.thresholds[static_cast<std::size_t>(n.i0 + t)]) {
+                        pick = t;
+                        break;
+                    }
+                }
+                o[j] = operand(g.extra[static_cast<std::size_t>(n.i2 + pick)])[j];
+            }
+            break;
+        }
+        case Op::Spline: {
+            for (int j = 0; j < sy; ++j) {
+                auto coord = [&](int node) { return operand(node)[j]; };
+                o[j] = splineSample(g, n.i0, coord);
+            }
+            break;
+        }
+        default: return false;
+    }
+    return true;
 }
 
 void runVolume(const GraphData& g, const RootPlan& plan, DensityEvaluator& ev, const DensityVolume& v, float* out) {
@@ -547,68 +641,202 @@ void runVolume(const GraphData& g, const RootPlan& plan, DensityEvaluator& ev, c
                     leaf(id, o);
                     continue;
                 }
-                switch (n.op) {
-                    case Op::Add: map2(o, operand(n.a), operand(n.b), sy, [](float a, float b) { return a + b; }); break;
-                    case Op::Sub: map2(o, operand(n.a), operand(n.b), sy, [](float a, float b) { return a - b; }); break;
-                    case Op::Mul: map2(o, operand(n.a), operand(n.b), sy, [](float a, float b) { return a * b; }); break;
-                    case Op::Div: map2(o, operand(n.a), operand(n.b), sy, [](float a, float b) { return a / b; }); break;
-                    case Op::Min: map2(o, operand(n.a), operand(n.b), sy, [](float a, float b) { return jmin(a, b); }); break;
-                    case Op::Max: map2(o, operand(n.a), operand(n.b), sy, [](float a, float b) { return jmax(a, b); }); break;
-                    case Op::AddC: { const float c = n.f0; map1(o, operand(n.a), sy, [c](float a) { return a + c; }); break; }
-                    case Op::SubCL: { const float c = n.f0; map1(o, operand(n.a), sy, [c](float a) { return c - a; }); break; }
-                    case Op::MulC: { const float c = n.f0; map1(o, operand(n.a), sy, [c](float a) { return a * c; }); break; }
-                    case Op::DivCL: { const float c = n.f0; map1(o, operand(n.a), sy, [c](float a) { return c / a; }); break; }
-                    case Op::MinC: { const float c = n.f0; map1(o, operand(n.a), sy, [c](float a) { return jmin(a, c); }); break; }
-                    case Op::MaxC: { const float c = n.f0; map1(o, operand(n.a), sy, [c](float a) { return jmax(a, c); }); break; }
-                    case Op::Abs: map1(o, operand(n.a), sy, [](float x) { return std::fabs(x); }); break;
-                    case Op::Square: map1(o, operand(n.a), sy, [](float x) { return x * x; }); break;
-                    case Op::Cube: map1(o, operand(n.a), sy, [](float x) { return x * x * x; }); break;
-                    case Op::HalfNegative: map1(o, operand(n.a), sy, [](float x) { return x > 0.0f ? x : x * 0.5f; }); break;
-                    case Op::QuarterNegative: map1(o, operand(n.a), sy, [](float x) { return x > 0.0f ? x : x * 0.25f; }); break;
-                    case Op::Squeeze:
-                        map1(o, operand(n.a), sy, [](float x) {
-                            const float c = clampf(x, -1.0f, 1.0f);
-                            return c / 2.0f - (c * c * c) / 24.0f;
-                        });
-                        break;
-                    case Op::Negate: map1(o, operand(n.a), sy, [](float x) { return -x; }); break;
-                    case Op::Clamp: { const float lo = n.f0, hi = n.f1; map1(o, operand(n.a), sy, [lo, hi](float x) { return clampf(x, lo, hi); }); break; }
-                    case Op::Lerp:
-                        map3(o, operand(n.a), operand(n.b), operand(n.c), sy, [](float alpha, float first, float second) {
-                            if (alpha == 0.0f) return first;
-                            if (alpha == 1.0f) return second;
-                            return lerpf(alpha, first, second);
-                        });
-                        break;
-                    case Op::RangeChoice: {
-                        const float lo = n.f0, hi = n.f1;
-                        map3(o, operand(n.a), operand(n.b), operand(n.c), sy, [lo, hi](float x, float in, float outside) { return (x >= lo && x < hi) ? in : outside; });
-                        break;
-                    }
-                    case Op::IntervalSelect: {
-                        const Opnd in = operand(n.a);
-                        for (int j = 0; j < sy; ++j) {
-                            const float x = in[j];
-                            int pick = n.i1;
-                            for (int t = 0; t < n.i1; ++t) {
-                                if (x < g.thresholds[static_cast<std::size_t>(n.i0 + t)]) {
-                                    pick = t;
-                                    break;
-                                }
-                            }
-                            o[j] = operand(g.extra[static_cast<std::size_t>(n.i2 + pick)])[j];
-                        }
-                        break;
-                    }
-                    case Op::Spline: {
-                        for (int j = 0; j < sy; ++j) {
-                            auto coord = [&](int node) { return operand(node)[j]; };
-                            o[j] = splineSample(g, n.i0, coord);
-                        }
-                        break;
-                    }
-                    default: leaf(id, o); break;
+                if (!combine(g, n, operand, o, sy)) leaf(id, o);
+            }
+        }
+    }
+}
+
+// A function that asks for several noises at every block (data packs have them; the game's own ask at the corners of cells): noise by noise for a whole column.
+// A layer's table stays in a small cache that way, and blocks in one cell of it share what they look up there. After each noise the blocks for which only the
+// sign is wanted (DensityWant) and is settled, whatever the noises still to come say, are done with. Each value given is runVolume's to the bit.
+void runWide(const GraphData& g, const RootPlan& plan, DensityEvaluator& ev, const DensityVolume& v, const DensityWant& want, float* out) {
+    enum Known : char { Exact, Between, Anything };  // its values; the least and the most each can be; only what it can come to anywhere (GraphData::ranges)
+    VolumeScratch& sc = volumeScratch();
+    const int sy = v.sizeY;
+    const std::size_t height = static_cast<std::size_t>(sy), slots = static_cast<std::size_t>(plan.slotCount);
+    if (sc.arena.size() < slots * height * 2) sc.arena.resize(slots * height * 2);
+    if (sc.interps.size() < plan.interps.size()) sc.interps.resize(plan.interps.size());
+    for (std::size_t q = 0; q < plan.interps.size(); ++q) prepareInterp(ev, g.nodes[static_cast<std::size_t>(plan.interps[q])], v, sc.interps[q]);
+    sc.known.resize(slots);
+    sc.open.resize((height + 63) / 64);
+    // (the heights in the noises' cells are the same in every column, and in every chunk)
+    if (const std::array<std::uint64_t, 5> now{g.id, static_cast<std::uint64_t>(plan.root), static_cast<std::uint64_t>(static_cast<std::int64_t>(v.minY)), static_cast<std::uint64_t>(v.stepY), height}; sc.heightsOf != now) {
+        sc.heights.clear();
+        sc.heightsOf = now;
+    }
+    if (sc.heights.size() < slots) sc.heights.resize(slots);
+    int from = 0, count = sy;  // the part of the column somebody still asks about
+    const auto node = [&](int id) -> const Node& { return g.nodes[static_cast<std::size_t>(id)]; };
+    const auto slotOf = [&](int id) { return static_cast<std::size_t>(plan.slotOf[static_cast<std::size_t>(id)]); };
+    const auto low = [&](int id) { return sc.arena.data() + slotOf(id) * 2 * height; };  // (an exact column too)
+    const auto high = [&](int id) { return low(id) + height; };
+    const auto known = [&](int id) { return node(id).op == Op::Constant ? static_cast<char>(Exact) : sc.known[slotOf(id)]; };
+    const auto end = [&](int id, bool upper) -> Opnd {
+        if (node(id).op == Op::Constant) return {&node(id).f0, 0};
+        const Range& range = g.ranges[static_cast<std::size_t>(id)];
+        if (known(id) == Anything) return {upper ? &range.hi : &range.lo, 0};
+        return {(upper && known(id) == Between ? high(id) : low(id)) + from, 1};
+    };
+    const auto lows = [&](int id) { return end(id, false); };
+    const auto highs = [&](int id) { return end(id, true); };
+    const auto combined = [&](int id) { return isElementwise(node(id)) || splitsWide(node(id)); };
+    const auto costly = [&](int id) { return !combined(id) && node(id).op != Op::Interpolated && g.costs[static_cast<std::size_t>(id)] > 0; };
+    const auto forOpen = [&](auto&& f) {
+        for (int j = from; j < from + count; ++j)
+            if ((sc.open[static_cast<std::size_t>(j >> 6)] >> (j & 63) & 1u) != 0) f(j);
+    };
+
+    // From what is known of its children.
+    const auto refresh = [&](int id) {
+        const Node& n = node(id);
+        char least = Exact;
+        forEachChild(g, n, [&](int c) { least = std::max(least, known(c)); });
+        char& is = sc.known[slotOf(id)];
+        if (least == Exact) {
+            combine(g, n, lows, low(id) + from, count);
+            is = Exact;
+            return;
+        }
+        const auto both = [&](const auto& down, const auto& up) { combine(g, n, down, low(id) + from, count), combine(g, n, up, high(id) + from, count); };
+        is = Between;
+        switch (n.op) {
+            case Op::Add: case Op::Min: case Op::Max: case Op::AddC: case Op::MinC: case Op::MaxC: case Op::Clamp: case Op::HalfNegative: case Op::QuarterNegative:
+                both(lows, highs);
+                break;
+            case Op::Squeeze: {
+                both(lows, highs);
+                float *const lo = low(id) + from, *const hi = high(id) + from;
+                for (int j = 0; j < count; ++j) lo[j] -= 1.0e-6f, hi[j] += 1.0e-6f;  // (its two terms' rounding could turn two results round)
+                break;
+            }
+            case Op::MulC:
+                if (n.f0 >= 0.0f) both(lows, highs);
+                else both(highs, lows);
+                break;
+            case Op::SubCL: case Op::Negate: both(highs, lows); break;
+            case Op::Mul: {
+                const Opnd al = lows(n.a), ah = highs(n.a), bl = lows(n.b), bh = highs(n.b);
+                float *const lo = low(id) + from, *const hi = high(id) + from;
+                for (int j = 0; j < count; ++j) {
+                    const float p = al[j] * bl[j], q = al[j] * bh[j], r = ah[j] * bl[j], t = ah[j] * bh[j];
+                    lo[j] = jmin(jmin(p, q), jmin(r, t)), hi[j] = jmax(jmax(p, q), jmax(r, t));
                 }
+                break;
+            }
+            default: is = Anything; break;
+        }
+    };
+
+    // `between`: called now and then with the noise as far as its first layers and the bounds of the rest go; false: nobody asks any more.
+    const auto noiseColumn = [&](int id, int bx, int bz, auto&& between) {
+        const Node& n = node(id);
+        const NormalNoise& nz = *g.noises[static_cast<std::size_t>(n.i0)];
+        const std::size_t layers = nz.layerCount();
+        sc.layers.resize(layers);
+        std::vector<PerlinNoise::Height>& heights = sc.heights[slotOf(id)];
+        if (heights.empty()) {
+            heights.resize(layers * height);
+            for (std::size_t l = 0; l < layers; ++l)
+                for (int j = 0; j < sy; ++j) heights[l * height + static_cast<std::size_t>(j)] = nz.layerNoise(l).height(static_cast<double>(v.blockY(j)) * n.d1 * nz.layerFrequency(l));
+        }
+        sc.sum.assign(height, 0.0f);
+        nz.column(static_cast<double>(bx) * n.d0, static_cast<double>(bz) * n.d0, sc.layers.data());
+        float next = nz.bound() * 0.25f;  // (asking costs about as much as a layer does: only where the layers to come have grown small)
+        for (std::size_t l = 0; l < layers; ++l) {
+            if (const float rest = l >= 2 && l + 2 <= layers ? nz.bound(l) : kInf; rest <= next) {
+                next = rest * 0.25f;
+                float *const lo = low(id), *const hi = high(id);
+                forOpen([&](int j) { lo[j] = sc.sum[static_cast<std::size_t>(j)] - rest, hi[j] = sc.sum[static_cast<std::size_t>(j)] + rest; });
+                sc.known[slotOf(id)] = Between;
+                if (!between()) return;
+            }
+            const PerlinNoise& layer = nz.layerNoise(l);
+            for (int j = 0; j < sy; j += 64) if (sc.open[static_cast<std::size_t>(j >> 6)] != 0) layer.addRows(sc.layers[l], &heights[l * height + static_cast<std::size_t>(j)], sc.open[static_cast<std::size_t>(j >> 6)], nz.layerAmplitude(l), sc.sum.data() + j);
+        }
+        forOpen([&](int j) { low(id)[j] = sc.sum[static_cast<std::size_t>(j)]; });
+    };
+
+    for (int k = 0; k < v.sizeZ; ++k) {
+        const int bz = v.blockZ(k);
+        for (int i = 0; i < v.sizeX; ++i) {
+            const int bx = v.blockX(i);
+            float* const colOut = out + v.index(i, 0, k);
+            for (std::size_t w = 0; w < sc.open.size(); ++w) sc.open[w] = height - w * 64 >= 64 ? ~std::uint64_t{0} : (std::uint64_t{1} << (height - w * 64)) - 1;
+            from = 0, count = sy;
+            // What costs next to nothing, then what follows from it.
+            for (const std::int32_t id : plan.region) {
+                const Node& n = node(id);
+                if (combined(id)) {
+                    refresh(id);
+                    continue;
+                }
+                sc.known[slotOf(id)] = costly(id) ? Anything : Exact;
+                if (costly(id)) continue;
+                float* const o = low(id);
+                int source = id;
+                if (n.op == Op::Interpolated) {
+                    std::size_t q = 0;
+                    while (plan.interps[q] != id) ++q;
+                    if (sc.interps[q].mode == InterpState::Mode::Interpolate) {
+                        interpColumn(sc.interps[q], v, bx, bz, o);
+                        continue;
+                    }
+                    if (sc.interps[q].mode == InterpState::Mode::Passthrough) source = n.a;
+                }
+                if ((node(source).axes & ~static_cast<unsigned>(kAxisY)) == 0 && (i != 0 || k != 0)) continue;  // (the same column everywhere)
+                const bool flat = (node(source).axes & kAxisY) == 0;
+                for (int j = 0; j < (flat ? 1 : sy); ++j) {
+                    ev.setPosition(bx, v.blockY(j), bz);
+                    o[j] = EvaluatorAccess::eval(ev, source);
+                }
+                if (flat) std::fill(o, o + sy, o[0]);
+            }
+            // The blocks that are settled leave; false once there is none.
+            const auto settle = [&] {
+                const Opnd lo = lows(plan.root), hi = highs(plan.root);
+                const bool exact = known(plan.root) == Exact;
+                const int start = from;
+                int first = sy, last = -1;
+                forOpen([&](int j) {
+                    const int y = v.blockY(j);
+                    const bool number = y >= want.exactFrom && y <= want.exactTo;
+                    if (exact) colOut[j] = lo[j - start];
+                    else if (!number && want.solidSigns && lo[j - start] > 0.0f) colOut[j] = 1.0f;
+                    else if (!number && y >= want.emptyFrom && hi[j - start] < 0.0f) colOut[j] = -1.0f;
+                    else return void((first = std::min(first, j), last = j));
+                    sc.open[static_cast<std::size_t>(j >> 6)] &= ~(std::uint64_t{1} << (j & 63));
+                });
+                from = last < 0 ? 0 : first, count = last < 0 ? 0 : last + 1 - first;
+                return last >= 0;
+            };
+            bool left = settle();
+            for (std::size_t at = 0; left && at < plan.region.size(); ++at) {
+                const int id = plan.region[at];
+                if (!costly(id)) continue;
+                // What hangs on it, again, and who is settled by that.
+                const auto follow = [&] {
+                    sc.changed.assign(slots, 0);
+                    sc.changed[slotOf(id)] = 1;
+                    for (std::size_t up = at + 1; up < plan.region.size(); ++up) {
+                        const int above = plan.region[up];
+                        if (!combined(above)) continue;
+                        bool hangs = false;
+                        forEachChild(g, node(above), [&](int c) { hangs = hangs || (node(c).op != Op::Constant && sc.changed[slotOf(c)] != 0); });
+                        if (hangs) refresh(above), sc.changed[slotOf(above)] = 1;
+                    }
+                    return left = settle();
+                };
+                if (node(id).op == Op::Noise && node(id).i1 == 0) {
+                    noiseColumn(id, bx, bz, follow);
+                } else {
+                    forOpen([&](int j) {
+                        ev.setPosition(bx, v.blockY(j), bz);
+                        low(id)[j] = EvaluatorAccess::eval(ev, id);
+                    });
+                }
+                sc.known[slotOf(id)] = Exact;
+                if (left) follow();
             }
         }
     }
@@ -643,7 +871,11 @@ void DensityFunction::fillVolume(const DensityVolume& v, float* out, const Densi
     if (want.cells != nullptr) want.cells->known = false;
     if (!graph_ || v.size() == 0) return;
     const GraphData& g = graph_->data();
-    if (!runCells(g, g.plans[static_cast<std::size_t>(plan_)], threadEvaluator(*graph_), v, out, want)) fillVolumePlainly(v, out);
+    if (!runCells(g, g.plans[static_cast<std::size_t>(plan_)], threadEvaluator(*graph_), v, out, want)) {
+        const RootPlan& wide = g.widePlans[static_cast<std::size_t>(plan_)];
+        if (wide.root >= 0) runWide(g, wide, threadEvaluator(*graph_), v, want, out);
+        else fillVolumePlainly(v, out);
+    }
 }
 
 void DensityFunction::fillVolumePlainly(const DensityVolume& v, float* out) const {

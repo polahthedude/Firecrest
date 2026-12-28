@@ -25,6 +25,16 @@ struct Weather {
         return (oThunderLevel + (thunderLevel - oThunderLevel) * static_cast<float>(partialTick)) * rain(partialTick);
     }
 
+    // WeatherAttributes on sky_light_level: how many levels the sky is darker (Level.getSkyDarken) than `darkSteps`, the hour's alone. 3 more in the
+    // rain at noon, 5 in a thunderstorm.
+    [[nodiscard]] float darken(float darkSteps) const {
+        const float t = thunder(1.0), r = rain(1.0) - t;
+        float level = 15.0f - darkSteps;
+        if (r > 0.0f) level += r * 0.3125f * (4.0f - level);
+        if (t > 0.0f) level += t * 0.52734375f * (4.0f - level);
+        return 15.0f - level;
+    }
+
     // The game's draws for a new spell (UniformInt): rain starts after 12000 to 180000 ticks and lasts 12000 to 24000; thunder starts after
     // 12000 to 180000 and lasts 3600 to 15600.
     static int rainDelay(std::mt19937& random) { return std::uniform_int_distribution<int>(12000, 180000)(random); }

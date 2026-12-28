@@ -776,6 +776,8 @@ void installCrashHandler(std::function<void(const std::filesystem::path&)> notif
     }
     std::set_terminate(terminateHandler);
 #ifdef _WIN32
+    ULONG spare = 64 * 1024;
+    SetThreadStackGuarantee(&spare);  // (room for the handler itself when the main thread runs out of stack)
     SetUnhandledExceptionFilter(unhandledException);  // (an access violation, a stack overflow, a division by zero ... with where and what)
     std::signal(SIGABRT, signalHandler);              // (abort(): the runtime's own failed checks; the others stay with the filter, which knows more)
 #else

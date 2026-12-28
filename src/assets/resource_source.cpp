@@ -1,14 +1,33 @@
 #include "falcon/assets/resource_source.hpp"
+#include "falcon/util/log.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <fstream>
 #include <system_error>
+#include <thread>
 
 namespace falcon {
 namespace fs = std::filesystem;
 
+namespace {
+std::atomic<int> slowBy{0};
+std::thread::id slowThread;  // (written before slowBy leaves 0)
+}  // namespace
+
+void slowReadsOfThisThread(int ms) {
+    if (ms == slowBy.load()) return;
+    slowThread = std::this_thread::get_id();
+    slowBy = ms;
+}
+
 std::optional<std::vector<unsigned char>> readWholeFile(const fs::path& file) {
     std::ifstream in(file, std::ios::binary | std::ios::ate);
+    if (const int ms = slowBy.load(std::memory_order_acquire); ms > 0 && std::this_thread::get_id() == slowThread) {
+        log::line("slow read: %s%s\n", file.string().c_str(), in ? "" : " (not there)");
+        std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+    }
     if (!in) return std::nullopt;
     const auto size = static_cast<std::streamoff>(in.tellg());
     std::vector<unsigned char> bytes(size > 0 ? static_cast<std::size_t>(size) : 0);
@@ -43,6 +62,27 @@ public:
         return false;
     }
 
+    std::vector<std::string> namespaces() const override {
+        std::vector<std::string> out;
+        std::error_code ec;
+        for (fs::directory_iterator it(root_ / "assets", ec), end; !ec && it != end; it.increment(ec)) out.push_back(it->path().filename().string());
+        return out;
+    }
+
+    std::string stamp() const override {
+        std::error_code ec;
+        std::uintmax_t files = 0, bytes = 0;
+        long long newest = 0;
+        for (fs::recursive_directory_iterator it(root_ / "assets", ec), end; !ec && it != end; it.increment(ec)) {
+            std::error_code ignored;
+            if (!it->is_regular_file(ignored)) continue;
+            ++files;
+            bytes += it->file_size(ignored);
+            newest = std::max(newest, writtenSecond(it->path()));
+        }
+        return root_.filename().string() + "|" + std::to_string(files) + "|" + std::to_string(bytes) + "|" + std::to_string(newest);
+    }
+
 private:
     [[nodiscard]] fs::path path(const ResourceLocation& loc) const {
         return root_ / "assets" / loc.ns / fs::path(loc.path);
@@ -56,6 +96,18 @@ public:
     explicit ZipPack(ZipArchive zip) : zip_(std::move(zip)) {}
 
     bool contains(const ResourceLocation& loc) const override { return zip_.contains(name(loc)); }
+
+    std::string stamp() const override { return zip_.stamp(); }
+
+    std::vector<std::string> namespaces() const override {
+        std::vector<std::string> out;
+        (void)zip_.anyEntry([&](const std::string& name) {
+            const std::size_t end = name.starts_with("assets/") ? name.find('/', 7) : std::string::npos;
+            if (end != std::string::npos && std::find(out.begin(), out.end(), name.substr(7, end - 7)) == out.end()) out.push_back(name.substr(7, end - 7));
+            return false;
+        });
+        return out;
+    }
 
     std::optional<std::vector<unsigned char>> read(const ResourceLocation& loc) const override {
         return zip_.read(name(loc));

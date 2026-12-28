@@ -127,7 +127,7 @@ std::vector<WorldRenderer::DebugLine> GameSession::debugGizmos() {
         if (mobSim_) {
             for (const Mob& m : mobSim_->mobs()) {
                 const std::array<double, 3> look = lookOf(m.yaw + m.headYaw, m.headPitch);
-                hitbox(out, lerp(m.xo, m.x), lerp(m.yo, m.y), lerp(m.zo, m.z), m.width, m.height, static_cast<double>(m.height) * 0.85, &look, m.vx, m.vy, m.vz);
+                hitbox(out, lerp(m.xo, m.x), lerp(m.yo, m.y), lerp(m.zo, m.z), m.width, m.height, static_cast<double>(m.eyeHeight), &look, m.vx, m.vy, m.vz);
             }
         }
         for (const ItemEntity& e : itemEntities_.items()) {

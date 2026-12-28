@@ -1,3 +1,4 @@
+#include "falcon/assets/data_packs.hpp"
 #include "falcon/world/recipes.hpp"
 #include "falcon/util/replace_file.hpp"
 #include "falcon/assets/snbt.hpp"
@@ -26,7 +27,7 @@ std::string_view stripNamespace(std::string_view name) {
 }
 
 std::optional<json> readJson(const fs::path& file) {
-    std::ifstream in(file);
+    std::istringstream in = datapacks::open(file);
     if (!in) return std::nullopt;
     json doc = json::parse(in, nullptr, false);
     if (doc.is_discarded()) return std::nullopt;
@@ -66,12 +67,11 @@ ItemTags ItemTags::load(const fs::path& gameDataDir, const ItemRegistry& items, 
     }
     // Raw tag files: name -> the entries ("ns:oak_planks", "#ns:logs").
     std::map<std::string, std::vector<std::string>> raw;
-    for (fs::recursive_directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
-        if (!it->is_regular_file() || it->path().extension() != ".json") continue;
-        const auto doc = readJson(it->path());
+    for (const fs::path& file : datapacks::list(root)) {
+        const auto doc = readJson(file);
         if (!doc || !doc->is_object()) continue;
-        std::string name = it->path().lexically_relative(root).generic_string();  // (lexically: fs::relative asks the system for real paths, which the Wii's SD card cannot answer)
-        name.erase(name.size() - 5);  // ".json"
+        std::string name = datapacks::idOf(root, file);
+        if (name.rfind("minecraft:", 0) == 0) name.erase(0, 10);
         std::vector<std::string> values;
         if (const auto v = doc->find("values"); v != doc->end() && v->is_array()) {
             for (const json& e : *v) {
@@ -961,7 +961,10 @@ std::shared_ptr<const RecipeManager> RecipeManager::loadFromGameData(const fs::p
     auto manager = std::make_shared<RecipeManager>();
     const auto fingerprint = RecipeBuilder::fingerprintOf(dir, items);
     const fs::path cachePath = cacheDir / "recipes.cache";
-    if (fingerprint && RecipeBuilder::readCache(cachePath, *fingerprint, *manager)) {
+    // (The cache is of the game's own files: with data packs they are read anew, but a card that has only the cache keeps to it.)
+    std::error_code none;
+    const bool packs = datapacks::active();
+    if ((!packs || !fs::is_directory(dir / "data" / "minecraft" / "recipe", none)) && fingerprint && RecipeBuilder::readCache(cachePath, *fingerprint, *manager)) {
         manager->fromGameData_ = true;
         manager->fromCache_ = true;
         return manager;
@@ -975,17 +978,14 @@ std::shared_ptr<const RecipeManager> RecipeManager::loadFromGameData(const fs::p
         error = "no recipes in " + root.string();
         return nullptr;
     }
-    std::vector<fs::path> files;
-    for (fs::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
-        if (it->is_regular_file() && it->path().extension() == ".json") files.push_back(it->path());
-    }
-    std::sort(files.begin(), files.end());
+    const std::vector<fs::path> files = datapacks::list(root);
     RecipeBuilder builder(*manager, items);
     for (const fs::path& file : files) {
         const auto doc = readJson(file);
         if (!doc || !doc->is_object()) continue;
         const std::string type = std::string(stripNamespace(doc->value("type", std::string())));
-        const std::string id = file.stem().string();
+        std::string id = datapacks::idOf(root, file);
+        if (id.rfind("minecraft:", 0) == 0) id.erase(0, 10);
         if (type == "crafting_shaped") {
             builder.shaped(id, *doc);
         } else if (type == "crafting_shapeless") {
@@ -1011,7 +1011,7 @@ std::shared_ptr<const RecipeManager> RecipeManager::loadFromGameData(const fs::p
         return nullptr;
     }
     manager->fromGameData_ = true;
-    if (fingerprint) RecipeBuilder::writeCache(cachePath, *fingerprint, *manager);
+    if (fingerprint && !packs) RecipeBuilder::writeCache(cachePath, *fingerprint, *manager);
     return manager;
 }
 
