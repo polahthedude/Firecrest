@@ -69,6 +69,9 @@ enum MobTrait : std::uint32_t {
     kMobStand = 1u << 27,             // an armor stand: no brain; it falls, wears armour, and a blast, fire or Mobs::hitStand breaks it
 };
 
+// What is no living thing: no brain, no health shown, not counted.
+inline constexpr std::uint32_t kMobThings = kMobCart | kMobBoat | kMobCushion | kMobCrystal | kMobFangs | kMobStand;
+
 extern const char* const kDyeNames[16];  // DyeColor's names by id
 
 struct MobDrop {
@@ -314,6 +317,7 @@ struct Mob {
     [[nodiscard]] float topHealth() const { return std::max(1.0f, (maxHealth > 0.0f ? maxHealth : species->health) + gearHealth); }
     std::vector<std::string> tags;        // its command tags (/tag, Entity.getTags)
     std::uint64_t uuid = 0;               // its lasting name for scores (the game's UUID; saved), never 0 once spawned
+    std::string origin;                   // a mob out of the game's own files: what Firecrest keeps nothing of, packed (world/game_entities.hpp)
     std::string customName;               // CustomName (a name tag's, /summon's): shown over it when looked at, or always with customNameVisible
     bool customNameVisible = false;
     bool noAi = false;                    // NoAI: it neither thinks nor moves (Mob.isEffectiveAi), though it can be hurt
@@ -330,6 +334,7 @@ struct Mob {
     int celebrating = 0;                  // a raider cheering a lost raid: ticks left (it jumps and cheers, and does nothing else)
     bool captain = false, inRaid = false;  // a patrol's or a raid's leader (Raider.isPatrolLeader); one of a raid's
     int bossInvul = 0;           // the wither's charging ticks after it is made (WitherBoss.invulnerableTicks)
+    std::uint8_t seat = 0;       // splitscreen: which of the two players (0, 1) it means by "the player": Mobs::chooseSeats
     int leash = 0;               // Leashable: 0 none, 1 held by the player, 2 tied to the fence knot at `knot`, 3 held by the mob `leashHolder`
     int leashHolder = 0;
     int portalWait = 0;          // Entity.portalCooldown: ticks before a portal takes it (again)
@@ -558,6 +563,7 @@ struct Projectile {
     std::vector<int> pierced;
     bool crossbow = false;            // shot from one, and the kinds of what it has killed (for the advancements)
     std::vector<std::string> killed;
+    std::uint8_t seat = 0;            // splitscreen: whose shot it is, when a player's
     bool breezes = false;             // a breeze's wind charge the player struck back
     int impaling = 0;         // a thrown trident's impaling level (2.5 a level more to #sensitive_to_impaling)
     bool channeling = false;  // a thrown trident with channeling (lightning on what it hits in a thunderstorm)
@@ -656,6 +662,7 @@ struct MobsHost {
     std::function<void(const char* item, double x, double y, double z)> ballBits;  // eight bits of a thrown item that broke
     std::function<bool(int x, int y, int z)> meltsSnowGolems;  // the biome there is too warm for a snow golem (gameplay/snow_golem_melts)
     std::function<void(int ticks)> burnPlayer;
+    std::function<void(int seat)> sit;  // splitscreen: what follows about "the player" is about this one (0, 1), and Mobs::seat says so
     // A splash potion broke at (x, y, z): its effects on the player, if near enough (`direct`: it hit them).
     std::function<void(const std::string& potion, double x, double y, double z, bool direct, bool lingering)> splashPlayer;
     // A cloud works on the player: the potion's lasting effects for `durationScale` of their time, the instant ones by `instantScale`.
@@ -731,39 +738,44 @@ inline void crystalStep(float& intensity, int ticksSince, float roll, float& vol
     volume = 0.1f + intensity * 1.2f;
 }
 
-struct MobTick {
-    const Level* level = nullptr;
+// What a mob knows of the player it has to do with.
+struct MobPlayer {
     std::array<double, 3> player{};  // the player's feet
     std::array<double, 3> playerVelocity{};  // (a lead held by the player pulls with it: Leashable's relative velocity)
+    std::array<int, 3> bedFoot{}, bedHead{};  // (the two halves of that bed)
+    std::array<double, 3> playerLook{0.0, 0.0, 1.0};  // where the player looks (a creaking freezes in sight)
+    std::uint8_t playerEffects = 0;  // bit 0 slowness, 1 poison, 2 weakness (what a witch throws next)
+    std::string playerHolding;  // the item in the player's hand ("wheat"): animals follow their food (TemptGoal); empty for a spectator
     double playerEyeY = 0.0;
     float playerYaw = 0.0f, playerPitch = 0.0f;
     float playerWidth = 0.6f, playerHeight = 1.8f;
     bool playerTargetable = false;   // alive, in survival or adventure
     bool playerPushable = false;     // on its feet: alive, not a spectator, not riding, not asleep
     bool playerThere = false, playerClimbing = false;  // alive and no spectator (it pushes mobs, also as it rides); on a ladder (then nothing pushes it)
-    bool spectating = false;         // (nothing comes by itself round a spectator)
     float playerHealth = 20.0f;
     bool playerSneaking = false;
     bool playerSprinting = false;  // (an armadillo rolls up at a sprinting player)
     bool playerSwimming = false;   // (a dolphin swims along with a swimming player)
-    bool thundering = false;       // (a worried panda cowers)
-    std::optional<std::array<double, 3>> worldSpawn;  // (nothing comes by itself within 24 of it)
     bool playerSleeping = false;   // (a cat comes to the bed)
-    std::array<int, 3> bedFoot{}, bedHead{};  // (the two halves of that bed)
-    long long gameTime = 0;
     bool playerHero = false;       // has the hero of the village effect (villagers give presents)
     // A tamed parrot may land on the player's shoulder (on the ground, not flying, not in water, riding nothing: LandOnOwnersShoulderGoal,
     // ServerPlayer.setEntityOnShoulder); those on it get off (ServerPlayer.handleShoulderEntities: falling, in water, flying, asleep; hurt;
     // dead; a spectator).
     bool shoulderLand = false, shoulderDrop = false;
     bool playerWearsGold = false;    // a piece of #piglin_safe_armor worn (piglins leave the player be)
-    std::array<double, 3> playerLook{0.0, 0.0, 1.0};  // where the player looks (a creaking freezes in sight)
-    bool night = false;                                // (a creaking goes back into its heart by day)
     int mount = 0;                         // the mob the player rides (0: none)
     int trading = 0;                       // the one they trade with (it murmurs about it)
     float mountForward = 0.0f, mountStrafe = 0.0f;  // the keys, -1..1
     float mountJump = 0.0f;  // the jump bar released this tick (PlayerRideableJumping.getPlayerJumpPendingScale: 0.4..1; 0 none)
-    std::uint8_t playerEffects = 0;  // bit 0 slowness, 1 poison, 2 weakness (what a witch throws next)
+};
+
+struct MobTick : MobPlayer {
+    const Level* level = nullptr;
+    bool spectating = false;         // (nothing comes by itself round a spectator)
+    bool thundering = false;       // (a worried panda cowers)
+    std::optional<std::array<double, 3>> worldSpawn;  // (nothing comes by itself within 24 of it)
+    long long gameTime = 0;
+    bool night = false;                                // (a creaking goes back into its heart by day)
     std::optional<std::array<double, 3>> raidCentre;  // a raid is on: its middle (raiders with nobody to fight go there)
     int difficulty = 2;              // 0 peaceful .. 3 hard
     long long dayTime = 0;
@@ -782,8 +794,6 @@ struct MobTick {
     bool universalAnger = false;
     int renderDistance = 12;
     std::vector<std::array<int, 3>> jukeboxes;  // the jukeboxes playing a song (an allay within 10 dances)
-    std::string playerHolding;  // the item in the player's hand ("wheat"): animals follow their food (TemptGoal); empty for a spectator
-    std::function<bool(int chunkX, int chunkZ)> isChunkVisible;
     std::function<bool(int chunkX, int chunkZ)> isChunkRendered;
 };
 
@@ -805,7 +815,9 @@ public:
     void discard(int id);  // gone without a death: no drops, no explosion
     Mob* spawn(const std::string& type, double x, double y, double z, bool persistent = false);
     // One game tick for every mob and shot, then the coming and going of mobs.
-    void tick(const MobTick& in);
+    // `second`: splitscreen's other player (null: there is one). Each mob then has to do with one of the two, told to MobsHost::sit before its turn.
+    void tick(const MobTick& in, const MobTick* second = nullptr);
+    int seat = 0;  // the player whose blows, shots and hands these are now (MobsHost::sit; the session's own changes too)
 
     [[nodiscard]] std::vector<Mob>& mobs() { return mobs_; }
     [[nodiscard]] const std::vector<Mob>& mobs() const { return mobs_; }
@@ -947,12 +959,13 @@ public:
     // world again at (x, y, z): the id of the first (0: none).
     [[nodiscard]] NbtTag takeOut(int id);
     int bring(const NbtTag& list, double x, double y, double z);
+    void markPopulated(int cx, int cz) { populated_.emplace(cx, cz); }  // its animals are there already (a chunk the game made)
+    std::vector<int> loadList(const NbtTag& list);  // (their ids, 0 for one that could not be made)
     [[nodiscard]] static NbtTag copyOf(const Mob& m) { return listToNbt({&m}); }  // (as takeOut gives it; it stays)
 
 private:
     friend struct MobBrain;
     [[nodiscard]] static NbtTag listToNbt(const std::vector<const Mob*>& list);
-    std::vector<int> loadList(const NbtTag& list);  // (their ids, 0 for one that could not be made)
     void splash(const Projectile& p, int directMob, bool directPlayer, const MobTick& in);
     void tickClouds(const MobTick& in);
     void tickEffects(Mob& m);
@@ -976,6 +989,10 @@ private:
     void cartPushBy(Mob& cart, Mob* by);
     void pushFrom(std::size_t at);     // a mob's own turn, at the end of its tick: all that touch it
     void pushFromPlayer();
+    void chooseSeats(const MobTick& first, const MobTick& second);
+    void turnTo(int who) { if (seat != who && host_.sit) host_.sit(who); }
+    const MobTick* first_ = nullptr;  // (during tick, as the next)
+    const MobTick* second_ = nullptr;
     void vehicleMeets(Mob& v);         // a boat or cart: who touches it gets in, or is pushed
     [[nodiscard]] bool boards(Mob& v, const Mob& r) const;
     bool universalAnger_ = false;

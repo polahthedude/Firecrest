@@ -251,23 +251,18 @@ void OnlineOptionsScreen::addOptions() {
 
 // ---- the console look's pages -----------------------------------------------------------------
 
-void ConsoleGameOptionsScreen::addOptions() {
+void GameOptionsScreen::addMovingOptions() {
+    addHeader("Moving");
     addBig(optionToggle("options.autoJump", &GameOptions::autoJump));
-    addBig(optionToggle("options.viewBobbing", &GameOptions::bobView));
-    addBig(optionToggle("Hints", &GameOptions::controlHints));
-    addBig(optionToggle("options.autosaveIndicator", &GameOptions::showAutosaveIndicator));
-    addBig(optionToggle("options.operatorItemsTab", &GameOptions::operatorItemsTab));
-    if (!handheld) {  // (the 3DS has them on its Controls page)
-        addHeader("Buttons");
-        addBig(optionToggle("Toggle Sneak", &GameOptions::toggleCrouch));  // (LCE's words; the game has none this short)
-        addBig(optionToggle("Toggle Sprint", &GameOptions::toggleSprint));
-        addBig(optionToggle("Toggle Mine, Attack", &GameOptions::toggleAttack));
-        addBig(optionToggle("Toggle Use, Place", &GameOptions::toggleUse));
-        addBig(makeSprintWindow());
-        addHeader("More");
-    }
-    addBig(makeLink("options.chat", kBigWidth, [this] { return std::make_unique<ChatOptionsScreen>(navigator_, services_); }));
-    addBig(makeLink("options.resourcepack", kBigWidth, [this] { return std::make_unique<PackSelectionScreen>(navigator_, services_); }));
+    addBig(optionToggle("Toggle Sprint", &GameOptions::toggleSprint));  // (LCE's words; the game has none this short)
+    addBig(makeSprintWindow());
+}
+
+void GameOptionsScreen::addHeldButtonOptions(bool sneak) {
+    addHeader("Held Buttons");
+    if (sneak) addBig(optionToggle("Toggle Sneak", &GameOptions::toggleCrouch));
+    addBig(optionToggle("Toggle Mine, Attack", &GameOptions::toggleAttack));
+    addBig(optionToggle("Toggle Use, Place", &GameOptions::toggleUse));
 }
 
 std::unique_ptr<Widget> GameOptionsScreen::makeSprintWindow() {
@@ -289,32 +284,43 @@ void ConsoleInterfaceScreen::addOptions() {
         std::vector<std::string> scales{"options.guiScale.auto"};
         for (int i = 1; i <= most; ++i) scales.push_back(std::to_string(i));
         addBig(makeChoice("options.guiScale", std::move(scales), std::min(o.guiScale, most), kBigWidth, [&o](int i) { o.guiScale = i; }));
-        addBig(optionToggle("Small Text (Chat, Toasts, Hints)", &GameOptions::smallText));
-        addBig(makeIntSlider(
-            0, 10, o.menuBackgroundBlurriness, kBigWidth, [this](int v) { return numberOrOffLabel("options.accessibility.menu_background_blurriness", v); },
-            [&o](int v) { o.menuBackgroundBlurriness = v; }));
     }
     addHeader("HUD");
     addBig(optionToggle("Animated Character", &GameOptions::animatedCharacter));
     if (!handheld) addBig(percentSlider("Interface Opacity", &GameOptions::interfaceOpacity));  // (the 3DS's hotbar is on its other screen)
     addBig(makeChoice("options.attackIndicator", {"options.off", "options.attack.crosshair", "options.attack.hotbar"}, static_cast<int>(o.attackIndicator), kBigWidth,
                       [&o](int i) { o.attackIndicator = static_cast<AttackIndicator>(i); }));
+    addBig(optionToggle("Hints", &GameOptions::controlHints));
     addBig(makeDisplayTime());
+    addBig(optionToggle("options.autosaveIndicator", &GameOptions::showAutosaveIndicator));
+    addHeader("Easier to Read");
+    if (!handheld) addBig(optionToggle("Small Text (Chat, Toasts, Hints)", &GameOptions::smallText));
     addBig(makeTextBackground());
     addBig(percentSlider("options.accessibility.text_background_opacity", &GameOptions::textBackgroundOpacity));
-    addBig(optionToggle("options.accessibility.high_contrast_block_outline", &GameOptions::highContrastBlockOutline));
     addBig(makeHighContrast());
-    addHeader("Effects");
-    addBig(percentSlider("options.screenEffectScale", &GameOptions::screenEffectScale, {}, true));
-    addBig(squaredSlider("options.fovEffectScale", &GameOptions::fovEffectScale, "options.fovEffectScale.tooltip"));
-    addBig(squaredSlider("options.darknessEffectScale", &GameOptions::darknessEffectScale, "options.darknessEffectScale.tooltip"));
-    addBig(percentSlider("options.damageTiltStrength", &GameOptions::damageTiltStrength, {}, true));
-    addBig(percentSlider("options.glintSpeed", &GameOptions::glintSpeed, {}, true));
-    addBig(percentSlider("options.glintStrength", &GameOptions::glintStrength, {}, true));
-    addBig(optionToggle("options.hideLightningFlashes", &GameOptions::hideLightningFlash));
-    addHeader("Main Menu");
+    addBig(optionToggle("options.accessibility.high_contrast_block_outline", &GameOptions::highContrastBlockOutline));
+    addHeader("Menus");
+    addBig(optionToggle("options.operatorItemsTab", &GameOptions::operatorItemsTab));
+    if (!handheld) addBig(makeIntSlider(
+        0, 10, o.menuBackgroundBlurriness, kBigWidth, [this](int v) { return numberOrOffLabel("options.accessibility.menu_background_blurriness", v); },
+        [&o](int v) { o.menuBackgroundBlurriness = v; }));
     addBig(percentSlider("options.accessibility.panorama_speed", &GameOptions::panoramaSpeed));
     addBig(optionToggle("options.hideSplashTexts", &GameOptions::hideSplashTexts));
+}
+
+void ConsoleEffectsScreen::addOptions() {
+    addHeader("Moving Picture");
+    addBig(optionToggle("options.viewBobbing", &GameOptions::bobView));
+    addBig(squaredSlider("options.fovEffectScale", &GameOptions::fovEffectScale, "options.fovEffectScale.tooltip"));
+    addBig(percentSlider("options.screenEffectScale", &GameOptions::screenEffectScale, {}, true));
+    addBig(percentSlider("options.damageTiltStrength", &GameOptions::damageTiltStrength, {}, true));
+    addHeader("Light and Dark");
+    addBig(squaredSlider("options.darknessEffectScale", &GameOptions::darknessEffectScale, "options.darknessEffectScale.tooltip"));
+    addBig(optionToggle("options.hideLightningFlashes", &GameOptions::hideLightningFlash));
+    addBig(optionToggle("options.vignette", &GameOptions::vignette));
+    addHeader("Enchanted Items");
+    addBig(percentSlider("options.glintSpeed", &GameOptions::glintSpeed, {}, true));
+    addBig(percentSlider("options.glintStrength", &GameOptions::glintStrength, {}, true));
 }
 
 void HandheldOptionsScreen::addOptions() {
@@ -323,17 +329,22 @@ void HandheldOptionsScreen::addOptions() {
         b->onPress = std::move(open);
         addBig(std::move(b));
     };
-    page("Game Options", openScreen<ConsoleGameOptionsScreen>(navigator_, services_));
-    if (services_.session != nullptr) page("Host Options", openScreen<WorldOptionsScreen>(navigator_, services_));
+    const bool inWorld = services_.session != nullptr;
+    if (inWorld) page("Host Options", openScreen<WorldOptionsScreen>(navigator_, services_));
     page("Controls", openScreen<HandheldControlsScreen>(navigator_, services_));
     page("Graphics", openScreen<ConsoleGraphicsScreen>(navigator_, services_));
+    page("Effects", openScreen<ConsoleEffectsScreen>(navigator_, services_));
     page("Sound", openScreen<SoundOptionsScreen>(navigator_, services_));
     page("User Interface", openScreen<ConsoleInterfaceScreen>(navigator_, services_));
-    page("Select Language", openScreen<LanguageSelectScreen>(navigator_, services_));
-    page("options.resourcepack", openScreen<PackSelectionScreen>(navigator_, services_));
-    if (services_.session != nullptr) page("Skins", openScreen<SkinCustomizationScreen>(navigator_, services_));
-    page("Manual", openScreen<HowToPlayScreen>(navigator_, services_));
-    if (services_.resources != nullptr && services_.session == nullptr) page("Credits", [this] { navigator_.push(std::make_unique<EndScreen>(navigator_, services_, *services_.resources, [] {}, true)); });
+    page("Chat", openScreen<ChatOptionsScreen>(navigator_, services_));
+    page("Resource Packs", openScreen<PackSelectionScreen>(navigator_, services_));
+    page("Languages", openScreen<LanguageSelectScreen>(navigator_, services_));
+    if (inWorld) {  // (the main menu has these two itself)
+        page("Skins", openScreen<SkinCustomizationScreen>(navigator_, services_));
+        page("Manual", openScreen<HowToPlayScreen>(navigator_, services_));
+    } else if (services_.resources != nullptr) {
+        page("Credits", [this] { navigator_.push(std::make_unique<EndScreen>(navigator_, services_, *services_.resources, [] {}, true)); });
+    }
     page("Reset to Defaults", [this] { resetSettings(navigator_, services_); });
 }
 
@@ -351,12 +362,9 @@ void HandheldControlsScreen::addOptions() {
     addHeader("Dead Zones");  // (how much of a stick's way does nothing)
     addBig(makeSlider(c.padDeadZone / ControlSettings::kMostDeadZone, kBigWidth, percent("Circle Pad", 100.0 * ControlSettings::kMostDeadZone), [&c](double v) { c.padDeadZone = v * ControlSettings::kMostDeadZone; }));
     addBig(makeSlider(c.stickDeadZone / ControlSettings::kMostDeadZone, kBigWidth, percent("C-Stick", 100.0 * ControlSettings::kMostDeadZone), [&c](double v) { c.stickDeadZone = v * ControlSettings::kMostDeadZone; }));
-    addHeader("Buttons");
+    addMovingOptions();
+    addHeldButtonOptions(false);  // (its own way to sneak is the next one)
     addBig(makeChoice("Sneak", {"Tap or Hold", "Hold"}, c.sneakByHolding ? 1 : 0, kBigWidth, [this](int i) { services_.options.controls.sneakByHolding = i == 1, services_.options.toggleCrouch = false; }));
-    addBig(optionToggle("Toggle Sprint", &GameOptions::toggleSprint));
-    addBig(optionToggle("Toggle Mine, Attack", &GameOptions::toggleAttack));
-    addBig(optionToggle("Toggle Use, Place", &GameOptions::toggleUse));
-    addBig(makeSprintWindow());
 }
 
 }  // namespace falcon

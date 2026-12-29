@@ -61,6 +61,18 @@ public:
         pose().translate(static_cast<float>(-insetX_), static_cast<float>(-insetY_));
     }
     void endWholeScreen() { popPose(); }
+    // Until the matching end the upper (0) or lower (1) half of the screen is the whole one: splitscreen's HUDs.
+    void beginHalf(int half) {
+        pushPose();
+        const int whole = screenHeight();
+        pose().translate(0.0f, static_cast<float>(half * (whole / 2)));
+        heightBefore_ = guiHeight_;
+        guiHeight_ = whole / 2 - 2 * insetY_;
+    }
+    void endHalf() {
+        guiHeight_ = heightBefore_;
+        popPose();
+    }
     [[nodiscard]] int framebufferWidth() const { return framebufferWidth_; }
     [[nodiscard]] int framebufferHeight() const { return framebufferHeight_; }
     // The frame clock (milliseconds), for time-based effects such as the text caret blink.
@@ -170,6 +182,7 @@ private:
     const Font* alt_ = nullptr;
     int guiWidth_ = 0;
     int guiHeight_ = 0;
+    int heightBefore_ = 0;  // (beginHalf)
     int insetX_ = 0;
     int insetY_ = 0;
     int framebufferWidth_ = 0;

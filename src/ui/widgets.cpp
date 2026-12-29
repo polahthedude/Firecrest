@@ -1,5 +1,7 @@
 #include "falcon/ui/widgets.hpp"
 
+#include "falcon/ui/menu_colors.hpp"
+
 #include "falcon/platform/second_screen.hpp"
 #include "falcon/text/text_layout.hpp"
 #include "falcon/util/console.hpp"
@@ -28,8 +30,8 @@ void drawCentredLabel(GuiGraphics& graphics, const std::string& message, int x, 
 }
 
 // ---- the console look (consoleStyle), after Legacy Console Edition's menus ----
-// The game's own stone button, turned lavender with a yellow label under the pointer; tick boxes, slider bars and fields from fills.
-// Nothing here loads a texture.
+// The game's own stone button, turned lavender with a yellow label under the pointer; tick boxes, slider bars and fields from fills,
+// in menuColors: a resource pack's own where one redraws the menus.
 constexpr std::uint32_t kFocusText = 0xFFFF40u, kPanelText = 0x404040u, kLavender = 0x8F9CF0u, kBar = 0x262626u, kFocusBar = 0x2E3B5Cu;
 
 void focusTint(GuiGraphics& g, int x, int y, int w, int h, float alpha) {  // (inside the button's black outline)
@@ -54,13 +56,14 @@ void consoleTick(GuiGraphics& g, int x, int y, int height, bool checked, bool fo
         return;
     }
     y += (height - 13) / 2;
-    g.fill(x, y, x + 13, y + 13, c(0x373737u));
-    g.fill(x + 1, y + 1, x + 13, y + 13, c(0xFFFFFFu));
-    g.fill(x + 1, y + 1, x + 12, y + 12, c(focus ? kLavender : 0x8B8B8Bu));
+    const bool ringed = focus && menuColors.pack;  // (a pack's box keeps its colour and gets the white edge its buttons have)
+    g.fill(x, y, x + 13, y + 13, c(ringed ? 0xFFFFFFu : menuColors.slotDark));
+    g.fill(x + 1, y + 1, x + 13, y + 13, c(ringed ? 0xFFFFFFu : menuColors.slotLight));
+    g.fill(x + 1, y + 1, x + 12, y + 12, c(focus && !ringed ? kLavender : menuColors.tickBox));
     if (checked) {
         for (int pass = 0; pass < 2; ++pass) {  // the edge, then the yellow inside it
             const int grow = pass == 0 ? 1 : 0;
-            const std::uint32_t col = c(pass == 0 ? 0x3A3A00u : kFocusText);
+            const std::uint32_t col = c(pass == 0 ? menuColors.tickEdge : menuColors.tick);
             for (int i = 0; i < 3; ++i) g.fill(x + 2 + i - grow, y + 5 + i - grow, x + 4 + i + grow, y + 7 + i + grow, col);
             for (int i = 0; i < 7; ++i) g.fill(x + 5 + i - grow, y + 7 - i - grow, x + 7 + i + grow, y + 9 - i + grow, col);
         }
@@ -94,15 +97,17 @@ void consoleTitle(GuiGraphics& g, const std::string& text, int width) {
 }
 
 void consoleGround(GuiGraphics& g, int width, int height) {
-    g.fill(0, 0, width, height, 0xFFC6C6C6u);
-    g.fill(0, 0, 1, height, 0xFFFFFFFFu);
-    g.fill(width - 1, 0, width, height, 0xFF555555u);
-    g.fill(0, 17, width, 18, 0xFF555555u);  // (the hotbar's strip ends here)
-    g.fill(0, 18, width, 19, 0xFFFFFFFFu);
+    const MenuColors& m = menuColors;
+    g.fill(0, 0, width, height, m.panel);
+    g.fill(0, 0, 1, height, m.light);
+    g.fill(width - 1, 0, width, height, m.dark);
+    g.fill(0, 17, width, 18, m.dark);  // (the hotbar's strip ends here)
+    g.fill(0, 18, width, 19, m.light);
 }
 
 void consoleCell(GuiGraphics& g, const Rect& r, int kind) {
-    static constexpr std::uint32_t kFill[] = {0xFF8E8E8Eu, 0xFFC6C6C6u, 0xFF58A03Cu}, kLight[] = {0xFFC0C0C0u, 0xFFFFFFFFu, 0xFF94D070u}, kDark[] = {0xFF464646u, 0xFF555555u, 0xFF30641Eu};
+    const MenuColors& m = menuColors;
+    const std::uint32_t kFill[] = {m.cell, m.panel, 0xFF58A03Cu}, kLight[] = {m.cellLight, m.light, 0xFF94D070u}, kDark[] = {m.cellDark, m.dark, 0xFF30641Eu};
     const int x1 = r.x + r.width, y1 = r.y + r.height;
     g.fill(r.x, r.y, x1, y1, 0xFF000000u);
     g.fill(r.x + 1, r.y + 1, x1 - 1, y1 - 1, kDark[kind]);
@@ -112,22 +117,22 @@ void consoleCell(GuiGraphics& g, const Rect& r, int kind) {
 
 void consoleWideBar(GuiGraphics& g, int x, int y, int w, int h, int thumbY, int thumbHeight) {
     g.fill(x, y, x + w, y + h, 0xFF000000u);
-    g.fill(x + 1, y + 1, x + w - 1, y + h - 1, 0xFF505050u);
+    g.fill(x + 1, y + 1, x + w - 1, y + h - 1, menuColors.pack ? menuColors.slot : 0xFF505050u);
     g.fill(x, thumbY, x + w, thumbY + thumbHeight, 0xFF000000u);
-    g.fill(x + 1, thumbY + 1, x + w - 1, thumbY + thumbHeight - 1, 0xFF6E6E6Eu);
-    g.fill(x + 1, thumbY + 1, x + w - 3, thumbY + thumbHeight - 3, 0xFFFFFFFFu);
-    g.fill(x + 3, thumbY + 3, x + w - 3, thumbY + thumbHeight - 3, 0xFFC6C6C6u);
+    g.fill(x + 1, thumbY + 1, x + w - 1, thumbY + thumbHeight - 1, menuColors.pack ? menuColors.dark : 0xFF6E6E6Eu);
+    g.fill(x + 1, thumbY + 1, x + w - 3, thumbY + thumbHeight - 3, menuColors.light);
+    g.fill(x + 3, thumbY + 3, x + w - 3, thumbY + thumbHeight - 3, menuColors.panel);
 }
 
 void consoleSlot(GuiGraphics& g, int x, int y, int size) {
-    g.fill(x, y, x + size, y + size, 0xFF373737u);
-    g.fill(x + 1, y + 1, x + size, y + size, 0xFFFFFFFFu);
-    g.fill(x + 1, y + 1, x + size - 1, y + size - 1, 0xFF8B8B8Bu);
+    g.fill(x, y, x + size, y + size, menuColors.slotDark);
+    g.fill(x + 1, y + 1, x + size, y + size, menuColors.slotLight);
+    g.fill(x + 1, y + 1, x + size - 1, y + size - 1, menuColors.slot);
 }
 
 void consolePanel(GuiGraphics& g, int x, int y, int w, int h) {
-    constexpr std::uint32_t kLight = 0xFFFFFFFFu, kFill = 0xFFC6C6C6u, kDark = 0xFF555555u;
-    for (int i = 0; i < 4; ++i) g.fill(x + 3 - i, y + i, x + w - 3 + i, y + h - i, 0xFF000000u);  // (the outline, its corners stepped)
+    const std::uint32_t kLight = menuColors.light, kFill = menuColors.panel, kDark = menuColors.dark;
+    for (int i = 0; i < 4; ++i) g.fill(x + 3 - i, y + i, x + w - 3 + i, y + h - i, menuColors.edge);  // (the outline, its corners stepped)
     for (int i = 0; i < 3; ++i) g.fill(x + 3 - i, y + 1 + i, x + w - 3 + i, y + h - 1 - i, kLight);
     g.fill(x + w - 3, y + 3, x + w - 1, y + h - 3, kDark);
     g.fill(x + 3, y + h - 3, x + w - 3, y + h - 1, kDark);
@@ -154,8 +159,9 @@ void consoleTab(GuiGraphics& g, const Rect& t, const Rect& p, bool open, TabSide
         else if (bottom) g.fill(t.x + u0, t.y + t.height - v1, t.x + u1, t.y + t.height - v0, c);
         else g.fill(t.x + u0, t.y + v0, t.x + u1, t.y + v1, c);
     };
-    constexpr std::uint32_t kBlack = 0xFF000000u;
-    const std::uint32_t light = open ? 0xFFFFFFFFu : 0xFFD0D0D0u, fill = open ? 0xFFC6C6C6u : 0xFF9C9C9Cu, dark = open ? 0xFF555555u : 0xFF464646u;
+    const MenuColors& m = menuColors;
+    const std::uint32_t kBlack = m.edge;
+    const std::uint32_t light = open ? m.light : m.shutLight, fill = open ? m.panel : m.shut, dark = open ? m.dark : m.shutDark;
     const std::uint32_t outer = bottom ? dark : light;  // (the light comes from the top left; the low side is always lit, the high one never)
     const bool atLow = left ? t.y <= p.y : t.x <= p.x, atHigh = left ? t.y + t.height >= p.y + p.height : t.x + t.width >= p.x + p.width;
     const int v = open ? 0 : 3;
@@ -190,7 +196,8 @@ void consoleTab(GuiGraphics& g, const Rect& t, const Rect& p, bool open, TabSide
 
 // (Both in half pixels of the GUI, as the pointer: LCE's edges are finer than ours.)
 void consoleThumb(GuiGraphics& g, int x, int y, int size, bool scrolls) {
-    const std::uint32_t edge = scrolls ? 0xFF000000u : 0xFF6E6E6Eu, light = scrolls ? 0xFFFFFFFFu : 0xFFDEDEDEu, face = scrolls ? 0xFFC6C6C6u : 0xFFBEBEBEu, dark = scrolls ? 0xFF555555u : 0xFF8E8E8Eu;
+    const MenuColors& m = menuColors;
+    const std::uint32_t edge = m.pack ? m.edge : scrolls ? 0xFF000000u : 0xFF6E6E6Eu, light = scrolls ? m.light : m.pack ? m.shutLight : 0xFFDEDEDEu, face = scrolls ? m.panel : m.pack ? m.shut : 0xFFBEBEBEu, dark = scrolls ? m.dark : m.pack ? m.shutDark : 0xFF8E8E8Eu;
     const int n = 2 * size;
     g.pushPose();
     g.pose().translate(static_cast<float>(x), static_cast<float>(y)).scale(0.5f);
@@ -218,10 +225,10 @@ void consoleArrow(GuiGraphics& g, int x, int y, ArrowWay way) {  // its dark bas
 
 void consoleScrollbar(GuiGraphics& g, int x, int y, int h, double at, bool scrolls) {
     const int top = y + kConsoleScrollArrow, bottom = y + h - kConsoleScrollArrow;
-    const std::uint32_t light = scrolls ? 0xFFFFFFFFu : 0xFFE1E1E1u;
-    g.fill(x, top, x + 9, bottom, scrolls ? 0xFF373737u : 0xFF808080u);
+    const std::uint32_t light = scrolls || menuColors.pack ? menuColors.slotLight : 0xFFE1E1E1u;
+    g.fill(x, top, x + 9, bottom, scrolls || menuColors.pack ? menuColors.slotDark : 0xFF808080u);
     g.fill(x + 1, top + 1, x + 9, bottom, light);
-    g.fill(x + 1, top + 1, x + 8, bottom - 1, scrolls ? 0xFFA6A6A6u : 0xFFB5B5B5u);
+    g.fill(x + 1, top + 1, x + 8, bottom - 1, menuColors.pack ? menuColors.slot : scrolls ? 0xFFA6A6A6u : 0xFFB5B5B5u);
     consoleThumb(g, x - 1, top + static_cast<int>(at * (bottom - top - kConsoleScrollThumb)), kConsoleScrollThumb, scrolls);
     if (!scrolls) return;
     if (at > 0.0) consoleArrow(g, x, top - 7, ArrowWay::Up);
@@ -252,9 +259,9 @@ void consoleCursor(GuiGraphics& g, float x, float y) {
 }
 
 void consoleWell(GuiGraphics& g, int x, int y, int w, int h) {
-    g.fill(x, y, x + w, y + h, 0xFF373737u);
-    g.fill(x + 1, y + 1, x + w, y + h, 0xFFFFFFFFu);
-    g.fill(x + 1, y + 1, x + w - 1, y + h - 1, 0xFF8B8B8Bu);
+    g.fill(x, y, x + w, y + h, menuColors.slotDark);
+    g.fill(x + 1, y + 1, x + w, y + h, menuColors.slotLight);
+    g.fill(x + 1, y + 1, x + w - 1, y + h - 1, menuColors.slot);
 }
 
 void consoleTip(GuiGraphics& g, int x, int y, int w, int h) {
@@ -266,6 +273,7 @@ void consoleTip(GuiGraphics& g, int x, int y, int w, int h) {
 }
 
 void consoleField(GuiGraphics& g, int x, int y, int w, int h, bool chosen) {
+    if (menuColors.field) return g.blitSprite(chosen ? "widget/text_field_highlighted" : "widget/text_field", x, y, w, h);
     if (chosen) g.fill(x - 1, y - 1, x + w + 1, y + h + 1, 0xFFFFFF00u);
     g.fill(x, y, x + w, y + h, 0xFF323232u);
     g.fill(x + 1, y + 1, x + w - 1, y + h - 1, 0xFF646464u);
@@ -501,7 +509,7 @@ void Widget::render(GuiGraphics& graphics, int mouseX, int mouseY) {
     hovered_ = graphics.containsPointInScissor(mouseX, mouseY) && contains(mouseX, mouseY);
     renderContents(graphics);
     if (hovered_ && interactive) graphics.requestCursor(hoverCursor());
-    if (hovered_ && !tooltip.empty()) graphics.setTooltip(tooltip, mouseX, mouseY, x, y, width, height);
+    if (hovered_ && !tooltip.empty() && !secondScreen.roomy()) graphics.setTooltip(tooltip, mouseX, mouseY, x, y, width, height);  // (the row last tapped on a 3DS would cover the ones under it)
 }
 
 bool Widget::mouseClicked(double px, double py, int button) {
@@ -514,9 +522,9 @@ bool Widget::mouseClicked(double px, double py, int button) {
 
 void Button::drawBackground(GuiGraphics& graphics) const {
     const char* sprite = !active ? "widget/button_disabled"
-                                 : (isHovered() && !consoleStyle ? "widget/button_highlighted" : "widget/button");  // (the console look tints it)
+                                 : (isHovered() && (!consoleStyle || menuColors.button) ? "widget/button_highlighted" : "widget/button");  // (the console look tints it, but a pack's own is as the pack means it)
     graphics.blitSprite(sprite, x, y, width, height, argbWhite(alpha));
-    if (consoleStyle && isHovered()) focusTint(graphics, x, y, width, height, alpha);  // (a disabled one shows the focus too)
+    if (consoleStyle && isHovered() && !(active && menuColors.button)) focusTint(graphics, x, y, width, height, alpha);  // (a disabled one shows the focus too)
 }
 
 void Button::drawLabel(GuiGraphics& graphics) const {
@@ -626,7 +634,8 @@ void CycleButton::renderContents(GuiGraphics& graphics) {
     if (consoleStyle && !tickCaption.empty()) return consoleTick(graphics, x, y, height, index_ == 0, isHovered(), tickCaption, active ? kPanelText : 0x8B8B8Bu, alpha, width);
     if (consoleStyle && count_ > 1) {  // (LCE picks from a few values on a slider too)
         const bool focus = active && isHovered();
-        consoleBar(graphics, x, y, width, height, focus, alpha);
+        if (menuColors.slider) graphics.blitSprite(focus ? "widget/slider_highlighted" : "widget/slider", x, y, width, height, argbWhite(alpha));
+        else consoleBar(graphics, x, y, width, height, focus, alpha);
         graphics.blitSprite(focus ? "widget/slider_handle_highlighted" : "widget/slider_handle", x + index_ * (width - kSliderHandleWidth) / (count_ - 1), y,
                             kSliderHandleWidth, height, argbWhite(alpha));
         return drawCentredLabel(graphics, message_, x, y, width, height, active, alpha, focus, focus ? kFocusText : 0);
@@ -814,8 +823,8 @@ void SliderWidget::renderContents(GuiGraphics& graphics) {
     const std::uint32_t tint = argbWhite(alpha);
     if (consoleStyle) {  // a dark bar with the game's handle on it
         const bool focus = active && (isHovered() || dragging_);
-        if (focus) consoleBar(graphics, x, y, width, height, true, alpha);
-        else graphics.blitSprite("widget/slider", x, y, width, height, tint);  // (LCE's bar is dark stone)
+        if (focus && !menuColors.slider) consoleBar(graphics, x, y, width, height, true, alpha);
+        else graphics.blitSprite(focus ? "widget/slider_highlighted" : "widget/slider", x, y, width, height, tint);  // (LCE's bar is dark stone)
         const int handleX = x + static_cast<int>(value_ * static_cast<double>(width - kSliderHandleWidth));
         graphics.blitSprite(focus ? "widget/slider_handle_highlighted" : "widget/slider_handle", handleX, y, kSliderHandleWidth, height, tint);
         return drawCentredLabel(graphics, message_, x, y, width, height, active, alpha, focus, focus ? kFocusText : 0);

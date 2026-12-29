@@ -87,6 +87,7 @@ void testScoreboard() {
     LCHECK(at("c.d").size() == 1 && at("c.d")[0]->text == "x y");
     LCHECK(at(R"(Inv[{id: "minecraft:stone"}].count)").size() == 1 && at(R"(Inv[{id: "minecraft:stone"}].count)")[0]->integer == 1);
     LCHECK(at("nope").empty() && !NbtPath::parse("a..b").has_value());
+    LCHECK(NbtPath::parse("a.b.c")->onlyKeys() && !NbtPath::parse("a.b[0]")->onlyKeys() && NbtPath::parse("a[0].b")->firstKey() == "a" && NbtPath::parse("{x:1}.b")->firstKey().empty());
     for (NbtTag* made : NbtPath::parse("new.deep.value")->getOrCreate(*tag)) *made = NbtTag::ofInteger(NbtTag::Type::Int, 7);
     LCHECK(at("new.deep.value").size() == 1 && at("new.deep.value")[0]->integer == 7);
     LCHECK(NbtPath::parse("b[0]")->remove(*tag) == 1 && toSnbt(*tag->get("b")) == "[2, 3]");

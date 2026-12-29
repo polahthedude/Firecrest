@@ -110,8 +110,8 @@ void ExperienceOrbs::scanForMerges(ExperienceOrb& orb) {
 }
 
 // ExperienceOrb.tick.
-void ExperienceOrbs::tick(const Level& level, const std::optional<std::array<double, 3>>& player, double pullHeight,
-                          const std::function<bool(int chunkX, int chunkZ)>& isChunkRendered) {
+void ExperienceOrbs::tick(const Level& level, const std::optional<std::array<double, 3>>& first, double pullHeight,
+                          const std::function<bool(int chunkX, int chunkZ)>& isChunkRendered, const std::optional<std::array<double, 3>>& second) {
     const BlockRegistry& registry = blockRegistry();
     for (ExperienceOrb& o : orbs_) {
         if (o.count <= 0) continue;
@@ -140,6 +140,8 @@ void ExperienceOrbs::tick(const Level& level, const std::optional<std::array<dou
             o.vy = 0.0;
         }
         if (o.tickCount % 20 == 1) scanForMerges(o);
+        const auto far = [&o](const std::array<double, 3>& p) { return (p[0] - o.x) * (p[0] - o.x) + (p[1] - o.y) * (p[1] - o.y) + (p[2] - o.z) * (p[2] - o.z); };
+        const auto& player = second && (!first || far(*second) < far(*first)) ? second : first;
         if (player) {
             const double ax = (*player)[0] - o.x, ay = (*player)[1] - o.y, az = (*player)[2] - o.z;
             if (ax * ax + ay * ay + az * az <= 64.0) {  // drawn in: the closer, the harder

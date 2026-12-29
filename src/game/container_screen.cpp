@@ -54,14 +54,15 @@ void ContainerScreen::tell(GuiGraphics& g, std::vector<TooltipLine> lines, int m
     else g.setItemTooltip(std::move(lines), mouseX, mouseY);
 }
 
-std::vector<SlotView> ContainerScreen::placedViews() {
-    std::vector<SlotView> views = slotViews();
-    if (filling()) settle(views);
-    return views;
+void ContainerScreen::refreshViews() {
+    views_ = slotViews();
+    if (filling()) settle(views_);
+    hovered_ = book_ && book_->covers() ? nullptr : hoveredSlot(mouseX_, mouseY_);
 }
 
 void ContainerScreen::renderAbove(GuiGraphics& g, int width, int height, const FrameTime&) {
     if (!filling()) return;
+    refreshViews();  // (drawn before the window itself: a click since the last frame may have changed the slots)
     g.fillScreen(0x98000000u);
     const std::string title = titleAbove();
     bigText(g, title, width / 2 - g.textWidth(title), 40, kWhite);
@@ -233,9 +234,8 @@ void ContainerScreen::render(GuiGraphics& g, int mouseX, int mouseY, const Frame
     nowMillis_ = time.millis;
     mouseX_ = mouseX;
     mouseY_ = mouseY;
-    views_ = placedViews();
+    refreshViews();
     const bool covered = book_ && book_->covers();  // (a narrow GUI: the open book over the window, which is not shown)
-    hovered_ = covered ? nullptr : hoveredSlot(mouseX, mouseY);
     // A drag over slots adds the slot under the cursor (the game does it from the mouse-drag event; this is the same, every frame).
     if (quickCrafting_ && hovered_ != nullptr && shouldAddToQuickCraft(*hovered_) &&
         std::find(quickCraftSlots_.begin(), quickCraftSlots_.end(), hovered_->slot) == quickCraftSlots_.end()) {
@@ -300,7 +300,7 @@ bool ContainerScreen::mouseClicked(double x, double y, int button) {
     if (book_ && book_->covers()) return true;
     mouseX_ = static_cast<int>(x);
     mouseY_ = static_cast<int>(y);
-    views_ = placedViews();
+    refreshViews();
     const bool clone = pickItemMatchesMouse(button) && menu().player().infiniteMaterials;
     const SlotView* slot = hoveredSlot(x, y);
     doubleClick_ = lastClickSlot_ == (slot != nullptr ? slot->slot : nullptr) && nowMillis_ - lastClickMillis_ < kDoubleClickMillis;
@@ -341,7 +341,7 @@ bool ContainerScreen::mouseClicked(double x, double y, int button) {
 
 void ContainerScreen::mouseReleased(double x, double y, int button) {
     if (book_ && book_->covers()) return;
-    views_ = placedViews();
+    refreshViews();
     const SlotView* slot = hoveredSlot(x, y);
     const bool outside = hasClickedOutside(x, y);
     int id = -1;
@@ -411,8 +411,7 @@ bool ContainerScreen::keyPressed(int key, int mods) {
         onClose();
         return true;
     }
-    views_ = placedViews();
-    hovered_ = hoveredSlot(mouseX_, mouseY_);
+    refreshViews();
     if (checkHotbarKeyPressed(key)) return true;
     if (hovered_ != nullptr && hovered_->slot->hasItem()) {
         if (bound("key.pickItem", key)) {

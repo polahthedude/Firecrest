@@ -38,8 +38,13 @@ public:
     void forEachNear(int x, int z, int reach, const std::function<void(int x, int y, int z, Block b)>& visit) const;
     [[nodiscard]] std::size_t size() const;
     [[nodiscard]] std::size_t chunkCount() const;
+    // Every changed block of one chunk; the chunks with any (or with biomes of their own); whether its biomes are changed.
+    void forEachIn(ChunkPos pos, const std::function<void(int x, int y, int z, Block b)>& visit) const;
+    [[nodiscard]] std::vector<ChunkPos> chunksChanged() const;
+    [[nodiscard]] bool biomesChanged(ChunkPos pos) const;
     // Changed since the last toNbt() or fromNbt().
     [[nodiscard]] bool changed() const;
+    void clear();
 
     // The edits as one compound: a palette of block names ("oak_log[axis=y]") and, per chunk, an int array of (position, palette index) pairs.
     [[nodiscard]] NbtTag toNbt(const BlockRegistry& registry);
@@ -103,6 +108,8 @@ struct WorldSave {
     NbtTag border;
     NbtTag storage;                                // the command storage (/data ... storage): id -> its compound
     NbtTag raid;                                   // the raid going on (GameSession::raidToNbt); type End: none
+    NbtTag taken;                                  // a world of the game's own: the chunks whose block entities are ours by now (GameChunks::takenToNbt)
+    NbtTag takenMobs;  // the same for the entities (0.35.0; type End: none)
     NbtTag inhabited;                              // GameSession::inhabited_: dimension, x, z, ticks for each square; type End: none
     NbtTag effects;                                // the player's status effects (StatusEffects::toNbt); type End: none stored                                 // the world border (WorldBorder::toNbt); type End: none stored
 };

@@ -150,8 +150,21 @@ void __wrap_free(void* p) {
 }
 }
 
-void* operator new(std::size_t n) { return take(n, __builtin_return_address(0), false); }
-void* operator new[](std::size_t n) { return take(n, __builtin_return_address(0), false); }
+// FALCON_HEAP_DEEP=<n>: the caller n calls further out, for what the standard library asks for (a string's copy says nothing of whose it is).
+static int g_deep = 0;
+static inline __attribute__((always_inline)) void* callerOf(void* direct) {
+    if (g_deep == 0) return direct;
+    const auto* frame = static_cast<const std::uintptr_t*>(__builtin_frame_address(0));
+    for (int i = 0; i <= g_deep; ++i) {
+        const auto* next = reinterpret_cast<const std::uintptr_t*>(frame[0]);
+        if (next < reinterpret_cast<const std::uintptr_t*>(0x80000000u) || next >= reinterpret_cast<const std::uintptr_t*>(0x94000000u)) return direct;
+        frame = next;
+    }
+    return reinterpret_cast<void*>(frame[1]);
+}
+
+void* operator new(std::size_t n) { return take(n, callerOf(__builtin_return_address(0)), false); }
+void* operator new[](std::size_t n) { return take(n, callerOf(__builtin_return_address(0)), false); }
 void* operator new(std::size_t n, const std::nothrow_t&) noexcept { return take(n, __builtin_return_address(0), true); }
 void* operator new[](std::size_t n, const std::nothrow_t&) noexcept { return take(n, __builtin_return_address(0), true); }
 void operator delete(void* p) noexcept { give(p); }
@@ -163,6 +176,7 @@ void operator delete[](void* p, const std::nothrow_t&) noexcept { give(p); }
 
 // The biggest holders now, to stdout (game.txt).
 void heapTraceDump(const char* when) {
+    if (const char* deep = std::getenv("FALCON_HEAP_DEEP")) g_deep = std::atoi(deep);
     static Site top[64];
     std::size_t n = 0;
     KMutexLock(&g_lock);

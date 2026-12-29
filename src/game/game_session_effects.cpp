@@ -1,6 +1,7 @@
 // GameSession: the player's status effects (MobEffect and its kinds): what each does each tick or when it comes and goes, the effects a food
 // carries (the item's consumable component), and the icons in the corner of the screen (Gui.renderEffects).
 #include "falcon/platform/second_screen.hpp"
+#include "falcon/ui/menu_colors.hpp"
 #include "falcon/ui/widgets.hpp"
 #include "falcon/world/enchantments.hpp"
 #include "falcon/game/game_session.hpp"
@@ -224,7 +225,7 @@ void GameSession::drawInventoryEffects(GuiGraphics& g, int left, int top, int ri
         g.blit(g.textures().get("mob_effect/" + e.id + ".png"), left + 4, y + 4, 0.0f, 0.0f, 18, 18, 18, 18);
         const int seconds = e.duration / 20;
         const std::string time = e.infinite() ? services_.language.get("effect.duration.infinite") : format("%d:%02d", seconds / 60, seconds % 60);
-        const std::uint32_t ink = consoleStyle ? 0xFF404040u : 0xFFFFFFFFu, faint = consoleStyle ? 0xFF606060u : 0xFF7F7F7Fu;
+        const std::uint32_t ink = consoleStyle ? 0xFF404040u : 0xFFFFFFFFu, faint = !consoleStyle ? 0xFF7F7F7Fu : menuColors.pack ? menuColors.faint : 0xFF606060u;
         if (named) {
             std::string name = services_.language.get("effect.minecraft." + e.id);
             if (e.amplifier >= 1 && e.amplifier <= 9) name += " " + services_.language.get("enchantment.level." + std::to_string(e.amplifier + 1));

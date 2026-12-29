@@ -96,10 +96,7 @@ const PackInfo* PackStrip::current() const {
 }
 
 const Texture2D& PackStrip::picture(const PackInfo& pack, GuiGraphics& graphics) {
-    if (!pack.icon || pack.icon->empty()) return graphics.textures().get("misc/unknown_pack.png");
-    auto it = pictures_.find(pack.id);
-    if (it == pictures_.end()) it = pictures_.emplace(pack.id, Texture2D(*pack.icon, FilterMode::Nearest)).first;
-    return it->second;
+    return pictures_.get(services_, pack.id, graphics);
 }
 
 void PackStrip::choose(int index) {

@@ -29,10 +29,12 @@ public:
         int done = 0, total = 0;
         bool cached = false;  // Done: from the card, nothing was made
         std::string error;    // Failed: why
+        bool missing = false;  // Done, on a console: a pack has no file, so its pictures are drawn as they are seen
     };
 
     // `load`: the registries (loadGameRegistries), called on the thread that makes the pictures.
-    PackIcons(std::filesystem::path folder, std::string version, std::function<void(const ResourceManager&)> load);
+    // `readyMade` (a console): nothing is made here, a pack's file is there or it is not (packIconFile, in `folder` or the data's pack_icons).
+    PackIcons(std::filesystem::path folder, std::string version, std::function<void(const ResourceManager&)> load, bool readyMade = false);
     ~PackIcons();
     PackIcons(const PackIcons&) = delete;
     PackIcons& operator=(const PackIcons&) = delete;
@@ -45,11 +47,14 @@ public:
 
 private:
     struct Job;
+    void find(Job& job, const ResourceManager& resources) const;  // (readyMade)
     void run(Job& job, const ResourceManager& resources, int size) const;
 
     std::filesystem::path folder_;
     std::string version_;
     std::function<void(const ResourceManager&)> load_;
+
+    bool readyMade_ = false;
 
     ResourceManager::PackList wanted_;  // the packs that change items, held so that none else takes their address
     int size_ = 0;

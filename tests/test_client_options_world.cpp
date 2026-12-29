@@ -208,16 +208,18 @@ void test_resource_layers() {
 
         falcon::ResourceManager resources(base / "assets");
         CHECK(resources.readText(a) == "base-a" && !resources.exists(c));
-        CHECK(resources.providers(a) == std::vector<const void*>{nullptr});
+        CHECK(resources.providers(a).empty());
 
         resources.setPacks({p1});
         CHECK(resources.readText(a) == "p1-a" && resources.readText(b) == "base-b");  // pack beats base
-        CHECK((resources.providers(a) == std::vector<const void*>{nullptr, p1.get()}));
-        CHECK((resources.providers(b) == std::vector<const void*>{nullptr}));
+        CHECK((resources.providers(a) == std::vector<const void*>{p1.get()}));
+        CHECK(resources.providers(b).empty());
 
         resources.setPacks({p1, p2});                                  // later in the list wins
         CHECK(resources.readText(a) == "zip-a" && resources.readText(c) == "zip-c");
-        CHECK((resources.readAllText(a) == std::vector<std::string>{"base-a", "p1-a", "zip-a"}));
+        std::vector<std::string> copies;
+        resources.forEachCopy(a, [&](const std::vector<unsigned char>& bytes) { copies.emplace_back(bytes.begin(), bytes.end()); });
+        CHECK((copies == std::vector<std::string>{"base-a", "p1-a", "zip-a"}));
         CHECK(resources.exists(c));
 
         resources.setPacks({p2, p1});                                  // so the order matters
@@ -283,7 +285,7 @@ void test_pack_repository_and_model() {
     CHECK((ids == std::vector<std::string>{"file/Old Pack", "high_contrast", "programmer_art", "vanilla"}));
     CHECK(repo.find("vanilla")->description == "Default look (built-in)" && repo.find("vanilla")->required);
     CHECK(repo.find("high_contrast")->description == "Contrast (built-in)");
-    const auto& icon = repo.find("file/Old Pack")->icon;  // (a large picture is held small)
+    const auto icon = repo.picture("file/Old Pack");  // (a large picture is held small)
     CHECK(icon && icon->width == 100 && icon->height == 85 && icon->rgba.size() == 100u * 85u * 4u && icon->rgba.back() == 0x80);
     CHECK(repo.find("high_contrast")->compatibility == falcon::PackCompatibility::Compatible);
     CHECK(repo.find("file/Old Pack")->compatibility == falcon::PackCompatibility::TooOld);

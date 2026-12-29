@@ -7,8 +7,6 @@
 #include "falcon/gfx/texture.hpp"
 #include "falcon/render/block_models.hpp"
 #include "falcon/render/camera.hpp"
-#include "falcon/render/far_terrain.hpp"
-#include "falcon/render/lod_renderer.hpp"
 #include "falcon/world/day_cycle.hpp"
 #include "falcon/util/free_spans.hpp"
 #include "falcon/util/priority_pool.hpp"
@@ -147,13 +145,12 @@ public:
     // decorator, with these edits put back. `skylight` false (the Nether) has no sky light at all. Main thread only; it waits for the workers to finish what they were doing.
     struct DimensionWorld {
         std::shared_ptr<const worldgen::OverworldGenerator> generator;
-        std::shared_ptr<const Decorator> decorator;  // (the Overworld's: what the LODs read the trees from)
-        std::shared_ptr<const WorldPipeline> pipeline;  // (the Overworld's: the structures the far terrain draws; null: none)
+        std::shared_ptr<const Decorator> decorator;  // (the Overworld's)
+        std::shared_ptr<const WorldPipeline> pipeline;  // (what makes the bare ground of the drafts; null: none)
         std::function<void(Chunk&, int, int, const worldgen::ChunkExtras&)> decorate;  // what finishes a chunk after its terrain (null: the decorator's)
         std::function<std::shared_ptr<Chunk>(int, int, worldgen::ChunkExtras&)> makeChunk;  // the whole chunk, in place of generator + decoration
         std::shared_ptr<WorldEdits> edits;
         bool skylight = true;
-        bool lods = false;  // levels of detail beyond the chunks (only the Overworld has them)
     };
     void enterDimension(DimensionWorld world);
     // The loaded chunks, their meshes and the work for them let go (enterDimension does it too: first, to make room for the next one).
@@ -173,8 +170,8 @@ public:
     // FALCON_LOW_MEM: the mesh buffer for this render distance, right after the renderer is made. In the first update what the session had loaded by then
     // lay in the way: 12 MB (render distance 6) missed by a hair and the world got 6.
     void reserveMeshes(int renderDistance);
-    [[nodiscard]] bool draftsOn() const { return draftsOn_ && farPipeline_ != nullptr && skylight_ && !remote_; }
-    void setFarPipeline(std::shared_ptr<const WorldPipeline> pipeline) { farPipeline_ = std::move(pipeline); }  // (before setFarTerrain)
+    [[nodiscard]] bool draftsOn() const { return draftsOn_ && draftPipeline_ != nullptr && skylight_ && !remote_; }
+    void setDraftPipeline(std::shared_ptr<const WorldPipeline> pipeline) { draftPipeline_ = std::move(pipeline); }
     // A thick fog of the dimension (the Nether: from 10 blocks to 96, whatever the render distance): blocks. Call every frame; a start beyond the end (or 0, 0) is none.
     void setEnvironmentFog(float start, float end) {
         envFogStart_ = start;
@@ -203,15 +200,8 @@ public:
         waterFogStart_ = fogStart;
         waterFogEnd_ = fogEnd;
     }
-    // Levels of detail beyond the loaded chunks (render/lod_renderer.hpp): call every frame with the options. Only a world this client generates itself has them (not a
-    // server's: its terrain is not known here).
-    void setLods(const LodSettings& settings);
-    void setFarTerrain(bool on);  // (FALCON_LOW_MEM: far_terrain.hpp, the console's LODs)
-    // How far the clouds reach on a console: 4 render distances, or as far as the far terrain when that is on and farther (the sky then matches the land).
-    [[nodiscard]] float lowMemoryCloudReach() const { return std::max(cloudReach_, far_ ? FarTerrain::radius() * 16.0f : 0.0f); }
-    [[nodiscard]] std::size_t farTerrainGridBytes() const { return far_ ? far_->gridBytes() : 0; }
-    [[nodiscard]] std::pair<int, std::size_t> farTerrainStats() const { return far_ ? std::make_pair(far_->tiles(), far_->bytes()) : std::make_pair(0, std::size_t{0}); }
-    [[nodiscard]] LodStats lodStats() const { return lod_ ? lod_->stats() : LodStats{}; }
+    // How far the clouds reach on a console: 4 render distances.
+    [[nodiscard]] float lowMemoryCloudReach() const { return cloudReach_; }
     // The Smooth Lighting option: per-corner light and ambient occlusion, or flat per-face light. Changing it re-meshes
     // everything (the light is baked into the vertices).
     void setSmoothLighting(bool on);
@@ -258,7 +248,7 @@ public:
     // Loads and unloads chunks around the player (block coordinates) for a render distance in chunks, and uploads
     // finished meshes for at most `uploadBudgetMs`.
     void update(double playerX, double playerZ, int renderDistance, double uploadBudgetMs);
-    // A zoom (the spyglass) looks far, and what is far is a LOD. While it lasts, the chunks in the cone the camera looks into, out to `reachChunks`, are generated, lit and
+    // A zoom (the spyglass) looks far. While it lasts, the chunks in the cone the camera looks into, out to `reachChunks`, are generated, lit and
     // drawn as real chunks (the ones beyond the render distance; the rest is as it was). `dirX`, `dirZ`: where the camera looks (horizontally), `halfAngleDegrees`: how wide
     // the cone is on each side. Call it every frame; a reach of 0 (or no further than the render distance) ends it, and the chunks go back to the cache.
     void setZoom(double x, double z, float dirX, float dirZ, float halfAngleDegrees, int reachChunks);
@@ -271,7 +261,7 @@ public:
         return shownDistance_ > 0 && zoomReach_ <= 0 && shownDistance_ < whole ? shownDistance_ : whole;
     }
     // The far plane of the chunks' pictures: across, the render distance (and a bit more); up and down, the farthest the world goes from the eyes. A camera at y 430 looks at chunks
-    // 360 blocks below it, which a far plane of the render distance alone cut off (with LODs on, a hole in the ground under the player).
+    // 360 blocks below it, which a far plane of the render distance alone cut off.
     [[nodiscard]] static float farPlaneFor(int radiusChunks, double cameraY);
     // 0..1: how much of the area within `radius` chunks is generated and meshed. 1 means everything is on screen.
     [[nodiscard]] float loadProgress(int radius) const;
@@ -283,7 +273,7 @@ public:
     // The latest mesh asked for of the section round a block, and whether that one (or a later one) is what is drawn by now.
     [[nodiscard]] std::uint32_t meshAsked(int x, int y, int z) const;
     [[nodiscard]] bool meshShows(int x, int y, int z, std::uint32_t asked) const;
-    // True if the chunk is currently loaded and within the active render distance (not in LOD territory).
+    // True if the chunk is currently loaded and within the active render distance.
     [[nodiscard]] bool isChunkRendered(int chunkX, int chunkZ) const;
     [[nodiscard]] bool isBlockInRenderedChunk(int x, int z) const;
     // True if the chunk is rendered and currently in the view frustum / visible to the camera.
@@ -291,6 +281,13 @@ public:
 
     // Draws the sky and the blocks. The framebuffer must be cleared (depth too); this leaves depth test on.
     void render(const Camera& camera, int framebufferWidth, int framebufferHeight, int renderDistance);
+    // Splitscreen: a second camera the chunks are made, meshed and kept round as well, told before update(). setView says which of the
+    // two render() draws next: 0 the player's, always the first of a frame, or 1.
+    // The first time it makes the grid of sections bigger (0.6 MB): false when there is no room for it.
+    bool setSecondCamera(const Camera& camera);
+    void clearSecondCamera();  // (one again)
+    void setView(int view) { view_ = view; }
+    [[nodiscard]] int view() const { return view_; }
     // Coloured lines in the world (the F3 + G chunk borders, the F3 + B hitboxes). Positions are world coordinates; `width` is in pixels (1 is a plain line, more is drawn as a strip
     // that keeps its width on the screen); `onTop` lines are not hidden by the world.
     struct DebugLine {
@@ -469,7 +466,7 @@ private:
     TerrainGenerator generator_;
     std::shared_ptr<const worldgen::OverworldGenerator> overworld_;
     std::shared_ptr<WorldEdits> edits_;            // what the player changed (see setEdits)
-    std::shared_ptr<const WorldPipeline> farPipeline_;
+    std::shared_ptr<const WorldPipeline> draftPipeline_;
     std::shared_ptr<const Decorator> decorator_;  // trees, plants and snow on the generated terrain (null without the generator)
     bool skylight_ = true;                        // false in the Nether
     std::function<void(Chunk&, int, int, const worldgen::ChunkExtras&)> decorate_;  // another dimension's decoration (see enterDimension)
@@ -477,17 +474,8 @@ private:
     [[nodiscard]] SectionNeighborhood snapshot(int chunkX, int sectionIndex, int chunkZ) const;
     std::function<std::shared_ptr<Chunk>(int, int, worldgen::ChunkExtras&)> makeChunk_;  // the whole chunk (see setChunkMaker)
     float envFogStart_ = 1.0e9f, envFogEnd_ = 2.0e9f;
-    bool lodsAllowed_ = true;
     Level level_;
-    std::unique_ptr<LodRenderer> lod_;  // (before the pool: the workers that make its tiles are joined first)
-    std::unique_ptr<FarTerrain> far_;
     bool chunksHeldBack_ = false;  // (missing chunks not asked for yet: too many jobs out; asked for in a later frame)
-    bool farWanted_ = false;  // (setFarTerrain(true) was asked: a far terrain let go for memory comes back after farBackoff_ frames)
-    int farBackoff_ = 0;
-    int farLetGo_ = 0;  // (times it was let go for memory: each wait twice the one before, 30 s to 16 min, so it stops churning a full heap)
-    void letFarTerrainGo(const char* why);
-    std::array<float, 3> fullSkyLight_{1.0f, 1.0f, 1.0f};  // the light map at full sky light and no block light (updateLightmap): the far terrain's light
-    LodSettings lodSettings_;
 
     ShaderProgram world_;
     ShaderProgram sky_;
@@ -559,7 +547,7 @@ private:
     bool newPage(std::uint32_t verts);
     void arenaGiveWay();
     void moveSection(GpuSection& s, std::uint16_t page, std::uint32_t at);
-    [[nodiscard]] int distanceTo(const SectionKey& k) const;  // squared, in sections from the camera's
+    [[nodiscard]] int distanceTo(const SectionKey& k) const;  // squared, in sections from the camera's (the nearer of two)
     void letSectionGo(const SectionKey key);
     std::uint16_t closing_ = 0;  // the page being emptied (as GpuSection::page), 0: none
     bool closingForRoom_ = false;  // memory is low: its sections may take a farther one's place; else they only go where there is room
@@ -647,6 +635,23 @@ private:
     std::atomic<bool> viewKnown_{false};
     std::atomic<int> playerChunkX_{0};
     std::atomic<int> playerChunkZ_{0};
+    // Splitscreen: the second camera, in the same world.
+    bool split_ = false;  // (there has been one: gridOwner_)
+    int view_ = 0;
+    std::atomic<bool> second_{false};  // there is one
+    std::atomic<int> secondChunkX_{0}, secondChunkZ_{0};
+    int lastSecondX_ = 1 << 30, lastSecondZ_ = 1 << 30, secondSection_ = 0;
+    Camera secondCamera_;
+    Frustum secondFrustum_{};
+    std::array<std::atomic<int>, 3> secondView_{};  // (viewSection_ of it)
+    // From the nearer of the two cameras' chunks (the player's, with one).
+    [[nodiscard]] std::array<int, 2> fromNearest(int chunkX, int chunkZ) const {
+        const std::array<int, 2> a = {chunkX - playerChunkX_.load(), chunkZ - playerChunkZ_.load()};
+        if (!second_) return a;
+        const std::array<int, 2> b = {chunkX - secondChunkX_.load(), chunkZ - secondChunkZ_.load()};
+        const auto squared = [](const std::array<int, 2>& v) { return static_cast<long long>(v[0]) * v[0] + static_cast<long long>(v[1]) * v[1]; };
+        return squared(a) <= squared(b) ? a : b;
+    }
     // Which chunks are made first: the nearest, and of those at a distance the ones the player looks at or walks toward
     // (chunkScore). The focus is the look and the walk together, on the ground (x, z); main thread only.
     [[nodiscard]] float chunkScore(int chunkX, int chunkZ) const;
@@ -699,8 +704,7 @@ private:
     std::shared_ptr<const ChunkSet> zoomGenerate_;        // and a ring of two chunks round it: generated, so that the light and the faces at the edges have their neighbours
     [[nodiscard]] bool inZoom(ChunkPos pos, bool generate) const;
     [[nodiscard]] bool drawable(int chunkX, int chunkZ) const;  // whether the chunk's sections are drawn (see the zoom)
-    // The radius squared, in chunks, of the circle round the player's chunk in which every chunk has all its meshes (the LODs are cut out of that circle and no wider: a chunk the player
-    // has just come to, which the workers have not finished, shows the LOD instead of a hole). At most `radius`; -1 when the player's own chunk is not there. Remembered for a few frames.
+    // The radius squared, in chunks, of the circle round the player's chunk in which every chunk has all its meshes (what is still missing: the drafts, the hole count). At most `radius`; -1 when the player's own chunk is not there. Remembered for a few frames.
     [[nodiscard]] int chunkCircleReady(int radius);
     [[nodiscard]] bool chunkMeshed(ChunkPos pos) const;
     bool refreshZoom(int playerChunkX, int playerChunkZ, int renderDistance);  // true when the cone changed
@@ -720,7 +724,7 @@ private:
     std::vector<VisibleSection> visible_;  // reused every frame
     std::array<double, 3> lastCameraPos_{};
     Frustum lastFrustum_{};
-    std::vector<std::pair<ChunkPos, std::uint32_t>> visibleChunks_;  // by gridIndex: the chunk last drawn there, and in which frame (visibleStamp_)
+    std::vector<std::pair<ChunkPos, std::uint32_t>> visibleChunks_;  // by plainColumn: the chunk last drawn there, and in which frame (visibleStamp_)
     std::uint32_t visibleStamp_ = 0;
     double gpuMillis_ = 0.0;
     bool gpuTiming_ = false;
@@ -732,10 +736,24 @@ private:
     // solid rock lets nothing pass), so a cave below the ground or a valley behind a hill is never drawn. A section that has not been
     // meshed yet counts as open, so nothing is ever hidden by something that is not known.
     const int gridSize_ = lowMemory_ ? 32 : 128;  // a power of two, wider than the loaded area (2 * streamRadius + 1)
-    [[nodiscard]] std::size_t gridIndex(int chunkX, int sectionY, int chunkZ) const {
-        return (static_cast<std::size_t>(chunkZ & (gridSize_ - 1)) * static_cast<std::size_t>(gridSize_) + static_cast<std::size_t>(chunkX & (gridSize_ - 1))) * kSectionCount +
-               static_cast<std::size_t>(sectionY);
+    [[nodiscard]] std::size_t plainColumn(int chunkX, int chunkZ) const {
+        return static_cast<std::size_t>(chunkZ & (gridSize_ - 1)) * static_cast<std::size_t>(gridSize_) + static_cast<std::size_t>(chunkX & (gridSize_ - 1));
     }
+    [[nodiscard]] std::size_t gridIndex(int chunkX, int sectionY, int chunkZ) {
+        std::size_t column = plainColumn(chunkX, chunkZ);
+        if (split_) column = gridColumn(column * 2, ChunkPos{chunkX, chunkZ});
+        return column * kSectionCount + static_cast<std::size_t>(sectionY);
+    }
+    // Two cameras far apart: chunks round the one and the other can fall on the same column of the wrapped grid (never two round the same one), so once
+    // there has been a second one each column has two places, and gridOwner_ says whose each is. One whose chunk both cameras have left is taken over.
+    std::vector<ChunkPos> gridOwner_;
+    [[nodiscard]] std::size_t gridColumn(std::size_t first, ChunkPos pos) {
+        if (gridOwner_[first] == pos) return first;
+        if (gridOwner_[first + 1] == pos) return first + 1;
+        return takeGridColumn(first, pos);
+    }
+    bool splitGrid();
+    std::size_t takeGridColumn(std::size_t first, ChunkPos pos);
     std::vector<const GpuSection*> gridSection_;
     std::vector<std::uint64_t> gridVisibility_;
     std::vector<std::uint32_t> gridStamp_;  // the traversal that last reached each cell
@@ -785,7 +803,7 @@ private:
     std::vector<SectionKey> changedLater_;                                                             // those waiting, the longest first
     std::vector<SectionKey> changedNow_;                                                               // those being made
     std::chrono::steady_clock::time_point changedNext_{};
-    [[nodiscard]] bool reachedRecently(const SectionKey& key) const;
+    [[nodiscard]] bool reachedRecently(const SectionKey& key);
     void collectVisibleByScan(const Camera& camera, const Frustum& frustum, float reach);
 
     // ---- Drawing the lists with a few calls (OpenGL 4.3) --------------------------------------------------------------------------

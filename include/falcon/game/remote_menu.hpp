@@ -173,19 +173,4 @@ private:
     int data_[kDataSize] = {};
 };
 
-// The powers a beacon gives (BeaconBlockEntity.BEACON_EFFECTS): four tiers, an effect's name and its number in the mob_effect registry + 1 (BeaconMenu.encodeEffect).
-struct BeaconPower {
-    const char* name;
-    int code;
-};
-inline constexpr BeaconPower kBeaconTiers[4][2] = {{{"speed", 1}, {"haste", 3}}, {{"resistance", 11}, {"jump_boost", 8}}, {{"strength", 5}, {}}, {{"regeneration", 10}, {}}};
-[[nodiscard]] inline const char* beaconPowerName(int code) {
-    for (const auto& tier : kBeaconTiers) {
-        for (const BeaconPower& p : tier) {
-            if (p.name != nullptr && p.code == code) return p.name;
-        }
-    }
-    return nullptr;
-}
-
 }  // namespace falcon

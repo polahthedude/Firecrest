@@ -78,6 +78,9 @@ public:
     // went live, so the caller can rebuild screens and release the memory the old ones used.
     [[nodiscard]] bool update();
 
+    // Main thread. No world is open: what never found the memory beside one is read now (the title's panorama).
+    void askOwed();
+
     // A request is still being loaded or swapped in.
     [[nodiscard]] bool busy() const { return latestId_.load() != settledId_; }
     [[nodiscard]] const Stats& lastStats() const { return stats_; }
@@ -86,12 +89,13 @@ private:
     struct Job;
     struct Request {
         std::uint64_t id = 0;
-        std::vector<std::string> ids;
         std::string language;          // the language to have loaded afterwards
         std::string previousLanguage;  // the one loaded when this was asked for
         ResourceManager::PackList packs;
         std::vector<std::string> textureKeys;
         std::vector<std::string> spriteKeys;
+        int again = 0;  // what did not fit the memory the last time (the packs are live by now): only that, whatever the packs say; how many times so far
+        bool font = false, words = false, sounds = false, splashes = false, panorama = false;  // and which of these are among it
         std::chrono::steady_clock::time_point requestedAt;
     };
 
@@ -100,6 +104,9 @@ private:
     [[nodiscard]] std::unique_ptr<Job> prepare(const Request& request);
     [[nodiscard]] bool stage(Job& job);   // budgeted GL uploads; true when everything is staged
     void commit(Job& job);
+    void askAgain(const Job& job);  // for what found no memory
+    void ask(Request request, int again);
+    std::unique_ptr<Request> owed_;        // what found none three times
 
     ReloadTargets targets_;
     ResourceManager::PackList serverPacks_;

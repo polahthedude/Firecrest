@@ -14,6 +14,11 @@ namespace launcher {
 namespace fs = std::filesystem;
 using json = nlohmann::json;
 
+std::string gameFolder(const fs::path& card) {
+    std::error_code ec;
+    return !fs::exists(card / "falcon", ec) && (fs::exists(card / "3ds" / "falcon", ec) || fs::exists(card / "Nintendo 3DS", ec)) ? "3ds/falcon/game" : "falcon/game";
+}
+
 namespace {
 
 constexpr const char* kApi = "https://api.modrinth.com/v2/";
@@ -45,12 +50,6 @@ std::string cardName(std::string name) {
 }
 
 bool isWorldName(const std::string& world) { return !world.empty() && world.find('/') == std::string::npos && GameFiles::isSafeRelativePath(world); }
-
-// The game's folder on a Wii's card, or on a New 3DS's.
-std::string gameFolder(const fs::path& card) {
-    std::error_code ec;
-    return !fs::exists(card / "falcon", ec) && fs::exists(card / "3ds" / "falcon", ec) ? "3ds/falcon/game" : "falcon/game";
-}
 
 std::string placeOf(const fs::path& card, PackKind kind, const std::string& world) {
     return gameFolder(card) + (kind == PackKind::Resource ? "/resourcepacks" : world.empty() ? "/datapacks" : "/saves/" + world + "/datapacks");

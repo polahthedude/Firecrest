@@ -174,17 +174,28 @@ void BlockPhysics::bigDripleafStepOn(int x, int y, int z) {
     schedule(x, y, z, 10);
 }
 
+std::pair<std::array<PhysicsPlayer, 2>, int> BlockPhysics::players() const {
+    std::pair<std::array<PhysicsPlayer, 2>, int> all{};
+    const auto one = [&] { if (all.second < 2) all.first[static_cast<std::size_t>(all.second++)] = host_.player(); };
+    if (host_.eachPlayer) host_.eachPlayer(one);
+    else one();
+    return all;
+}
+
 // FallingBlock.tick / LavaFluid.randomTick: the game picks a few blocks at random in every section of the loaded chunks near the player each tick; here the
 // only thing that needs it is lava starting fires, so those are what this looks for.
 void BlockPhysics::randomTicks() {
     if (!host_.player) return;
     if (frogspawn_ == -2) frogspawn_ = registry_.find("frogspawn") ? static_cast<int>(registry_.state(*registry_.find("frogspawn")).block) : -1;
     if (snifferEgg_ == -2) snifferEgg_ = registry_.find("sniffer_egg") ? static_cast<int>(registry_.state(*registry_.find("sniffer_egg")).block) : -1;
-    const PhysicsPlayer player = host_.player();
-    const int cx = chunkOf(blockFloor((player.box.minX + player.box.maxX) * 0.5));
-    const int cz = chunkOf(blockFloor((player.box.minZ + player.box.maxZ) * 0.5));
+    std::array<std::array<int, 2>, 2> centres{};
+    const auto [who, count] = players();
+    for (std::size_t p = 0; p < static_cast<std::size_t>(count); ++p) centres[p] = {chunkOf(blockFloor((who[p].box.minX + who[p].box.maxX) * 0.5)), chunkOf(blockFloor((who[p].box.minZ + who[p].box.maxZ) * 0.5))};
+    for (std::size_t p = 0; p < static_cast<std::size_t>(count); ++p) {
+    const auto [cx, cz] = centres[p];
     for (int dz = -kRandomTickChunks; dz <= kRandomTickChunks; ++dz) {
         for (int dx = -kRandomTickChunks; dx <= kRandomTickChunks; ++dx) {
+            if (p == 1 && std::abs(cx + dx - centres[0][0]) <= kRandomTickChunks && std::abs(cz + dz - centres[0][1]) <= kRandomTickChunks) continue;  // (had its turn round the first)
             const Chunk* chunk = level_.chunk({cx + dx, cz + dz});
             if (chunk == nullptr) continue;
             for (int s = 0; s < kSectionCount; ++s) {
@@ -209,6 +220,7 @@ void BlockPhysics::randomTicks() {
                 }
             }
         }
+    }
     }
 }
 
@@ -585,9 +597,12 @@ void BlockPhysics::fireTick(int x, int y, int z) {
     schedule(x, y, z, 30 + nextInt(10));
     if (fireSpreadRadius_ == 0) return;  // the game rule fire_spread_radius_around_player: no fire ticks at all
     if (fireSpreadRadius_ > 0 && host_.player) {  // ... and none far from the player
-        const PhysicsPlayer player = host_.player();
-        const double dx = x + 0.5 - (player.box.minX + player.box.maxX) * 0.5, dz = z + 0.5 - (player.box.minZ + player.box.maxZ) * 0.5;
-        if (dx * dx + dz * dz > static_cast<double>(fireSpreadRadius_) * fireSpreadRadius_) return;
+        const auto [who, count] = players();
+        const auto near = [&](const PhysicsPlayer& player) {
+            const double dx = x + 0.5 - (player.box.minX + player.box.maxX) * 0.5, dz = z + 0.5 - (player.box.minZ + player.box.maxZ) * 0.5;
+            return dx * dx + dz * dz <= static_cast<double>(fireSpreadRadius_) * fireSpreadRadius_;
+        };
+        if (std::none_of(who.begin(), who.begin() + count, near)) return;
     }
     if (!fireCanSurvive(state, x, y, z, at)) {
         host_.setBlock(x, y, z, Block::Air);
@@ -842,8 +857,11 @@ void BlockPhysics::explode(double cx, double cy, double cz, float radius, bool b
         impact = static_cast<float>((1.0 - dist) * seen);
         return true;
     };
-    // The player.
-    if (host_.player) {
+    // (What lies there now is what the blast can destroy: whatever the player and the mobs it kills drop comes after. ServerExplosion.hurtEntities
+    // asks for its entities once, before it hurts any. A player killed by a creeper lost everything they carried.)
+    const std::size_t lying = items_.items().size();
+    // The player, or each of two.
+    const auto reach = [&] {
         const PhysicsPlayer p = host_.player();
         double dx, dy, dz;
         float impact;
@@ -853,10 +871,13 @@ void BlockPhysics::explode(double cx, double cy, double cz, float radius, bool b
             if (host_.hurtPlayer && !(host_.shieldBlocks && host_.shieldBlocks(cx, cz, damage))) host_.hurtPlayer(damage);
             if (host_.pushPlayer) host_.pushPlayer(dx * impact, dy * impact, dz * impact);
         }
-    }
+    };
+    if (host_.player && host_.eachPlayer) host_.eachPlayer(reach);
+    else if (host_.player) reach();
     if (host_.hurtEntities) host_.hurtEntities(cx, cy, cz, radius, [&](const Aabb& box) { return seenPercent(cx, cy, cz, box); });
     // Dropped items (a blow of 5 destroys them: their health) and other TNT (thrown about).
-    for (ItemEntity& item : items_.items()) {
+    for (std::size_t i = 0; i < std::min(lying, items_.items().size()); ++i) {
+        ItemEntity& item = items_.items()[i];
         double dx, dy, dz;
         float impact;
         if (item.stack.isEmpty() || !affect(item.x, item.y, item.z, item.y + 0.2125, Aabb{item.x - 0.125, item.y, item.z - 0.125, item.x + 0.125, item.y + 0.25, item.z + 0.125}, dx, dy, dz, impact)) continue;

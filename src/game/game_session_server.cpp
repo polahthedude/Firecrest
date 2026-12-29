@@ -3,6 +3,7 @@
 // the scoreboard, the boss bars and the border.
 #include "game_session_internal.hpp"
 
+#include "falcon/util/slow_part.hpp"
 #include "falcon/text/styled_text.hpp"
 #include "falcon/util/console.hpp"
 #include "falcon/util/log.hpp"
@@ -635,24 +636,62 @@ void GameSession::wantHeadSkins() {
 }
 
 void GameSession::resourcesReloaded() {
-    if (models_.reload(resources_)) {
+    packSteps_ = 1 | 2 | 8 | 16 | 32;
+    oldModelsAt_ = {};
+    packStepsAt_ = {};
+    finishPackChange();
+}
+
+// Each step by itself: one that finds no memory (the Wii, near its limit: it ended the game) leaves the others their turn and comes again.
+void GameSession::finishPackChange() {
+    if (packSteps_ == 0 || std::chrono::steady_clock::now() < packStepsAt_) return;
+    SlowSteps steps;
+    const auto step = [&](unsigned bit, const char* name, const auto& work) {
+        if ((packSteps_ & bit) == 0) return;
+        try {
+            work();
+            packSteps_ &= ~bit;
+        } catch (const std::bad_alloc&) {
+            log::line("%s: no memory, once more in a second", name);
+        }
+        steps.done(name);
+    };
+    step(1, "packs: pictures let go", [&] {
+        mapSprites_.clear();
+        fontSheet_ = {};
+        for (auto& [id, picture] : mapPictures_) picture.stale = true;
+        if (mobs_) mobs_->letGo();
+        hand_.reload();
+        itemIcons_.reload();
+        particles_.reloadPictures();
+    });
+    step(2, "packs: block models", [&] {
+        if (!models_.reload(resources_)) return;
+        packSteps_ |= 4;
+    });
+    step(4, "packs: chunks", [&] {
         models_.setBiomes(serverBiomes_ ? serverBiomes_.get() : overworld_ ? &overworld_->biomes() : flatWorld_.registry.get());  // (a pack's colour maps)
         renderer_.reloadChunks();
+    });
+    step(8, "packs: the sky", [&] { renderer_.reloadSkyPictures(); });  // (the sun, moon and End sky: read once and kept)
+    step(16, "packs: the player", [&] {
+        std::string error;
+        if (auto fresh = PlayerBodyRenderer::create(resources_, resources_.dataRoot(), error, models_.cardReader())) body_ = std::move(fresh);
+    });
+    packStepsAt_ = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    if (packSteps_ == 32) {  // (all but this one: the models from before, once no chunk can still be in the making with them)
+        if (oldModelsAt_ == std::chrono::steady_clock::time_point{}) oldModelsAt_ = packStepsAt_ + std::chrono::seconds(30);
+        else if (packStepsAt_ > oldModelsAt_) models_.dropRetired(), packSteps_ = 0;
     }
-    // What was read once and kept: the sun, moon and End sky, the weather's and the beams' pictures, a map's own.
-    renderer_.reloadSkyPictures();
-    particles_.reloadPictures();
+}
+
+void GameSession::makeRoomForPacks() {
     mapSprites_.clear();
-    fontSheet_ = {};
-    for (auto& [id, picture] : mapPictures_) picture.stale = true;
-#ifdef FALCON_CONSOLE
-    body_.reset(), mobs_.reset();  // (not the room for both the old pictures and the new)
-#endif
-    itemIcons_.reload();
+    if (mobs_) mobs_->letGo();
     hand_.reload();
-    std::string error;
-    if (auto fresh = PlayerBodyRenderer::create(resources_, resources_.dataRoot(), error, models_.cardReader())) body_ = std::move(fresh);
-    if (auto fresh = MobRenderer::create(resources_, resources_.dataRoot(), error, models_.cardReader())) mobs_ = std::move(fresh);
+    itemIcons_.reload();
+    particles_.reloadPictures();
+    services_.sounds.letGo();
 }
 
 void GameSession::drawWornHead(const ItemStack& worn, const BodyHands& body, int sky, int block, const Matrix4f* viewProj) {

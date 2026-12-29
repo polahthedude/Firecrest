@@ -1,4 +1,5 @@
 #include "falcon/assets/data_packs.hpp"
+#include "falcon/assets/file_bundle.hpp"
 #include "falcon/game/advancements.hpp"
 
 #include <nlohmann/json.hpp>
@@ -289,9 +290,8 @@ std::string AdvancementDef::descriptionKey() const { return languageKey(id) + ".
 
 std::shared_ptr<const AdvancementTree> AdvancementTree::load(const std::filesystem::path& dataDir) {
     auto tree = std::make_shared<AdvancementTree>();
-    std::error_code ec;
     // (The data folder is the one that holds the namespace folder, or the one that holds data/.)
-    const std::filesystem::path base = std::filesystem::is_directory(dataDir / "minecraft" / "advancement", ec) ? dataDir : dataDir / "data";
+    const std::filesystem::path base = bundle::isFolder(dataDir / "minecraft" / "advancement") ? dataDir : dataDir / "data";
     const std::filesystem::path root = base / "minecraft" / "advancement";
     // The game's five tabs, then what the world's data packs add anywhere else.
     std::vector<std::pair<std::filesystem::path, const char*>> files;

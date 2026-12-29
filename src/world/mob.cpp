@@ -197,7 +197,7 @@ const std::vector<MobSpecies>& makeSpecies() {
         {"snow_golem", MobKind::Neutral, 4.0f, 0.2f, 0.0f, 16.0f, kMobHurtByWater, 0, {{{"snowball", 0, 15, 1.0f}}}},
         // Copper golem: a passive stroller that carries items between chests (copperGolem; see there); it weathers and at last turns into a statue
         // (tickMob). ponytail: no head spin, no eye layer, the unaffected one's sounds at every stage, no buttons (Horizon has none), no drops; health 10 and speed 0.2 are vanilla's from memory.
-        {"copper_golem", MobKind::Passive, 10.0f, 0.2f, 0.0f, 16.0f, 0, 0, {{}}},
+        {"copper_golem", MobKind::Passive, 12.0f, 0.2f, 0.0f, 16.0f, 0, 0, {{}}},
         // Slime / MagmaCube: health and size are set by its size (Mobs::setSlimeSize); a magma cube is fire-proof, hops higher, and hurts
         // at every size. ponytail: drops by size (slime balls from the smallest, magma cream from the bigger) are Falcon's simple table.
         {"slime", MobKind::Hostile, 1.0f, 0.3f, 0.0f, 16.0f, kMobSlime, 1, {{{"slime_ball", 0, 2, 1.0f}}}},
@@ -805,7 +805,7 @@ namespace {
 bool horseKind(std::string_view id) {
     return id == "horse" || id == "donkey" || id == "mule" || id == "llama" || id == "trader_llama" || id == "skeleton_horse" || id == "zombie_horse" || camelKind(id);
 }
-constexpr std::uint32_t kThings = kMobCart | kMobBoat | kMobCushion | kMobCrystal | kMobFangs | kMobStand;
+constexpr std::uint32_t kThings = kMobThings;
 bool living(const Mob& m) { return (m.species->traits & kThings) == 0 && std::string_view(m.species->id) != "leash_knot"; }
 PushKind pushKindOf(const MobSpecies& s) {
     const std::string_view id = s.id;
@@ -837,7 +837,7 @@ int Mobs::playerRoot() {
     return v != nullptr ? rootOf(*v) : -1;
 }
 
-bool Mobs::ridden(const Mob& m) const { return m.passenger != 0 || m.passenger2 != 0 || (now_ != nullptr && now_->mount == m.id); }
+bool Mobs::ridden(const Mob& m) const { return m.passenger != 0 || m.passenger2 != 0 || (now_ != nullptr && now_->mount == m.id) || (second_ != nullptr && second_->mount == m.id); }
 
 // Entity.isPushable
 bool Mobs::pushable(const Mob& m) const {
@@ -1240,6 +1240,7 @@ bool Mobs::hurt(int id, float amount, double fromX, double fromZ, float knockbac
     }
     if (m->shoulder != 0) return false;  // (a parrot on the player's shoulder is not in the world)
     if (std::string_view(m->species->id) == "shulker" && m->health - amount < m->species->health / 2.0f && randomInt(4) == 0) m->teleportOwed = true;  // (Shulker.hurtServer)  // (it cannot be hurt coming up or going down)
+    if (byPlayer && !m->tamed) m->seat = static_cast<std::uint8_t>(seat);
     if (byPlayer || byMob != 0) m->lastHurtBy = byPlayer ? -1 : byMob, m->lastHurtByAge = m->age;
     if (byPlayer && (std::string_view(m->species->id) == "piglin" || std::string_view(m->species->id) == "piglin_brute")) {
         // PiglinAi.wasHurtBy / broadcastAngerTarget: angry at the player 600 ticks, and so are the adult piglins within 16; admiring stops
@@ -1378,7 +1379,7 @@ bool Mobs::hurt(int id, float amount, double fromX, double fromZ, float knockbac
             if (pandaGene(*m) == "aggressive") {
                 for (Mob& other : mobs_) {
                     if (&other != m && other.species == m->species && pandaGene(other) == "aggressive" && std::abs(other.x - m->x) < 16.0 && std::abs(other.z - m->z) < 16.0 && std::abs(other.y - m->y) < 10.0)
-                        other.angry = 600 + randomInt(400), other.target = 1;
+                        other.angry = 600 + randomInt(400), other.target = 1, other.seat = m->seat;
                 }
             }
         }
@@ -1406,7 +1407,7 @@ bool Mobs::hurt(int id, float amount, double fromX, double fromZ, float knockbac
             // Zombie's HurtByTargetGoal.setAlertOthers: the others of its kind within its follow range (10 up and down) with no target join in
             const double r = static_cast<double>(m->species->follow);
             for (Mob& other : mobs_) {
-                if (&other != m && !other.dead() && other.species == m->species && other.target == 0 && std::abs(other.x - m->x) < r && std::abs(other.z - m->z) < r && std::abs(other.y - m->y) < 10.0) other.target = 1;
+                if (&other != m && !other.dead() && other.species == m->species && other.target == 0 && std::abs(other.x - m->x) < r && std::abs(other.z - m->z) < r && std::abs(other.y - m->y) < 10.0) other.target = 1, other.seat = m->seat;
             }
         }
         if ((m->species->traits & (kMobAngryWhenHurt | kMobAngryWhenLookedAt | kMobNeutralInDaylight)) != 0 && byPlayer) m->angry = 600 + randomInt(400);
@@ -1414,7 +1415,7 @@ bool Mobs::hurt(int id, float amount, double fromX, double fromZ, float knockbac
             for (Mob& other : mobs_) {
                 if (&other != m && other.species == m->species && std::abs(other.x - m->x) < 16.0 && std::abs(other.z - m->z) < 16.0 && std::abs(other.y - m->y) < 10.0) {
                     other.angry = 600 + randomInt(400);
-                    other.target = 1;
+                    other.target = 1, other.seat = m->seat;
                 }
             }
         }
@@ -7477,6 +7478,7 @@ void Mobs::shoot(Projectile::Kind kind, double x, double y, double z, double vx,
     p.vz = vz;
     p.damage = damage;
     p.ownerId = ownerId;
+    p.seat = static_cast<std::uint8_t>(seat);
     p.yaw = p.yawO = static_cast<float>(std::atan2(vx, vz) * 180.0 / 3.14159265358979);
     p.pitch = p.pitchO = static_cast<float>(std::atan2(vy, std::sqrt(vx * vx + vz * vz)) * 180.0 / 3.14159265358979);
     shots_.push_back(p);
@@ -7763,12 +7765,16 @@ void Mobs::tickClouds(const MobTick& in) {
             potionOnMob(id, c.potion, 0.25, 0.5, false, false);
             c.radius -= 0.5f;
         }
-        if (!touched(-1) && inside(in.player[0], in.player[1], in.player[2], static_cast<double>(in.playerHeight))) {
-            c.victims.emplace_back(-1, static_cast<int>(cloudTicks_ + 20));
+        for (int who = 0; who < (second_ != nullptr ? 2 : 1); ++who) {
+            const MobTick& they = who == 0 ? in : *second_;
+            if (touched(-1 - who) || !inside(they.player[0], they.player[1], they.player[2], static_cast<double>(they.playerHeight))) continue;
+            if (second_ != nullptr) turnTo(who);
+            c.victims.emplace_back(-1 - who, static_cast<int>(cloudTicks_ + 20));
             if (host_.potionOnPlayer) host_.potionOnPlayer(c.potion, 0.25f, 0.5f);
             c.radius -= 0.5f;
         }
     }
+    if (second_ != nullptr) turnTo(0);
     std::erase_if(clouds_, [](const EffectCloud& c) { return c.radius <= 0.5f || c.age >= EffectCloud::kWait + EffectCloud::kDuration; });
 }
 
@@ -7788,13 +7794,20 @@ void hurtingInertia(double& vx, double& vy, double& vz, bool inWater, double ine
     vz *= keep;
 }
 
-void Mobs::tickShots(const MobTick& in) {
-    const Level& level = *in.level;
+void Mobs::tickShots(const MobTick& first) {
+    const Level& level = *first.level;
     struct Clear {  // (no shot is in flight once the round is over)
         Mobs& mobs;
-        ~Clear() { mobs.shooter_ = 0, mobs.shotCause_ = nullptr, mobs.shot_ = nullptr; }
+        ~Clear() { mobs.turnTo(0), mobs.shooter_ = 0, mobs.shotCause_ = nullptr, mobs.shot_ = nullptr; }
     } const clear{*this};
     for (Projectile& p : shots_) {
+        int who = 0;  // (a player's own shot is theirs, another may hit the nearer. ponytail: so no player's shot hits the other one)
+        if (second_ != nullptr) {
+            const auto far = [&p](const MobTick& t) { return (t.player[0] - p.x) * (t.player[0] - p.x) + (t.player[1] - p.y) * (t.player[1] - p.y) + (t.player[2] - p.z) * (t.player[2] - p.z) + (t.playerThere ? 0.0 : 1.0e9); };
+            who = p.ownerId == -1 ? p.seat : far(*second_) < far(first) ? 1 : 0;
+            turnTo(who);
+        }
+        const MobTick& in = who == 0 ? first : *second_;
         shooter_ = p.ownerId > 0 ? p.ownerId : 0;
         shot_ = &p;
         shotCause_ = p.kind == Projectile::Kind::Arrow ? (!p.item.isEmpty() && p.item.type().name == "trident" ? "trident" : "arrow") : p.kind == Projectile::Kind::SmallFireball ? "fireball" : p.kind == Projectile::Kind::WitherSkull ? "witherSkull"
@@ -8370,18 +8383,48 @@ void Mobs::morningGifts(const Level& level) {
     }
 }
 
-void Mobs::tick(const MobTick& in) {
+// Splitscreen: whom each mob has to do with. The one who rides it, owns it or leads it; the one it is after while they are there; else the nearer.
+void Mobs::chooseSeats(const MobTick& first, const MobTick& second) {
+    const auto far = [](const Mob& m, const MobTick& p) {
+        const double dx = m.x - p.player[0], dy = m.y - p.player[1], dz = m.z - p.player[2];
+        return dx * dx + dy * dy + dz * dz + (p.playerThere ? 0.0 : 1.0e9);
+    };
+    for (Mob& m : mobs_) {
+        if (first.mount == m.id || first.trading == m.id) { m.seat = 0; continue; }
+        if (second.mount == m.id || second.trading == m.id) { m.seat = 1; continue; }
+        if (m.tamed || m.leash == 1) continue;
+        const MobTick& now = m.seat == 0 ? first : second;
+        if ((m.target != 0 || m.angry > 0) && now.playerTargetable && far(m, now) < 40.0 * 40.0) continue;
+        m.seat = far(m, second) < far(m, first) ? 1 : 0;
+    }
+}
+
+void Mobs::tick(const MobTick& in, const MobTick* second) {
     if (in.level == nullptr) return;
     difficulty_ = in.difficulty;
     griefing_ = in.mobGriefing;
     universalAnger_ = in.universalAnger;
     maxCramming_ = in.maxCramming;
     dayTime_ = in.dayTime;
-    playerAt_ = in.player;
-    aim_ = {in.player[0], in.playerEyeY, in.player[2], in.playerLook[0], in.playerLook[1], in.playerLook[2], in.player[1]};
+    const auto from = [this](const MobTick& who) {
+        playerAt_ = who.player;
+        aim_ = {who.player[0], who.playerEyeY, who.player[2], who.playerLook[0], who.playerLook[1], who.playerLook[2], who.player[1]};
+        now_ = &who;
+    };
+    from(in);
+    struct Both {  // (whatever is thrown in between)
+        Mobs& mobs;
+        ~Both() { mobs.first_ = mobs.second_ = nullptr; }
+    } const both{*this};
+    first_ = &in, second_ = second;
+    std::vector<std::uint8_t> whose;  // (chosen before any has its turn: each has one)
+    if (second != nullptr) {
+        chooseSeats(in, *second);
+        whose.reserve(mobs_.size());
+        for (const Mob& m : mobs_) whose.push_back(m.seat);
+    }
     ++tickCount_;
     pathBudget_ = 3;
-    now_ = &in;
     spots_.clear();
     solid_.clear();
     const auto spotOf = [](const Mob& m) { return Spot{static_cast<float>(m.x), static_cast<float>(m.z), (m.size > 0 || m.peek > 0.0f ? 1.0f : 0.05f) + m.width / 2.0f}; };
@@ -8392,7 +8435,12 @@ void Mobs::tick(const MobTick& in) {
     }
     {
     const SlowPart slow("mobs: each");
+    const MobTick& everyone = in;
+    for (int turn = 0; turn < (second != nullptr ? 2 : 1); ++turn) {
+    const MobTick& in = turn == 0 ? everyone : *second;  // (one player's mobs after the other's: the session changes seats twice a tick, not for every mob)
+    if (second != nullptr) from(in), turnTo(turn);
     for (std::size_t i = 0; i < spots_.size() && i < mobs_.size(); ++i) {
+        if (!whose.empty() && whose[i] != turn) continue;
         Mob& m = mobs_[i];
         const int mcx = chunkOf(fl(m.x));
         const int mcz = chunkOf(fl(m.z));
@@ -8412,6 +8460,8 @@ void Mobs::tick(const MobTick& in) {
         attacker_ = 0;
     }
     }
+    if (second != nullptr) from(in), turnTo(0);
+    }
     for (Mob& r : mobs_) {  // a rider sits on its mount (Entity.positionRider), or is off when either is gone
         if (r.vehicle == 0) continue;
         Mob* v = find(r.vehicle);
@@ -8428,7 +8478,7 @@ void Mobs::tick(const MobTick& in) {
         r.z = v->z;
         if (const double ahead = seatAhead(*v), yaw = static_cast<double>(v->yaw) / static_cast<double>(kDegrees); ahead != 0.0) r.x -= std::sin(yaw) * ahead, r.z += std::cos(yaw) * ahead;
         if (v->boat) {  // (behind the player when they paddle it)
-            const bool behind = in.mount == v->id;
+            const bool behind = in.mount == v->id || (second_ != nullptr && second_->mount == v->id);
             const auto at = v->boat->seat(mount.find("raft") != std::string_view::npos, behind || second ? 1 : 0, behind || v->passenger2 != 0 ? 2 : 1);
             r.x = at[0], r.z = at[2];
         } else if (camelKind(mount)) {  // (Camel.getPassengerAttachmentPoint: the first over its forelegs, the second behind the hump)
@@ -8439,6 +8489,11 @@ void Mobs::tick(const MobTick& in) {
         r.fallDistance = 0.0;
     }
     std::optional<SlowPart> rest(std::in_place, "mobs: crowds, shots, going");
+    if (second != nullptr) {
+        now_ = second;
+        pushFromPlayer();
+        now_ = &in;
+    }
     pushFromPlayer();
     now_ = nullptr;
     rollCubes(in);
@@ -8468,8 +8523,9 @@ void Mobs::tick(const MobTick& in) {
         mobs_.erase(std::remove_if(mobs_.begin(), mobs_.end(), [](const Mob& m) { return m.species->kind == MobKind::Hostile; }), mobs_.end());
     }
     rest.reset();
-    { const SlowPart slow("mobs: spawning"); naturalSpawning(in); }
-    { const SlowPart slow("mobs: chunks' own"); populateChunks(in); }
+    // ponytail: round each player by turns, so what comes by itself is at half the pace round either when they are far apart.
+    { const SlowPart slow("mobs: spawning"); naturalSpawning(second != nullptr && tickCount_ % 2 != 0 ? *second : in); }
+    { const SlowPart slow("mobs: chunks' own"); populateChunks(second != nullptr && tickCount_ / 10 % 2 != 0 ? *second : in); }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -8531,6 +8587,12 @@ NbtTag Mobs::listToNbt(const std::vector<const Mob*>& mobs) {
             t.put("uuid", NbtTag::ofInteger(NbtTag::Type::Long, static_cast<std::int64_t>(m.uuid)));
             if (!m.customName.empty()) t.put("name", NbtTag::ofString(m.customName)).put("nameVisible", NbtTag::ofBool(m.customNameVisible));
             if (m.noAi) t.put("noAi", NbtTag::ofBool(true));
+            if (!m.origin.empty()) {
+                NbtTag packed;
+                packed.type = NbtTag::Type::ByteArray;
+                packed.numbers.assign(m.origin.begin(), m.origin.end());
+                t.put("origin", std::move(packed));
+            }
             if (!m.tags.empty()) {
                 std::vector<NbtTag> tags;
                 for (const std::string& tag : m.tags) tags.push_back(NbtTag::ofString(tag));
@@ -8684,7 +8746,7 @@ NbtTag Mobs::toNbt() const {
     root.put("populated", std::move(chunks));
     NbtTag placed;
     placed.type = NbtTag::Type::IntArray;
-    for (const auto& c : placed_) placed.numbers.insert(placed.numbers.end(), {c[0], c[1], c[2]});
+    for (const auto& c : placed_) placed.numbers.append({c[0], c[1], c[2]});
     root.put("placed", std::move(placed));
     return root;
 }
@@ -8755,6 +8817,8 @@ std::vector<int> Mobs::loadList(const NbtTag& list) {
             m->customName = t.getString("name");
             m->customNameVisible = t.getBool("nameVisible");
             m->noAi = t.getBool("noAi");
+            if (const NbtTag* packed = t.get("origin"))
+                for (const std::int64_t b : packed->numbers) m->origin.push_back(static_cast<char>(b));
             if (const NbtTag* tags = t.get("Tags")) {
                 for (const NbtTag& tag : tags->items) m->tags.push_back(tag.text);
             }
@@ -9622,6 +9686,7 @@ int Mobs::interact(int id, const std::string& held, bool sneaking) {
     }
     if (m != nullptr && !m->dead() && held == "lead" && leashable(*m)) {  // LeadItem / Mob.interact: held by the player now
         m->leash = 1;
+        m->seat = static_cast<std::uint8_t>(seat);
         m->persistent = true;
         if (host_.sound) host_.sound("item.lead.tied", m->x, m->y, m->z, 1.0f, 1.0f, false);
         return 1;
@@ -9648,6 +9713,7 @@ int Mobs::interact(int id, const std::string& held, bool sneaking) {
         }
         if (food && !m->tamed) {
             m->tamed = randomInt(3) == 0;
+            m->seat = static_cast<std::uint8_t>(seat);
             if (m->tamed) m->angry = m->targetMob = 0, tell("tame_animal", *m);
             if (host_.mobParticles) host_.mobParticles(m->tamed ? "heart" : "smoke", *m, 7);
             return fed();
@@ -9810,7 +9876,7 @@ int Mobs::interact(int id, const std::string& held, bool sneaking) {
         if (!m->tamed && seeds) {
             if (host_.sound) host_.sound("entity.parrot.eat", m->x, m->y, m->z, 1.0f, 1.0f + (random() - random()) * 0.2f, false);
             if (randomInt(10) == 0) {
-                m->tamed = true;
+                m->tamed = true, m->seat = static_cast<std::uint8_t>(seat);
                 tell("tame_animal", *m);
                 m->sitting = true;
                 m->persistent = true;
@@ -9829,7 +9895,7 @@ int Mobs::interact(int id, const std::string& held, bool sneaking) {
         if (!m->tamed) {
             if (!food || m->angry > 0 || m->growth < 0) return 0;
             if (randomInt(3) == 0) {  // tamed one time in three: it sits, and a wolf's health becomes 40
-                m->tamed = true;
+                m->tamed = true, m->seat = static_cast<std::uint8_t>(seat);
                 tell("tame_animal", *m);
                 m->sitting = true;
                 m->persistent = true;

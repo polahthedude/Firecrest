@@ -100,7 +100,7 @@ constexpr const char* kHandheldTips[] = {
     "Press %c to craft from what you carry.",
     "Press %v to change the camera view.",
     "Tap a slot on the lower screen to hold that item.",
-    "Every button can be changed: Help & Options, Button Mapping.",
+    "Every button can be changed: Options, Controls, Button Mapping.",
 };
 constexpr const char* kStandardTips[] = {
     "Point near the edge of the screen to turn.",

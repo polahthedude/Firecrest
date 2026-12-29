@@ -83,6 +83,7 @@ public:
     // each decoded sound whose file the new packs change, so the next play loads the new one.
     // Sounds already playing finish as they are.
     void reloadResources(std::optional<SoundRegistry> registry, const ResourceManager& next);
+    void letGo() { cache_.clear(), cacheBytes_ = 0; }  // the decoded sounds, for the room (what plays goes on)
 
     // Decoded sound effects are kept for the next play, up to this many bytes (64 MB; 4 MB with FALCON_LOW_MEM); past it the ones
     // played longest ago are let go. A sound bigger than a quarter of the budget is never kept, it is decoded again each time it

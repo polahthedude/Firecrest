@@ -1,6 +1,7 @@
 #include "falcon/packs/pack_repository.hpp"
 
 #include "falcon/assets/zip_archive.hpp"
+#include "falcon/render/icon_cache.hpp"
 #include "falcon/util/text_util.hpp"
 
 #include <nlohmann/json.hpp>
@@ -8,6 +9,7 @@
 #include <algorithm>
 #include <fstream>
 #include <iterator>
+#include <new>
 #include <system_error>
 
 namespace falcon {
@@ -106,7 +108,6 @@ PackRepository PackRepository::load(const Language& language, const fs::path& as
         p.descriptionColor = kBuiltInDescriptionColor;
         p.required = true;
         p.builtIn = true;
-        p.icon = readIcon(readFileBytes(assetsRoot.parent_path() / "pack.png"));
         repo.packs_.emplace(p.id, std::move(p));
     }
 
@@ -122,7 +123,7 @@ PackRepository PackRepository::load(const Language& language, const fs::path& as
         p.descriptionColor = kBuiltInDescriptionColor;
         p.builtIn = true;
         p.compatibility = mcmeta ? checkFormat(*mcmeta) : PackCompatibility::Broken;
-        p.icon = readIcon(zip->read("pack.png"));
+        p.stamp = zip->stamp();
         repo.packs_.emplace(p.id, std::move(p));
     }
 
@@ -137,13 +138,20 @@ std::vector<fs::path> PackRepository::packDirectories() const {
 }
 
 // Packs the player dropped into the pack folders: folders and .zip files.
-void PackRepository::scanFolders() {
+void PackRepository::scanFolders(const std::map<std::string, PackInfo>& before) {
     std::error_code ec;
     for (const fs::path& directory : packDirectories()) {
         for (fs::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec)) {
             const fs::path path = it->path();
             const std::string name = path.filename().string();
             if (packs_.count("file/" + name) != 0) continue;  // (the same name in an earlier folder wins)
+            std::error_code none;
+            const bool folder = it->is_directory(none);
+            const std::string seen = folder ? std::string() : std::to_string(it->file_size(none)) + "|" + std::to_string(writtenSecond(path));
+            if (const auto known = before.find("file/" + name); known != before.end() && !folder && known->second.path == path && known->second.seen == seen) {
+                packs_.emplace(known->first, known->second);  // (as it was: a pack's list of files is big, and slow to read on a console)
+                continue;
+            }
             PackInfo p;
             p.id = "file/" + name;
             p.title = name;
@@ -151,21 +159,16 @@ void PackRepository::scanFolders() {
             p.path = path;
 
             std::optional<std::string> mcmeta;
-            std::optional<std::vector<unsigned char>> icon;
-            if (it->is_directory(ec)) {
+            if (folder) {
                 mcmeta = readFileText(path / "pack.mcmeta");
-                icon = readFileBytes(path / "pack.png");
             } else if (path.extension() == ".zip" || path.extension() == ".ZIP") {
-                if (const auto zip = ZipArchive::open(path)) {
-                    mcmeta = zip->readText("pack.mcmeta");
-                    icon = zip->read("pack.png");
-                }
+                p.seen = seen;
+                if (const auto zip = ZipArchive::open(path)) mcmeta = zip->readText("pack.mcmeta"), p.stamp = zip->stamp();
             } else {
                 continue;  // not a pack
             }
             p.description = mcmeta ? readDescription(*mcmeta) : std::string();
             p.compatibility = mcmeta ? checkFormat(*mcmeta) : PackCompatibility::Broken;
-            p.icon = readIcon(icon);
             packs_.emplace(p.id, std::move(p));
         }
         ec.clear();
@@ -173,6 +176,7 @@ void PackRepository::scanFolders() {
 }
 
 bool PackRepository::refresh() {
+    const std::map<std::string, PackInfo> known = packs_;
     std::map<std::string, std::pair<std::filesystem::path, std::string>> before;
     for (const auto& [id, info] : packs_) {
         if (id.rfind("file/", 0) == 0) before[id] = {info.path, info.description};
@@ -180,12 +184,31 @@ bool PackRepository::refresh() {
     for (auto it = packs_.begin(); it != packs_.end();) {
         it = it->first.rfind("file/", 0) == 0 ? packs_.erase(it) : std::next(it);
     }
-    scanFolders();
+    scanFolders(known);
     std::map<std::string, std::pair<std::filesystem::path, std::string>> after;
     for (const auto& [id, info] : packs_) {
         if (id.rfind("file/", 0) == 0) after[id] = {info.path, info.description};
     }
     return before != after;
+}
+
+std::optional<Image> PackRepository::picture(const std::string& id, const std::vector<fs::path>& made) const {
+    const PackInfo* info = find(id);
+    if (info == nullptr) return std::nullopt;
+    try {
+        for (const fs::path& folder : made) {
+            if (info->stamp.empty()) break;
+            Image image;
+            if (const auto file = IconFile::open(folder / packIconFile(info->stamp)); file && file->read(kPackPictureKey, image)) return image;
+        }
+        if (id == "vanilla") return readIcon(readFileBytes(assetsRoot_.parent_path() / "pack.png"));
+        const fs::path path = info->builtIn ? assetsRoot_ / "minecraft" / "resourcepacks" / (id + ".zip") : info->path;
+        if (std::error_code ec; fs::is_directory(path, ec)) return readIcon(readFileBytes(path / "pack.png"));
+        const auto zip = ZipArchive::open(path);
+        return zip ? readIcon(zip->read("pack.png")) : std::nullopt;
+    } catch (const std::bad_alloc&) {  // (a Wii in a world: the screen did not open for want of it)
+        return std::nullopt;
+    }
 }
 
 std::shared_ptr<const ResourceSource> PackRepository::openSource(const std::string& id) const {

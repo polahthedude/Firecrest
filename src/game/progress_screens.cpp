@@ -382,23 +382,30 @@ void WorldOptionsScreen::addHostOptions(GameSession& session) {
         session.setAllowCommands(on);
         relayout();
     }));
-    static constexpr const char* kFire = "fire_spread_radius_around_player";  // (0 is off)
-    add(makeToggle("Fire Spreads", session.gameRuleValue(kFire) != "0", kBigWidth, [&session](bool on) { session.setGameRule(kFire, on ? GameSession::knownGameRules().at(kFire) : "0"); }));
-    static constexpr std::array<std::pair<const char*, const char*>, 6> kRules = {{{"tnt_explodes", "TNT Explodes"}, {"advance_time", "Daylight Cycle"}, {"advance_weather", "Weather Cycle"},
-                                                                                {"keep_inventory", "Keep Inventory"}, {"spawn_mobs", "Mob Spawning"}, {"mob_griefing", "Mob Griefing"}}};
-    for (const auto& [rule, label] : kRules)
-        add(makeToggle(label, session.gameRuleValue(rule) == "true", kBigWidth, [&session, rule = rule](bool on) { session.setGameRule(rule, on ? "true" : "false"); }));
+    const auto rule = [&](const char* name, const char* label) {
+        add(makeToggle(label, session.gameRuleValue(name) == "true", kBigWidth, [&session, name](bool on) { session.setGameRule(name, on ? "true" : "false"); }));
+    };
     const auto button = [&](const char* label, std::function<void()> press) {
         auto b = std::make_unique<Button>(label, 0, 0, kBigWidth, 18);
         b->onPress = std::move(press);
         add(std::move(b));
     };
-    button("Set Day", [&session] { session.setDayTime(1000); });
-    button("Set Night", [&session] { session.setDayTime(13000); });
     addBig(makeChoice("options.difficulty", {"options.difficulty.peaceful", "options.difficulty.easy", "options.difficulty.normal", "options.difficulty.hard"}, session.difficulty(), kBigWidth,
                       [&session](int i) { session.setDifficulty(i); }));
     add(makeChoice("selectWorld.gameMode", {"gameMode.survival", "gameMode.creative", "gameMode.adventure", "gameMode.spectator"}, session.gameType(), kBigWidth,
                    [&session](int i) { session.requestGameType(i); }));
+    addHeader("Time and Weather");
+    button("Set Day", [&session] { session.setDayTime(1000); });
+    button("Set Night", [&session] { session.setDayTime(13000); });
+    rule("advance_time", "Daylight Cycle");
+    rule("advance_weather", "Weather Cycle");
+    addHeader("Rules");
+    rule("keep_inventory", "Keep Inventory");
+    rule("spawn_mobs", "Mob Spawning");
+    rule("mob_griefing", "Mob Griefing");
+    rule("tnt_explodes", "TNT Explodes");
+    static constexpr const char* kFire = "fire_spread_radius_around_player";  // (0 is off)
+    add(makeToggle("Fire Spreads", session.gameRuleValue(kFire) != "0", kBigWidth, [&session](bool on) { session.setGameRule(kFire, on ? GameSession::knownGameRules().at(kFire) : "0"); }));
     add(makeLink("editGamerule.inGame.button", kBigWidth, [this] { return std::make_unique<GameRulesScreen>(navigator_, services_); }));
 }
 

@@ -241,10 +241,22 @@ public:
 
     std::string_view streamed;                         // parseNbt's list that goes to `each` instead of being kept
     const std::function<void(NbtTag&&)>* each = nullptr;
+    const std::function<bool(std::string_view, int)>* keep = nullptr;  // NbtPart::keep; null: all of it
+
+    bool skip(std::uint64_t n) {
+        if (left_ < n) return false;
+        while (n > 0) {
+            if (end_ == pos_ && !have(1)) return false;
+            const std::size_t some = static_cast<std::size_t>(std::min<std::uint64_t>(n, end_ - pos_));
+            pos_ += some, left_ -= some, n -= some;
+        }
+        return true;
+    }
 
     bool u8(std::uint8_t& out) {
         return raw(out);
     }
+    bool u16(std::uint16_t& out) { return raw(out); }
     bool i16(std::int16_t& out) {
         std::uint16_t v = 0;
         if (!raw(v)) return false;
@@ -335,7 +347,7 @@ bool readPayload(Reader& in, NbtTag::Type type, NbtTag& out, int depth);
 bool readNumbers(Reader& in, std::size_t bytesPer, NbtTag& out) {
     std::int32_t count = 0;
     if (!in.i32(count) || count < 0 || in.remaining() / bytesPer < static_cast<std::size_t>(count)) return false;
-    out.numbers.reserve(static_cast<std::size_t>(count));
+    out.numbers.reserve(static_cast<std::size_t>(in.keep != nullptr ? std::min(count, 4096) : count));  // (a zlib stream does not say its length: a broken count takes no memory)
     for (std::int32_t i = 0; i < count; ++i) {
         std::int64_t v = 0;
         if (bytesPer == 1) {
@@ -352,6 +364,39 @@ bool readNumbers(Reader& in, std::size_t bytesPer, NbtTag& out) {
         out.numbers.push_back(v);
     }
     return true;
+}
+
+// Passes over a tag.
+bool skipPayload(Reader& in, NbtTag::Type type, int depth) {
+    if (depth > kMaxDepth) return false;
+    std::int32_t count = 0;
+    std::uint16_t length = 0;
+    std::uint8_t child = 0;
+    switch (type) {
+        case NbtTag::Type::Byte: return in.skip(1);
+        case NbtTag::Type::Short: return in.skip(2);
+        case NbtTag::Type::Int:
+        case NbtTag::Type::Float: return in.skip(4);
+        case NbtTag::Type::Long:
+        case NbtTag::Type::Double: return in.skip(8);
+        case NbtTag::Type::String: return in.u16(length) && in.skip(length);
+        case NbtTag::Type::ByteArray: return in.i32(count) && count >= 0 && in.skip(static_cast<std::uint64_t>(count));
+        case NbtTag::Type::IntArray: return in.i32(count) && count >= 0 && in.skip(static_cast<std::uint64_t>(count) * 4);
+        case NbtTag::Type::LongArray: return in.i32(count) && count >= 0 && in.skip(static_cast<std::uint64_t>(count) * 8);
+        case NbtTag::Type::List:
+            if (!in.u8(child) || !in.i32(count) || count < 0 || child > 12 || (count > 0 && child == 0)) return false;
+            for (std::int32_t i = 0; i < count; ++i)
+                if (!skipPayload(in, static_cast<NbtTag::Type>(child), depth + 1)) return false;
+            return true;
+        case NbtTag::Type::Compound:
+            for (;;) {
+                if (!in.u8(child) || child > 12) return false;
+                if (child == 0) return true;
+                if (!in.u16(length) || !in.skip(length) || !skipPayload(in, static_cast<NbtTag::Type>(child), depth + 1)) return false;
+            }
+        case NbtTag::Type::End: return false;
+    }
+    return false;
 }
 
 bool readPayload(Reader& in, NbtTag::Type type, NbtTag& out, int depth) {
@@ -391,9 +436,11 @@ bool readPayload(Reader& in, NbtTag::Type type, NbtTag& out, int depth) {
             // Every element takes at least one byte except empty compounds' end tags, so this
             // keeps a corrupt count from reserving gigabytes.
             if (static_cast<std::size_t>(count) > in.remaining()) return false;
-            out.items.resize(static_cast<std::size_t>(count));
-            for (NbtTag& item : out.items) {
-                if (!readPayload(in, static_cast<NbtTag::Type>(elementType), item, depth + 1)) return false;
+            const auto wanted = static_cast<std::size_t>(count);
+            out.items.resize(in.keep != nullptr ? std::min<std::size_t>(wanted, 4096) : wanted);  // (as readNumbers)
+            for (std::size_t i = 0; i < wanted; ++i) {
+                if (i == out.items.size()) out.items.resize(std::min(wanted, i * 2));
+                if (!readPayload(in, static_cast<NbtTag::Type>(elementType), out.items[i], depth + 1)) return false;
             }
             return true;
         }
@@ -404,6 +451,10 @@ bool readPayload(Reader& in, NbtTag::Type type, NbtTag& out, int depth) {
                 if (childType == 0) return true;  // End
                 std::string name;
                 if (!in.string(name)) return false;
+                if (in.keep != nullptr && !(*in.keep)(name, depth)) {
+                    if (!skipPayload(in, static_cast<NbtTag::Type>(childType), depth + 1)) return false;
+                    continue;
+                }
                 if (depth == 0 && in.each != nullptr && childType == static_cast<std::uint8_t>(NbtTag::Type::List) && name == in.streamed) {
                     std::uint8_t elementType = 0;
                     std::int32_t count = 0;
@@ -426,6 +477,15 @@ bool readPayload(Reader& in, NbtTag::Type type, NbtTag& out, int depth) {
 }
 
 }  // namespace
+
+void NbtNumbers::widen(unsigned shift) {
+    NbtNumbers wide;
+    wide.shift_ = static_cast<unsigned char>(shift);
+    wide.reserve(std::max(size() + 1, bytes_.capacity() >> shift_));
+    wide.bytes_.resize(size() << shift);
+    for (std::size_t i = 0; i < size(); ++i) wide.put(i, (*this)[i]);
+    *this = std::move(wide);
+}
 
 const NbtTag* NbtTag::get(std::string_view key) const {
     if (type != Type::Compound) return nullptr;
@@ -501,17 +561,23 @@ std::optional<std::vector<unsigned char>> gunzip(const unsigned char* data, std:
 }
 
 namespace {
-std::optional<NbtTag> parse(const std::vector<unsigned char>& bytes, std::string_view streamed, const std::function<void(NbtTag&&)>* each) {
+std::optional<NbtTag> parse(const unsigned char* bytes, std::size_t size, std::string_view streamed, const std::function<void(NbtTag&&)>* each,
+                            const std::function<bool(std::string_view, int)>* keep = nullptr) {
     // A compressed one is inflated as it is read: as one block, the trial chambers' biggest rooms wanted 687 KB in one piece, which the Wii did not have with
     // 14 MB free in smaller ones, and every chunk under them asked again (18,001 times in 20 minutes on the real Wii, 2026-12-23).
     std::unique_ptr<Inflater> inflater;  // (not on the stack: 66 KB of buffer aside, its tables are 3 KB)
-    if (bytes.size() >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b) {
-        const auto body = gzipBody(bytes.data(), bytes.size());
+    bool sized = false;
+    if (size >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b) {
+        const auto body = gzipBody(bytes, size);
         if (!body) return std::nullopt;
         inflater = std::make_unique<Inflater>(body->deflate, body->size, body->inflated);
+        sized = true;
+    } else if (keep != nullptr && size > 2 && (bytes[0] & 15) == 8 && (bytes[0] << 8 | bytes[1]) % 31 == 0 && (bytes[1] & 32) == 0) {  // (zlib; NBT itself begins with a type, 10)
+        inflater = std::make_unique<Inflater>(bytes + 2, size - 2, std::size_t{64} << 20);
     }
 
-    Reader in = inflater ? Reader(*inflater, inflater->total()) : Reader(bytes.data(), bytes.size());
+    Reader in = inflater ? Reader(*inflater, inflater->total()) : Reader(bytes, size);
+    in.keep = keep;
     in.streamed = streamed;
     in.each = each;
     std::uint8_t rootType = 0;
@@ -519,7 +585,7 @@ std::optional<NbtTag> parse(const std::vector<unsigned char>& bytes, std::string
     if (!in.u8(rootType) || rootType == 0 || rootType > 12 || !in.string(rootName)) return std::nullopt;
     NbtTag root;
     if (!readPayload(in, static_cast<NbtTag::Type>(rootType), root, 0)) return std::nullopt;
-    if (inflater) {
+    if (sized) {
         while (inflater->ok() && !inflater->done()) (void)inflater->more(inflater->end());
         if (!inflater->whole()) return std::nullopt;
     }
@@ -528,10 +594,14 @@ std::optional<NbtTag> parse(const std::vector<unsigned char>& bytes, std::string
 
 }  // namespace
 
-std::optional<NbtTag> parseNbt(const std::vector<unsigned char>& bytes) { return parse(bytes, {}, nullptr); }
+std::optional<NbtTag> parseNbt(const std::vector<unsigned char>& bytes) { return parse(bytes.data(), bytes.size(), {}, nullptr); }
 
 std::optional<NbtTag> parseNbt(const std::vector<unsigned char>& bytes, std::string_view streamed, const std::function<void(NbtTag&&)>& each) {
-    return parse(bytes, streamed, &each);
+    return parse(bytes.data(), bytes.size(), streamed, &each);
+}
+
+std::optional<NbtTag> parseNbt(const unsigned char* data, std::size_t size, const NbtPart& part) {
+    return parse(data, size, part.streamed, part.each ? &part.each : nullptr, &part.keep);
 }
 
 // ---- writing ------------------------------------------------------------------------------
@@ -725,7 +795,7 @@ std::vector<unsigned char> gzipStored(const std::vector<unsigned char>& data) {
     return out;
 }
 
-void writeNbtGzip(std::ostream& out, const NbtTag& root) {
+void writeNbtGzip(std::ostream& out, const NbtTag& root, const std::vector<std::pair<std::string_view, const NbtTag*>>& more) {
     const auto put = [&out](const std::vector<unsigned char>& b) { out.write(reinterpret_cast<const char*>(b.data()), static_cast<std::streamsize>(b.size())); };
     put({0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff});  // (as gzipStored)
     std::uint32_t crc = 0, size = 0;
@@ -746,7 +816,18 @@ void writeNbtGzip(std::ostream& out, const NbtTag& root) {
     w.full = [&](std::vector<unsigned char>& b) { block(b, false); };
     w.u8(static_cast<unsigned>(root.type));
     w.string("");
-    writePayload(w, root);
+    if (more.empty()) {
+        writePayload(w, root);
+    } else {
+        const auto field = [&](std::string_view name, const NbtTag& value) {
+            w.u8(static_cast<unsigned>(value.type));
+            w.string(name);
+            writePayload(w, value);
+        };
+        for (const auto& [name, value] : root.fields) field(name, value);
+        for (const auto& [name, value] : more) field(name, *value);
+        w.u8(0);  // End
+    }
     block(w.bytes, true);
     std::vector<unsigned char> tail;
     littleEndian32(tail, crc);

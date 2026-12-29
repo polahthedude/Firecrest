@@ -17,6 +17,7 @@ struct PackageFile {
     std::vector<unsigned char> bytes;  // its content, or
     std::filesystem::path from;        // the file that has it (when not empty)
     bool keep = false;                 // the player's own from then on (options): one that is there already stays
+    bool gone = false;                 // not a file: one of that name, from a build before, is taken off the card once the others are on it
 };
 
 // As one .zip. It has its name only once it is whole.

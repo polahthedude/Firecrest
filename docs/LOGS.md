@@ -18,10 +18,10 @@ message. The console gets the same lines as it always did (`[falcon] ...`): the 
 
 * the header: the version and when it was built, the PC (system, processor, memory), what the program was started with (the account's name and id are left out), and, when the run
   before did not end cleanly, which log that was and which crash report goes with it;
-* `[gpu]` the card, the driver and the shading language; `[options]` render distance, LODs, vsync, frame rate limit; `[render]` the window, the graphics API, how the world is drawn;
+* `[gpu]` the card, the driver and the shading language; `[options]` render distance, vsync, frame rate limit; `[render]` the window, the graphics API, how the world is drawn;
 * `[world]`, `[save]`, `[net]`, `[resources]`, `[audio]`: opening and saving worlds, travelling between dimensions, connecting to servers, the files and packs read, the sounds;
 * every ten seconds while a world is open: `[render]` frames a second, chunks, sections and quads drawn, draw calls, video and block memory, the process's memory; `[chunks]` the jobs
-  waiting and what a chunk costs in each stage (terrain, decoration, light, mesh); `[lod]` the tiles drawn and loaded and the video memory they take;
+  waiting and what a chunk costs in each stage (terrain, decoration, light, mesh);
 * `[perf]` a frame that took more than a quarter of a second, with what the game was doing; `[zoom]` the spyglass's cone of chunks coming up and going down; `[ui]` the screen that is
   open (DEBUG: `FALCON_LOG_LEVEL=debug` writes the debug lines too);
 * the end: `end of log (exit code 0, ran 35.7 s)`. A log without that line is a run that did not end cleanly.

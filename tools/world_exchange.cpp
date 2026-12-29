@@ -5,6 +5,8 @@
 //       every finished chunk of a world the game made, against what Firecrest generates there: how many blocks would be edits
 //   falcon_world_exchange compare <game world> <game world> [an export]
 //       the finished chunks of two worlds, block for block
+//   falcon_world_exchange check <game world>
+//       the finished chunks as the client reads them, against this tool's own reading, in all three dimensions
 //   falcon_world_exchange import <game world> <saves folder> <name>
 //       a Firecrest world from it: the seed, the differing blocks as edits, chests and signs, the player
 //   falcon_world_exchange patch <game world> <firecrest world> <new game world>
@@ -19,6 +21,7 @@
 #include "falcon/platform/memory.hpp"
 #include "falcon/world/block_containers.hpp"
 #include "falcon/world/block_registry.hpp"
+#include "falcon/world/game_world.hpp"
 #include "falcon/world/item_registry.hpp"
 #include "falcon/world/level_info.hpp"
 #include "falcon/world/level_summary.hpp"
@@ -316,20 +319,60 @@ int measure(Game& game, const fs::path& world, const std::string& dimension, con
     return 0;
 }
 
-// The game's item ({id, count, components}) as the one stackFromNbt reads.
-ItemStack fromGameItem(const NbtTag& item) {
-    NbtTag t = NbtTag::compound();
-    t.put("id", str(item.getString("id"))).put("count", i32(item.getInt("count", 1)));
-    NbtTag rest = NbtTag::compound();
-    if (const NbtTag* components = item.get("components")) {
-        for (const auto& [name, value] : components->fields) {
-            if (name == "minecraft:damage") t.put("damage", i32(value.integer));
-            else if (name == "minecraft:custom_name" && value.type == Type::String) t.put("name", str(value.text));
-            else rest.put(name, value);
-        }
+// What the client reads through GameChunks against this file's own reading of the same chunks, block for block and biome for biome.
+int check(Game& game, const fs::path& world) {
+    int wrong = 0;
+    for (const char* dimension : {"overworld", "the_nether", "the_end"}) {
+        if (!game.dimension(dimension, seedOf(world))) return 1;
+        const std::vector<std::string> names = worldgen::biomeNamesOf(game.generator->biomes());
+        const fs::path dir = world / "dimensions" / "minecraft" / dimension;
+        GameChunks chunks(dir, *game.registry, names);
+        std::vector<Block> saved;
+        std::vector<bool> present;
+        std::map<std::string, int> unknown;
+        int same = 0, differ = 0, unfinished = 0, entities = 0;
+        std::uint64_t biomes = 0, otherBiomes = 0;
+        double ms = 0, makeMs = 0;
+        forEachChunk(dir / "region", [&](const NbtTag& c) {
+            const int cx = static_cast<int>(c.getInt("xPos")), cz = static_cast<int>(c.getInt("zPos"));
+            std::vector<NbtTag> held;
+            const auto t0 = std::chrono::steady_clock::now();
+            const auto mine = chunks.read(cx, cz, held);
+            const auto t1 = std::chrono::steady_clock::now();
+            if (!savedBlocks(c, *game.registry, saved, present, unknown)) return void(mine ? ++differ : ++unfinished);
+            if (!mine) return void(++differ);
+            ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
+            if ((same + differ) % 8 == 0) {
+                worldgen::ChunkExtras extras;
+                (void)game.pipeline->generate(cx, cz, extras);
+                makeMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count() * 8;
+            }
+            entities += static_cast<int>(held.size());
+            bool equal = true;
+            for (std::size_t i = 0; i < saved.size() && equal; ++i)
+                equal = mine->at(static_cast<int>(i & 15), kMinY + static_cast<int>(i >> 8), static_cast<int>(i >> 4 & 15)) == saved[i];
+            ++(equal ? same : differ);
+            for (const NbtTag& s : c.get("sections")->items) {
+                const int y0 = static_cast<int>(s.getInt("Y")) * 16;
+                const NbtTag* own = s.get("biomes");
+                if (own == nullptr || y0 < kMinY || y0 > kMaxY) continue;
+                const NbtTag *palette = own->get("palette"), *data = own->get("data");
+                unsigned bits = 1;
+                while ((1u << bits) < palette->items.size()) ++bits;
+                for (std::size_t q = 0; q < 64; ++q) {
+                    const std::size_t qx = q & 3, qz = q >> 2 & 3, qy = q >> 4, i = (qy * 4 + 2) * 256 + (qz * 4 + 2) * 16 + qx * 4 + 2;
+                    const std::size_t kind = data == nullptr ? 0 : static_cast<std::uint64_t>(data->numbers[i / (64 / bits)]) >> (i % (64 / bits) * bits) & ((1u << bits) - 1);
+                    const NbtTag& e = palette->items[kind];
+                    const int id = mine->biomes->ids[(qz * 4 + qx) * BiomeGrid::kQuartsY + static_cast<std::size_t>((y0 - kMinY) / 4) + qy];
+                    ++biomes, otherBiomes += named(names[static_cast<std::size_t>(id)]) != (e.type == Type::String ? e.text : e.getString(""));
+                }
+            }
+        });
+        std::printf("%s: %d chunks the same, %d not, %d unfinished; %llu of %llu biome cells differ; %d block entities; %.2f ms a chunk read, %.2f generated\n", dimension, same, differ, unfinished,
+                    static_cast<unsigned long long>(otherBiomes), static_cast<unsigned long long>(biomes), entities, ms / std::max(1, same + differ), makeMs / std::max(1, same + differ));
+        wrong += differ + (otherBiomes != 0);
     }
-    if (!rest.fields.empty()) t.put("components", std::move(rest));
-    return stackFromNbt(t);
+    return wrong != 0;
 }
 
 int import(Game& game, const fs::path& world, const fs::path& saves, const std::string& name) {
@@ -344,70 +387,20 @@ int import(Game& game, const fs::path& world, const fs::path& saves, const std::
     std::string error;
     if (!createWorldFolder(saves, name, settings, seed, data->getInt("LastPlayed"), error)) return std::fprintf(stderr, "%s\n", error.c_str()), 1;
 
-    WorldSave save;
     WorldEdits edits;
     BlockStorages storages;
     Diff d;
     int lost = 0;
-    diffDimension(game, world / "dimensions" / "minecraft" / "overworld", edits, d, [&](const NbtTag& chunk) {
-        const NbtTag* list = chunk.get("block_entities");
-        if (list == nullptr) return;
-        for (const NbtTag& e : list->items) {
-            const std::string id = e.getString("id");
-            const BlockStorages::Pos at = {static_cast<int>(e.getInt("x")), static_cast<int>(e.getInt("y")), static_cast<int>(e.getInt("z"))};
-            const std::string bare = id.substr(id.find(':') + 1);
-            const StorageKind kind = storageKindOf(bare);
-            if (bare == "sign" || bare == "hanging_sign") {
-                BlockStorage& s = storages.ensure(at, StorageKind::Sign);
-                for (const char* key : {"front_text", "back_text", "is_waxed"})
-                    if (const NbtTag* v = e.get(key)) s.data.put(key, *v);
-            } else if (const NbtTag* items = e.get("Items"); items != nullptr && kind != StorageKind::None) {
-                BlockStorage& s = storages.ensure(at, kind);
-                for (const NbtTag& item : items->items) {
-                    ItemStack stack = fromGameItem(item);
-                    const int slot = static_cast<int>(item.getInt("Slot"));
-                    if (!stack.isEmpty() && slot >= 0 && slot < s.items.size()) s.items.item(slot) = std::move(stack);
-                }
-            } else {
-                ++lost;
-            }
-        }
+    const fs::path overworld = world / "dimensions" / "minecraft" / "overworld";
+    GameChunks chunks(overworld, *game.registry, {});
+    diffDimension(game, overworld, edits, d, [&](const NbtTag& chunk) {
+        std::vector<NbtTag> held;
+        worldgen::ChunkExtras rest;  // (unopened chests: Firecrest rolls those it generates itself)
+        (void)chunks.read(static_cast<int>(chunk.getInt("xPos")), static_cast<int>(chunk.getInt("zPos")), held);
+        for (const NbtTag& e : held) lost += !takeOverBlockEntity(e, storages, rest);
     });
+    WorldSave save = readGameSave(world, *readLevelInfo(world), {}).save;
     save.containers = storages.toNbt();
-
-    // The player: the one level.dat names, or the only one.
-    std::error_code ec;
-    for (const auto& entry : fs::directory_iterator(world / "players" / "data", ec)) {
-        if (entry.path().extension() != ".dat") continue;
-        const auto p = parseNbt(readAll(entry.path()));
-        if (!p) continue;
-        SavedPlayer& s = save.player;
-        save.hasPlayer = true;
-        const NbtTag* pos = p->get("Pos");
-        if (pos != nullptr && pos->items.size() == 3) s.x = pos->items[0].real, s.y = pos->items[1].real, s.z = pos->items[2].real;
-        if (const NbtTag* rot = p->get("Rotation"); rot != nullptr && rot->items.size() == 2) s.yaw = static_cast<float>(rot->items[0].real), s.pitch = static_cast<float>(rot->items[1].real);
-        s.health = static_cast<float>(p->getDouble("Health", 20));
-        s.food = static_cast<int>(p->getInt("foodLevel", 20));
-        s.saturation = static_cast<float>(p->getDouble("foodSaturationLevel", 5));
-        s.level = static_cast<int>(p->getInt("XpLevel"));
-        s.progress = static_cast<float>(p->getDouble("XpP"));
-        s.selectedSlot = static_cast<int>(p->getInt("SelectedItemSlot"));
-        s.gameType = static_cast<int>(p->getInt("playerGameType", -1));
-        const auto put = [&](int slot, const NbtTag& item) {
-            if (ItemStack stack = fromGameItem(item); !stack.isEmpty()) s.inventory.emplace_back(slot, std::move(stack));
-        };
-        if (const NbtTag* inv = p->get("Inventory"))
-            for (const NbtTag& item : inv->items) put(static_cast<int>(item.getInt("Slot")), item);
-        if (const NbtTag* worn = p->get("equipment")) {
-            const char* const names[] = {"feet", "legs", "chest", "head", "offhand"};
-            for (int i = 0; i < 5; ++i)
-                if (const NbtTag* item = worn->get(names[i])) put(36 + i, *item);
-        }
-        if (const NbtTag* ender = p->get("EnderItems"))
-            for (const NbtTag& item : ender->items)
-                if (ItemStack stack = fromGameItem(item); !stack.isEmpty()) save.enderChest.emplace_back(static_cast<int>(item.getInt("Slot")), std::move(stack));
-        break;
-    }
     const fs::path file = saves / name / "falcon_save.dat";
     error = writeWorldSave(file, save, edits, *game.registry);
     if (!error.empty()) return std::fprintf(stderr, "%s\n", error.c_str()), 1;
@@ -852,8 +845,9 @@ int main(int argc, char** argv) {
     if (mode == "measure" && argc >= 3) return game.load() ? measure(game, argv[2], argc > 3 ? argv[3] : "overworld", argc > 4 ? argv[4] : "") : 1;
     if (mode == "compare" && argc >= 4) return game.load() ? compare(game, argv[2], argv[3], argc > 4 ? argv[4] : "") : 1;
     if (mode == "patch" && argc >= 5) return game.load() ? patch(game, argv[2], argv[3], argv[4]) : 1;
+    if (mode == "check" && argc >= 3) return game.load() ? check(game, argv[2]) : 1;
     if (mode == "import" && argc >= 5) return game.load() ? import(game, argv[2], argv[3], argv[4]) : 1;
     if (mode == "export" && argc >= 4) return game.load() ? exportWorld(game, argv[2], argv[3], argc > 4 ? argv[4] : "f3d28cb0-7225-3cb1-baeb-2dadd2be89ae") : 1;
-    std::fputs("usage: falcon_world_exchange measure|compare|import|export|patch ... (see tools/world_exchange.cpp)\n", stderr);
+    std::fputs("usage: falcon_world_exchange measure|compare|check|import|export|patch ... (see tools/world_exchange.cpp)\n", stderr);
     return 2;
 }

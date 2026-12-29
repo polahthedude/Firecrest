@@ -72,7 +72,6 @@ public:
     // Waits for the display's refresh before showing a frame (background windows never wait).
     void setVsync(bool vsync);
     // The primary monitor's video modes, e.g. "1920x1080@144 (24bit)"; empty without a monitor.
-    [[nodiscard]] std::vector<std::string> videoModes() const;
     [[nodiscard]] bool shiftDown() const;
 
     // ---- polled input, for playing ----

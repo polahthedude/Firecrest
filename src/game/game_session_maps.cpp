@@ -65,7 +65,7 @@ bool GameSession::mapsAside() {
 
 // MapItem.inventoryTick: a map in the selected slot or the off hand is painted round the player (in its own dimension, unless locked).
 void GameSession::tickMaps() {
-    if (remote_ || maps_.empty()) return;
+    if (remote_ || (maps_.empty() && !info_.fromGame)) return;
     paintMapPreviews(256);  // (~8 ms on the Wii; a map is done in ~3 s)
     // MapItem.onCraftedPostProcess: a map extended in the crafting grid (map_post_processing 1) becomes a new map a scale further out, as at
     // the cartography table, once it is in the inventory.
@@ -80,7 +80,7 @@ void GameSession::tickMaps() {
         stack.components = editComponents(stack.components, {"map_id"}, "map_id", std::to_string(nextMapId_++));
     }
     for (const ItemStack* stack : {&inventory_.selectedItem(), &inventory_.item(Inventory::kOffhand)}) {
-        const auto it = maps_.find(session::mapIdOf(*stack));
+        const auto it = mapAt(session::mapIdOf(*stack));
         if (it == maps_.end() || it->second.dimension != dimension_) continue;
         ensureMapColors();
         updateMap(it->second, renderer_.level(), *registry_, mapColors_, player_.x, player_.z, rules().ceiling);
@@ -110,7 +110,7 @@ std::optional<MapBanner> GameSession::bannerAt(const std::array<int, 3>& pos) co
 // MapItem.useOn: a map used on a banner marks it on the map, or takes its marker off (MapItemSavedData.toggleBanner); off the map nothing
 // happens and the arm does not swing. True when the click was the map's.
 bool GameSession::useMapOnBanner(int x, int y, int z) {
-    const auto it = maps_.find(session::mapIdOf(inventory_.selectedItem()));
+    const auto it = mapAt(session::mapIdOf(inventory_.selectedItem()));
     if (it == maps_.end()) return false;
     const auto banner = bannerAt({x, y, z});
     if (!banner) return false;
@@ -229,7 +229,7 @@ std::vector<std::string> GameSession::mapTooltipLines(const ItemStack& stack) co
 // the picture is made 4 times finer so the letters can be read.
 const Texture2D* GameSession::mapTexture(const ItemStack& stack, bool framed) {
     const int id = session::mapIdOf(stack);
-    const auto it = maps_.find(id);
+    const auto it = mapAt(id);
     if (it == maps_.end()) return nullptr;
     MapData& map = it->second;
     std::vector<MapDecoration> decorations = savedDecorations(map);
@@ -336,8 +336,15 @@ const Texture2D* GameSession::mapTexture(const ItemStack& stack, bool framed) {
     return picture.texture.id() == 0 ? nullptr : &picture.texture;
 }
 
+std::map<int, MapData>::iterator GameSession::mapAt(int id) const {
+    auto it = maps_.find(id);
+    if (it != maps_.end() || !info_.fromGame || id < 0 || !mapsMissing_.insert(id).second) return it;
+    if (const auto theirs = readGameMap(savePath_.parent_path(), id)) it = maps_.emplace(id, MapData::fromNbt(*theirs)).first;
+    return it;
+}
+
 const MapData* GameSession::mapDataOf(const ItemStack& stack) const {
-    const auto it = maps_.find(session::mapIdOf(stack));
+    const auto it = mapAt(session::mapIdOf(stack));
     return it == maps_.end() ? nullptr : &it->second;
 }
 

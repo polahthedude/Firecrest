@@ -112,6 +112,32 @@ std::size_t WorldEdits::chunkCount() const {
     return chunks_.size();
 }
 
+void WorldEdits::forEachIn(ChunkPos pos, const std::function<void(int, int, int, Block)>& visit) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = chunks_.find(pos);
+    if (it == chunks_.end()) return;
+    for (const auto& [at, block] : it->second) visit(pos.x * 16 + static_cast<int>(at & 15u), kMinY + static_cast<int>(at >> 8), pos.z * 16 + static_cast<int>(at >> 4 & 15u), static_cast<Block>(block));
+}
+
+std::vector<ChunkPos> WorldEdits::chunksChanged() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<ChunkPos> out;
+    for (const auto& c : chunks_) out.push_back(c.first);
+    for (const auto& c : biomes_)
+        if (!chunks_.contains(c.first)) out.push_back(c.first);
+    return out;
+}
+
+bool WorldEdits::biomesChanged(ChunkPos pos) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return biomes_.contains(pos);
+}
+
+void WorldEdits::clear() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    chunks_.clear(), biomes_.clear();
+}
+
 bool WorldEdits::changed() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return changed_;
@@ -283,22 +309,18 @@ std::string writeWorldSave(const std::filesystem::path& file, const WorldSave& s
     }
     std::vector<NbtTag> items;
     for (const ItemEntity& e : save.items) {
-        NbtTag t = stackToNbt(e.stack);
+        NbtTag t = e.marker ? NbtTag::compound() : stackToNbt(e.stack);
+        if (e.marker) t.put("marker", *e.marker).put("markerId", integer(e.id)).put("yaw", flt(static_cast<double>(e.yaw))).put("pitch", flt(static_cast<double>(e.pitch)));
+        if (!e.tags.empty()) {
+            std::vector<NbtTag> tags;
+            for (const std::string& tag : e.tags) tags.push_back(NbtTag::ofString(tag));
+            t.put("tags", NbtTag::ofList(std::move(tags)));
+        }
         t.put("x", dbl(e.x)).put("y", dbl(e.y)).put("z", dbl(e.z)).put("vx", dbl(e.vx)).put("vy", dbl(e.vy)).put("vz", dbl(e.vz));
         t.put("age", integer(e.age)).put("pickupDelay", integer(e.pickupDelay)).put("bob", flt(static_cast<double>(e.bobOffset)));
         items.push_back(std::move(t));
     }
     root.put("items", NbtTag::ofList(std::move(items)));
-    if (save.containers.type == NbtTag::Type::List) root.put("containers", save.containers);
-    if (save.maps.type == NbtTag::Type::Compound) root.put("maps", save.maps);
-    if (save.frames.type == NbtTag::Type::List) root.put("frames", save.frames);
-    if (save.paintings.type == NbtTag::Type::List) root.put("paintings", save.paintings);
-    if (save.weather.type == NbtTag::Type::Compound) root.put("weather", save.weather);
-    if (save.border.type == NbtTag::Type::Compound) root.put("border", save.border);
-    if (save.raid.type == NbtTag::Type::Compound) root.put("raid", save.raid);
-    if (save.inhabited.type == NbtTag::Type::IntArray) root.put("inhabited", save.inhabited);
-    if (save.storage.type == NbtTag::Type::Compound) root.put("storage", save.storage);
-    if (save.effects.type == NbtTag::Type::List) root.put("effects", save.effects);
     {
         std::vector<NbtTag> ender;
         for (const auto& [slot, stack] : save.enderChest) {
@@ -319,8 +341,7 @@ std::string writeWorldSave(const std::filesystem::path& file, const WorldSave& s
         NbtTag done = NbtTag::compound();
         for (const std::string& id : save.advancements) done.put(id, integer(1));
         root.put("advancements", std::move(done));
-        if (save.mobs.type == NbtTag::Type::Compound) root.put("mobs", save.mobs);
-        root.put("dayTime", NbtTag::ofInteger(NbtTag::Type::Long, save.dayTime));
+            root.put("dayTime", NbtTag::ofInteger(NbtTag::Type::Long, save.dayTime));
         root.put("dimension", integer(save.dimension));
         root.put("dragonState", integer(save.dragonState));
     root.put("seenCredits", integer(save.seenCredits ? 1 : 0));
@@ -328,7 +349,7 @@ std::string writeWorldSave(const std::filesystem::path& file, const WorldSave& s
         root.put("dragonPillars", integer(save.dragonPillars));
         NbtTag exits;
         exits.type = NbtTag::Type::IntArray;
-        for (const auto& g : save.gatewayExits) exits.numbers.insert(exits.numbers.end(), g.begin(), g.end());
+        for (const auto& g : save.gatewayExits) exits.numbers.append(g.begin(), g.end());
         if (!exits.numbers.empty()) root.put("gatewayExits", std::move(exits));
         root.put("gameTime", NbtTag::ofInteger(NbtTag::Type::Long, save.gameTime));
     }
@@ -340,7 +361,25 @@ std::string writeWorldSave(const std::filesystem::path& file, const WorldSave& s
     {
         std::ofstream out(temp, std::ios::binary | std::ios::trunc);
         if (!out) return "cannot write " + temp.string();
-        writeNbtGzip(out, root);
+        // (written from where they are: a copy of the mobs and chests was as much again, at every save)
+        std::vector<std::pair<std::string_view, const NbtTag*>> more;
+        const auto also = [&](std::string_view name, const NbtTag& tag, NbtTag::Type type) {
+            if (tag.type == type) more.emplace_back(name, &tag);
+        };
+        also("containers", save.containers, NbtTag::Type::List);
+        also("maps", save.maps, NbtTag::Type::Compound);
+        also("frames", save.frames, NbtTag::Type::List);
+        also("paintings", save.paintings, NbtTag::Type::List);
+        also("weather", save.weather, NbtTag::Type::Compound);
+        also("border", save.border, NbtTag::Type::Compound);
+        also("raid", save.raid, NbtTag::Type::Compound);
+        also("inhabited", save.inhabited, NbtTag::Type::IntArray);
+        also("taken", save.taken, NbtTag::Type::IntArray);
+        also("takenMobs", save.takenMobs, NbtTag::Type::IntArray);
+        also("storage", save.storage, NbtTag::Type::Compound);
+        also("effects", save.effects, NbtTag::Type::List);
+        also("mobs", save.mobs, NbtTag::Type::Compound);
+        writeNbtGzip(out, root, more);
         out.flush();
         if (!out) return "cannot write " + temp.string();
     }
@@ -364,7 +403,9 @@ bool readWorldSave(const std::filesystem::path& file, WorldSave& save, WorldEdit
         std::vector<unsigned char> bytes;
         existed = readFile(path, bytes);
         if (!existed) return false;
-        const auto root = parseNbt(bytes);
+        auto root = parseNbt(bytes);
+        std::vector<unsigned char>().swap(bytes);
+        const auto own = [&](const NbtTag* tag) { return std::move(*const_cast<NbtTag*>(tag)); };  // (out of `root`, which is ours and ends here)
         if (!root || root->type != NbtTag::Type::Compound) return false;
         if (root->getInt("version", 0) > WorldSave::kVersion) return false;  // made by a newer Falcon
         WorldSave loaded;
@@ -421,14 +462,21 @@ bool readWorldSave(const std::filesystem::path& file, WorldSave& save, WorldEdit
                 loaded.gatewayExits.push_back(g);
             }
         }
-        if (const NbtTag* mobs = root->get("mobs"); mobs != nullptr) loaded.mobs = *mobs;
+        if (const NbtTag* mobs = root->get("mobs"); mobs != nullptr) loaded.mobs = own(mobs);
         loaded.gameTime = root->getInt("gameTime", 0);
         if (const NbtTag* items = root->get("items"); items != nullptr) {
             for (const NbtTag& t : items->items) {
-                ItemStack stack = stackFromNbt(t);
-                if (stack.isEmpty()) continue;
                 ItemEntity e;
-                e.stack = std::move(stack);
+                if (const NbtTag* marker = t.get("marker")) {
+                    e.marker = std::make_shared<NbtTag>(*marker), e.id = static_cast<int>(t.getInt("markerId"));
+                    e.yaw = static_cast<float>(t.getDouble("yaw")), e.pitch = static_cast<float>(t.getDouble("pitch"));
+                } else {
+                    e.stack = stackFromNbt(t);
+                }
+                if (e.gone()) continue;
+                if (const NbtTag* tags = t.get("tags")) {
+                    for (const NbtTag& tag : tags->items) e.tags.push_back(tag.text);
+                }
                 e.x = e.xo = t.getDouble("x");
                 e.y = e.yo = t.getDouble("y");
                 e.z = e.zo = t.getDouble("z");
@@ -441,16 +489,18 @@ bool readWorldSave(const std::filesystem::path& file, WorldSave& save, WorldEdit
                 loaded.items.push_back(std::move(e));
             }
         }
-        if (const NbtTag* c = root->get("containers"); c != nullptr && c->type == NbtTag::Type::List) loaded.containers = *c;
-        if (const NbtTag* m = root->get("maps"); m != nullptr && m->type == NbtTag::Type::Compound) loaded.maps = *m;
-        if (const NbtTag* f = root->get("frames"); f != nullptr && f->type == NbtTag::Type::List) loaded.frames = *f;
-        if (const NbtTag* f = root->get("paintings"); f != nullptr && f->type == NbtTag::Type::List) loaded.paintings = *f;
-        if (const NbtTag* w = root->get("weather"); w != nullptr && w->type == NbtTag::Type::Compound) loaded.weather = *w;
-        if (const NbtTag* w = root->get("border"); w != nullptr && w->type == NbtTag::Type::Compound) loaded.border = *w;
-        if (const NbtTag* r = root->get("raid"); r != nullptr && r->type == NbtTag::Type::Compound) loaded.raid = *r;
-        if (const NbtTag* r = root->get("inhabited"); r != nullptr && r->type == NbtTag::Type::IntArray) loaded.inhabited = *r;
-        if (const NbtTag* st = root->get("storage"); st != nullptr && st->type == NbtTag::Type::Compound) loaded.storage = *st;
-        if (const NbtTag* w = root->get("effects"); w != nullptr && w->type == NbtTag::Type::List) loaded.effects = *w;
+        if (const NbtTag* c = root->get("containers"); c != nullptr && c->type == NbtTag::Type::List) loaded.containers = own(c);
+        if (const NbtTag* m = root->get("maps"); m != nullptr && m->type == NbtTag::Type::Compound) loaded.maps = own(m);
+        if (const NbtTag* f = root->get("frames"); f != nullptr && f->type == NbtTag::Type::List) loaded.frames = own(f);
+        if (const NbtTag* f = root->get("paintings"); f != nullptr && f->type == NbtTag::Type::List) loaded.paintings = own(f);
+        if (const NbtTag* w = root->get("weather"); w != nullptr && w->type == NbtTag::Type::Compound) loaded.weather = own(w);
+        if (const NbtTag* w = root->get("border"); w != nullptr && w->type == NbtTag::Type::Compound) loaded.border = own(w);
+        if (const NbtTag* r = root->get("raid"); r != nullptr && r->type == NbtTag::Type::Compound) loaded.raid = own(r);
+        if (const NbtTag* r = root->get("inhabited"); r != nullptr && r->type == NbtTag::Type::IntArray) loaded.inhabited = own(r);
+        if (const NbtTag* r = root->get("taken"); r != nullptr && r->type == NbtTag::Type::IntArray) loaded.taken = own(r);
+        if (const NbtTag* r = root->get("takenMobs"); r != nullptr && r->type == NbtTag::Type::IntArray) loaded.takenMobs = own(r);
+        if (const NbtTag* st = root->get("storage"); st != nullptr && st->type == NbtTag::Type::Compound) loaded.storage = own(st);
+        if (const NbtTag* w = root->get("effects"); w != nullptr && w->type == NbtTag::Type::List) loaded.effects = own(w);
         if (const NbtTag* ender = root->get("enderChest"); ender != nullptr) {
             for (const NbtTag& slot : ender->items) {
                 ItemStack stack = stackFromNbt(slot);

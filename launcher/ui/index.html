@@ -45,6 +45,10 @@
   .answer:empty { display: none; }
   .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
   label { display: flex; gap: 10px; align-items: center; min-height: 30px; }
+  #cards label, #ways label { align-items: flex-start; padding: 6px 0; }
+  #cards input, #ways input { margin-top: 4px; }
+  #address { width: 220px; }
+  #cards label.no { color: var(--off); }
   input[type=radio] { accent-color: var(--go); margin: 0; width: 16px; height: 16px; }
   .code { font: 600 34px/1.3 Consolas, monospace; letter-spacing: 3px; user-select: text; cursor: text; }
   .drop { border: 1px dashed var(--edge); border-radius: 6px; padding: 20px; }
@@ -189,11 +193,20 @@
 <section id="step4">
   <div class="number">4</div>
   <div>
-    <h2>Where to save it</h2>
-    <p class="why">Pick your SD card to have it ready for the console. It must be FAT32 with about 1.5 GB free. Worlds and settings already on it are kept. A zip file is for unpacking onto a card later.</p>
-    <p class="why">Want an icon on the Wii Menu too? Put BootMii's <b>keys.bin</b> from your NAND backup on the card. It holds the key Wii channels are locked with, and is found by itself.</p>
+    <h2 id="whereTitle"></h2>
+    <p class="why" id="whereWhy"></p>
+    <div class="answer" id="ways" role="radiogroup" aria-label="How it gets to the 3DS">
+      <label><input type="radio" name="way" value="card"><div><div>SD card in this PC</div><div class="small">The quickest way. Turn the 3DS off before you take its card out.</div></div></label>
+      <label><input type="radio" name="way" value="wifi"><div><div>Over Wi-Fi to the Homebrew Launcher</div><div class="small">The card stays in the 3DS. The first time takes about 20 minutes, and updates a minute or two unless the game's data changed.</div></div></label>
+    </div>
+    <div class="answer" id="wifi">
+      <label for="address">Address <input type="text" id="address" placeholder="Found by itself" maxlength="15" autocomplete="off" spellcheck="false" inputmode="decimal"></label>
+      <p class="small">If the 3DS is not found, type the address the Homebrew Launcher shows after you press Y. Leave out the part after the colon.</p>
+      <label style="margin-top: 8px"><input type="checkbox" id="music">Send the music that plays in worlds, about half of it all</label>
+    </div>
+    <div class="answer" id="cards" role="radiogroup" aria-label="SD card" aria-live="polite"></div>
     <div class="answer"><p id="output"></p><p id="outputPath" class="path"></p></div>
-    <div class="buttons"><button data-do="folder">SD card or folder…</button><button data-do="zip">Zip file…</button></div>
+    <div class="buttons" id="elsewhere"><button data-do="folder">Another folder…</button><button data-do="zip">Zip file…</button></div>
   </div>
 </section>
 
@@ -210,10 +223,10 @@
 <section id="step6">
   <div class="number">6</div>
   <div>
-    <h2>Start it on your Wii</h2>
-    <p class="why">The Homebrew Channel must already be on the console. It is what starts Firecrest.</p>
+    <h2 id="startTitle"></h2>
+    <p class="why" id="startWhy"></p>
     <div class="answer"><ol id="steps"></ol></div>
-    <div class="buttons"><button data-do="open">Open the folder</button><button id="toPacks">Add resource packs</button><button id="toData">Add data packs</button></div>
+    <div class="buttons"><button data-do="open" id="open">Open the folder</button><button id="toPacks">Add resource packs</button><button id="toData">Add data packs</button></div>
   </div>
 </section>
 </main>
@@ -275,7 +288,7 @@
   // The two tabs of packs, which are one page: what each says. KIND: the one shown (last).
   const PACKS = {
     resourcepack: { title: "Resource packs", one: "resource packs", why: "Change how the game looks and sounds. These come from Modrinth, and only packs of 16x or smaller are shown because the console has little memory.",
-      after: () => "Turn it on in the game under Resource Packs: on a Wii in Help & Options, Settings, Game Options." },
+      after: () => "Turn it on in the game under Resource Packs: on a Wii in Help & Options, on a 3DS in Options." },
     datapack: { title: "Data packs", one: "data packs", why: "Change how the game plays: new land, structures, dimensions, recipes and mobs. These come from Modrinth. Most work in Firecrest. A pack with much new land makes a console slower.",
       after: (s) => s.world ? `It is on the next time you play ${s.world}.` : "In the game, choose it when you make a world: More Options, Data Packs." },
   };
@@ -283,18 +296,41 @@
   let last = null, skipped = false;
   let from = 0;  // the step the player just worked on: when it is done, the page goes on to the next one
 
+  const byWifi = (s) => s.console === "3ds" && s.way === "wifi";
   // The first step that still needs the player (6: all done).
-  const current = (s) => s.minecraft.status !== "found" ? 2 : s.legacy4j.status === "error" || (s.legacy4j.status === "none" && !skipped) ? 3 : !s.output.path ? 4 : s.build.status !== "done" ? 5 : 6;
+  const current = (s) => s.minecraft.status !== "found" ? 2 : s.legacy4j.status === "error" || (s.legacy4j.status === "none" && !skipped) ? 3 : !s.output.path && !byWifi(s) ? 4 : s.build.status !== "done" ? 5 : 6;
+
+  // The SD cards in this PC, looked for all the time: one that is surely meant is chosen already.
+  let cardsDrawn = "";
+  function renderCards(s) {
+    const now = JSON.stringify([s.cards, s.output, s.busy]);
+    if (now === cardsDrawn) return;
+    cardsDrawn = now;
+    const held = $("cards").contains(document.activeElement) ? document.activeElement.value : null;
+    $("cards").replaceChildren(...(s.cards.length ? s.cards.map((c) => {
+      const label = make("label", c.usable ? "" : "no"), radio = make("input"), text = make("div");
+      radio.type = "radio"; radio.name = "card"; radio.value = c.path; radio.disabled = !c.usable || s.busy;
+      radio.checked = s.output.kind === "folder" && s.output.path === c.path;
+      radio.onchange = () => { from = 4; send("useCard", { path: c.path }); };
+      text.append(make("div", "", c.name), make("div", "small", c.about));
+      label.append(radio, text);
+      return label;
+    }) : [make("p", "", "No SD card in this PC. It shows up here when you put it in.")]));
+    if (held) [...$("cards").querySelectorAll("input")].find((r) => r.value === held)?.focus();
+  }
 
   function renderBuild(s) {
     const { minecraft, legacy4j, output, build } = s, now = current(s), working = build.status === "working";
     if (!$("consoles").childElementCount) $("consoles").append(...s.consoles.map((c) => {
       const label = document.createElement("label"), radio = document.createElement("input"), soon = document.createElement("span");
-      radio.type = "radio"; radio.name = "console"; radio.checked = c.id === s.console; radio.disabled = !c.ready;
+      radio.type = "radio"; radio.name = "console"; radio.checked = c.id === s.console; radio.value = c.id; radio.disabled = !c.ready;
+      radio.onchange = () => { from = 1; send("console", { id: c.id }); };
       soon.className = "why"; soon.textContent = c.ready ? "" : "Not ready yet";
       label.append(radio, c.name, soon);
       return label;
     }));
+    const n3ds = s.console === "3ds", wifi = byWifi(s);
+    for (const r of $("consoles").querySelectorAll("input")) { r.checked = r.value === s.console; r.disabled = s.busy || !s.consoles.find((c) => c.id === r.value).ready; }
     $("version").textContent = s.minecraftVersion; $("builder").textContent = s.version;
     for (let i = 1; i <= 6; ++i) $("step" + i).className = i < now ? "done" : i > now ? "later" : "";
 
@@ -310,22 +346,44 @@
     $("legacy4jPick").textContent = legacy4j.path ? "Choose another…" : "Choose the file…";
     show("legacy4jClear", !!legacy4j.path); show("skip", !legacy4j.path && !skipped);
 
-    say("output", output.path ? (output.kind === "zip" ? "Saving to a zip file:" : "Saving to this card or folder:") : "", "ok"); say("outputPath", output.path, "path");
+    $("whereTitle").textContent = n3ds ? "Getting it onto your 3DS" : "Your SD card";
+    $("whereWhy").textContent = n3ds ? "Firecrest runs on a New 3DS or New 2DS XL with the Homebrew Launcher, and not on older models. It needs about 1 GB free on the console's card."
+      : "Put the Wii's SD card in this PC. Everything goes in the right place on it, with a channel for the Wii Menu. It needs about 1.5 GB free.";
+    show("ways", n3ds); show("wifi", wifi); show("cards", !wifi); show("elsewhere", !wifi);
+    for (const r of $("ways").querySelectorAll("input")) { r.checked = r.value === s.way; r.disabled = s.busy; }
+    if (document.activeElement !== $("address")) $("address").value = s.address;
+    $("address").disabled = $("music").disabled = s.busy; $("music").checked = s.music;
+    renderCards(s);
+    const listed = output.kind === "folder" && s.cards.some((c) => c.path === output.path);
+    say("output", wifi || listed || !output.path ? "" : output.kind === "zip" ? "Saving to a zip file:" : "Saving to this folder:", "ok"); say("outputPath", wifi || listed ? "" : output.path, "path");
 
     const wait = [, , "Step 2 comes first.", "Step 3 comes first.", "Step 4 comes first."][now] ?? "";
     show("bar", working);
     if (build.total > 0) { $("bar").max = build.total; $("bar").value = build.done; } else $("bar").removeAttribute("value");
     say("status", s.note || (working ? build.text + "…" : build.status === "error" ? build.text : wait || (build.status === "done" ? "Finished." : "")),
       build.status === "error" || s.note ? "bad" : build.status === "done" && now === 6 ? "ok" : "");
-    $("build").textContent = build.status === "done" ? "Build again" : build.status === "error" ? "Try again" : "Build";
+    $("build").textContent = build.status === "done" ? "Build again" : build.status === "error" ? "Try again" : wifi ? "Build and send" : "Build";
     $("build").classList.toggle("go", build.status !== "done");
     show("build", !working); show("cancel", working);
 
     show("step6", build.status === "done");
+    $("startTitle").textContent = n3ds ? "Start it on your 3DS" : "Start it on your Wii";
+    $("startWhy").textContent = n3ds ? "The Homebrew Launcher must already be on the console. It is what starts Firecrest." : "The Homebrew Channel must already be on the console. It is what starts Firecrest.";
+    show("open", !wifi);
     const steps = [];
+    if (n3ds) {
+      if (wifi) steps.push("The game is starting on the 3DS now. From then on, start Firecrest from the Homebrew Launcher.");
+      else {
+        if (output.kind === "zip") steps.push("Unpack the zip onto the 3DS's SD card, so that its folder “3ds” joins the one on the card.");
+        steps.push(output.kind === "zip" ? "Put the card in the 3DS and open the Homebrew Launcher." : "Eject the card, put it in the 3DS and open the Homebrew Launcher.", "Choose Firecrest.");
+      }
+      steps.push("No sound? Hold L and press Down and Select to open Rosalina's menu, then choose Miscellaneous options, Dump DSP firmware. You do this once.");
+    } else {
     if (output.kind === "zip") steps.push("Unpack the zip onto a FAT32 SD card. The card should then show the folders “apps” and “falcon”.");
     steps.push(output.kind === "zip" ? "Put the card in the Wii and open the Homebrew Channel." : "Eject the card, put it in the Wii and open the Homebrew Channel.", "Choose Firecrest. Leave the card in while you play: your worlds are saved on it.");
-    if (build.channel) steps.push("If you want the Wii Menu icon, install wad/Firecrest.wad from the card with a WAD manager such as YAWM ModMii Edition. Make a NAND backup first, because this changes the console's own memory.");
+    if (build.channel) steps.push("For Firecrest on the Wii Menu (optional): open a WAD manager on the Wii, such as YAWM ModMii Edition, and install Firecrest.wad from the wad folder. You do this once, and later builds need nothing new. Make a NAND backup first, because it changes the console's own memory.");
+    else steps.push("The Wii Menu channel is missing, because Nintendo's server did not answer. Build again later if you want it.");
+    }
     $("steps").replaceChildren(...steps.map((t) => Object.assign(document.createElement("li"), { textContent: t })));
   }
 
@@ -360,11 +418,14 @@
   }
 
   function render(s) {
+    const other = last && last.card !== s.card;
     last = s;
     renderBuild(s);
     renderPlay(s);
-    show("toPacks", s.output.kind === "folder"); show("toData", s.output.kind === "folder");
+    show("toPacks", s.output.kind === "folder" && !byWifi(s)); show("toData", s.output.kind === "folder" && !byWifi(s));
     show("accountsSoon", !s.accounts.offered);
+    if (other && !s.busy && at.tab in PACKS && !at.pack) send("packs", { kind: KIND });  // (another card: what is on it?)
+    if (other && !s.busy && at.tab === "accounts" && s.accounts.offered) send("accounts");
     if (at.tab === "accounts") renderAccounts(s);
     if (at.tab === KIND) {
       renderDock(s); at.pack ? renderPack(s) : renderList(s);
@@ -620,6 +681,9 @@
   $("toBuild").onclick = () => go({ tab: "build" });
   $("toPacks").onclick = () => go({ tab: "resourcepack", view: "browse" });
   $("toData").onclick = () => go({ tab: "datapack", view: "browse" });
+  for (const r of $("ways").querySelectorAll("input")) r.onchange = () => send("way", { way: r.value });
+  $("address").onchange = () => send("way", { address: $("address").value.trim().replace(/:\d+$/, "") });
+  $("music").onchange = () => send("way", { music: $("music").checked });
   $("packFile").onclick = () => send("addPackFile", { kind: KIND });
   $("world").onchange = () => send("world", { kind: KIND, name: $("world").value });
   $("large").onclick = () => $("large").close();

@@ -3,7 +3,9 @@
 // IOS network stack, started by net_init on the first lookup); HTTPS is mbedTLS over them (below), for the skins and the session server.
 #include "falcon/platform/dialog.hpp"
 #include "falcon/platform/tls_http.hpp"
+#include "falcon/util/log.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <mutex>
 #include <optional>
@@ -38,6 +40,8 @@ namespace falcon {
 // ---- HTTPS: TLS 1.2 on mbedTLS over libogc's sockets ---------------------------------------------------------------------------------
 
 namespace {
+std::atomic<int> g_networkError{0};  // what net_init said last (0: it is up, or was not asked)
+
 // The roots the hosts Falcon asks chain up to (the session server, the skins, the account services: all DigiCert Global Root G2 in
 // 2026; Microsoft's 2017 root is where Azure hosts move). The rest are for the hosts of servers' resource packs (Let's Encrypt,
 // Google, Cloudflare, Amazon, Sectigo, GlobalSign). ponytail: not a whole bundle; add one here if a host is refused.
@@ -307,6 +311,30 @@ const char kRoots[] =
     "VXyNWQKV3WKdwrnuWih0hKWbt5DHDAff9Yk2dDLWKMGwsAvgnEzDHNb842m1R0aB\n"
     "L6KCq9NjRHDEjf8tM7qtj3u1cIiuPhnPQCjY/MiQu12ZIvVS5ljFH4gxQ+6IHdfG\n"
     "jjxDah2nGN59PRbxYvnKkKj9\n"
+    "-----END CERTIFICATE-----\n"
+    // Starfield Root G2 (Certainly: the files of Modrinth, cdn.modrinth.com)
+    "-----BEGIN CERTIFICATE-----\n"
+    "MIID3TCCAsWgAwIBAgIBADANBgkqhkiG9w0BAQsFADCBjzELMAkGA1UEBhMCVVMx\n"
+    "EDAOBgNVBAgTB0FyaXpvbmExEzARBgNVBAcTClNjb3R0c2RhbGUxJTAjBgNVBAoT\n"
+    "HFN0YXJmaWVsZCBUZWNobm9sb2dpZXMsIEluYy4xMjAwBgNVBAMTKVN0YXJmaWVs\n"
+    "ZCBSb290IENlcnRpZmljYXRlIEF1dGhvcml0eSAtIEcyMB4XDTA5MDkwMTAwMDAw\n"
+    "MFoXDTM3MTIzMTIzNTk1OVowgY8xCzAJBgNVBAYTAlVTMRAwDgYDVQQIEwdBcml6\n"
+    "b25hMRMwEQYDVQQHEwpTY290dHNkYWxlMSUwIwYDVQQKExxTdGFyZmllbGQgVGVj\n"
+    "aG5vbG9naWVzLCBJbmMuMTIwMAYDVQQDEylTdGFyZmllbGQgUm9vdCBDZXJ0aWZp\n"
+    "Y2F0ZSBBdXRob3JpdHkgLSBHMjCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoC\n"
+    "ggEBAL3twQP89o/8ArFvW59I2Z154qK3A2FWGMNHttfKPTUuiUP3oWmb3ooa/RMg\n"
+    "nLRJdzIpVv257IzdIvpy3Cdhl+72WoTsbhm5iSzchFvVdPtrX8WJpRBSiUZV9Lh1\n"
+    "HOZ/5FSuS/hVclcCGfgXcVnrHigHdMWdSL5stPSksPNkN3mSwOxGXn/hbVNMYq/N\n"
+    "Hwtjuzqd+/x5AJhhdM8mgkBj87JyahkNmcrUDnXMN/uLicFZ8WJ/X7NfZTD4p7dN\n"
+    "dloedl40wOiWVpmKs/B/pM293DIxfJHP4F8R+GuqSVzRmZTRouNjWwl2tVZi4Ut0\n"
+    "HZbUJtQIBFnQmA4O5t78w+wfkPECAwEAAaNCMEAwDwYDVR0TAQH/BAUwAwEB/zAO\n"
+    "BgNVHQ8BAf8EBAMCAQYwHQYDVR0OBBYEFHwMMh+n2TB/xH1oo2Kooc6rB1snMA0G\n"
+    "CSqGSIb3DQEBCwUAA4IBAQARWfolTwNvlJk7mh+ChTnUdgWUXuEok21iXQnCoKjU\n"
+    "sHU48TRqneSfioYmUeYs0cYtbpUgSpIB7LiKZ3sx4mcujJUDJi5DnUox9g61DLu3\n"
+    "4jd/IroAow57UvtruzvE03lRTs2Q9GcHGcg8RnoNAX3FWOdt5oUwF5okxBDgBPfg\n"
+    "8n/Uqgr/Qh037ZTlZFkSIHc40zI+OIF1lnP6aI+xy84fxez6nH7PfrHxBy22/L/K\n"
+    "pL/QlwVKvOoYKAKQvVR4CSFx09F9HdkWsKlhPdAKACL8x3vLCWRFCztAgfd9fDL1\n"
+    "mMpYjn0q7pBZc2T5NnReJaH1ZgUufzkVqSr7UIuOhWn0\n"
     "-----END CERTIFICATE-----\n";
 
 const mbedtls_x509_crt* roots() {
@@ -367,7 +395,9 @@ bool TlsStream::dial(const std::string& host, int port, int, int, std::string& e
     hints.ai_socktype = SOCK_STREAM;
     addrinfo* found = nullptr;
     if (getaddrinfo(host.c_str(), std::to_string(port).c_str(), &hints, &found) != 0) {
-        error = "no internet connection (could not find " + host + ")";
+        const int why = g_networkError;
+        error = why != 0 ? "the Wii could not join its network (error " + std::to_string(why) + "). Try again, or see Internet in the Wii Settings"
+                         : "no internet connection (could not find " + host + ")";
         return false;
     }
     Impl& m = *impl_;
@@ -487,21 +517,31 @@ extern "C" int socInit(void);
 
 namespace {
 // The IOS network stack, brought up at the first lookup (DHCP and all: a few seconds). False when the Wii has no network: then it is tried
-// again at a later lookup, 15 s on at the earliest (a failure kept for good made every address, even a dotted one, "cannot resolve").
+// again at a later lookup, 3 s on at the earliest (a failure kept for good made every address, even a dotted one, "cannot resolve"; one kept
+// for 15 s made the pack browser fail at every press after a start that failed once, as a real Wii's does now and then).
 bool networkUp() {
     static std::mutex mutex;
     static bool up = false;
     static std::optional<std::chrono::steady_clock::time_point> failedAt;
     const std::lock_guard lock(mutex);
-    if (up || (failedAt && std::chrono::steady_clock::now() - *failedAt < std::chrono::seconds(15))) return up;
+    if (up || (failedAt && std::chrono::steady_clock::now() - *failedAt < std::chrono::seconds(3))) return up;
     s32 r = -EAGAIN;
-    for (int tries = 0; r == -EAGAIN && tries < 400; ++tries) {
-        r = net_init();
-        if (r == -EAGAIN) usleep(25000);
+    for (int start = 0; start < 3 && r < 0; ++start) {  // (a wireless network that was not ready in time is there at the second or third start)
+        if (start > 0) {
+            falcon::log::line("[net] the network did not start (error %d): once more\n", static_cast<int>(r));
+            net_deinit();
+            usleep(500000);
+        }
+        r = -EAGAIN;
+        for (int tries = 0; r == -EAGAIN && tries < 400; ++tries) {
+            r = net_init();
+            if (r == -EAGAIN) usleep(25000);
+        }
     }
     // socket(), connect() and the rest go through libogc's "soc" device, which socInit (in libogc, no header) adds.
     const int soc = r >= 0 ? socInit() : -1;
-    std::printf("[net] net_init: %d, socInit: %d, IOS %d\n", static_cast<int>(r), soc, static_cast<int>(IOS_GetVersion()));
+    falcon::g_networkError = r < 0 ? static_cast<int>(r) : soc < 0 ? soc : 0;
+    falcon::log::line("[net] net_init: %d, socInit: %d, IOS %d\n", static_cast<int>(r), soc, static_cast<int>(IOS_GetVersion()));
     up = r >= 0 && soc >= 0;
     if (!up) failedAt = std::chrono::steady_clock::now();
     return up;
@@ -651,7 +691,7 @@ int getaddrinfo(const char* host, const char* service, const struct addrinfo* hi
         } else {  // (IOS's resolver gives up on some names, api.minecraftservices.com among them, which is an alias of an alias of an alias)
             const int why = errno;
             const bool found = lookupAddress(host, address);
-            std::printf("[net] IOS has no address for '%s' (errno %d); asked a DNS server: %s\n", host, why, found ? inet_ntoa(address) : "none");
+            falcon::log::line("[net] IOS has no address for '%s' (errno %d); asked a DNS server: %s\n", host, why, found ? inet_ntoa(address) : "none");
             if (!found) return EAI_NONAME;
         }
     }

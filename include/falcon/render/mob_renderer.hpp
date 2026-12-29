@@ -82,6 +82,9 @@ struct MobPose {
     bool outlineOnly = false;  // invisible but glowing: only the outline is drawn
     bool bodyHidden = false;   // invisible: the body model is not drawn, its armour and other layers are (LivingEntityRenderer)
     bool casting = false;
+    // What a humanoid does with its weapon: a bow drawn at its target, a crossbow being wound (crossbowTicks of 25) or held loaded, a skeleton's blade raised.
+    enum class Aim : std::uint8_t { None, Bow, CrossbowCharge, CrossbowHold, Blade } aim = Aim::None;
+    float crossbowTicks = 0.0f;
     float swing = 0.0f;      // a humanoid's arm at a blow or a throw: how far through it is (0..1; 0: not swinging)
     bool dancing = false;
     bool holding = false;    // something in hand (an allay's arms come forward)    // an allay to a jukebox (AllayModel.setupAnim: it sways and spins)    // an illager casting (IllagerModel SPELLCASTING: both arms up and waving)
@@ -181,6 +184,9 @@ public:
     // A painting: the picture ("kebab": textures/painting/kebab.png) on a square of widthBlocks x heightBlocks, its middle at `position`, facing `yaw` (0 is south).
     void renderPainting(const Matrix4f& viewProj, const std::array<double, 3>& cam, const std::string& name, int widthBlocks, int heightBlocks, const std::array<double, 3>& position, float yaw,
                         const std::array<float, 3>& light);
+
+    // Every model and picture let go, to be read again when it is next drawn (other resource packs).
+    void letGo();
 
 private:
     MobRenderer() = default;

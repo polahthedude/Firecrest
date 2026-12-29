@@ -62,6 +62,15 @@ public:
     [[nodiscard]] bool keepsWorldTicking() const override { return true; }
     [[nodiscard]] const char* prompts() const override { return "A Craft|B Exit|- Category"; }
 
+    // An element of a list to another place in it (or its end), the ones between moving up.
+    template <class T>
+    static void moveTo(std::vector<T>& list, std::size_t from, std::size_t to) {
+        to = std::min(to, list.size() - 1);
+        const auto at = [&](std::size_t i) { return list.begin() + static_cast<std::ptrdiff_t>(i); };
+        if (from < to) std::rotate(at(from), at(from + 1), at(to + 1));
+        else std::rotate(at(to), at(from), at(from + 1));
+    }
+
     static constexpr int kCategories = 7;
     static constexpr int kTypes = 4;  // crafting, banner, firework, dye
 
@@ -85,6 +94,8 @@ private:
         int slot = -1;       // the inventory slot it comes from, -1 when the inventory lacks it
         ItemStack shown;
     };
+    void refresh();       // build() again when the inventory or the unlocked recipes are not what it was made from; what is pointed at stays in its place
+    [[nodiscard]] std::size_t made() const;  // what it is made from
     void build();         // every recipe that fits the grid, sorted into categories and groups
     void showCategory(int category);
     void openInventory();  // (the last tab on a second screen)
@@ -115,6 +126,7 @@ private:
     [[nodiscard]] Group* picked();  // the chosen recipe's group on a second screen
     void step(Group& group, int by) { group.shown = std::clamp(group.shown + by, 0, static_cast<int>(group.variants.size()) - 1); }
     int chosen_ = 0;
+    std::size_t made_ = 0;
     bool barHeld_ = false;
     void renderType(GuiGraphics& g, ItemIcons& icons);  // a type page's body
     void craftPlaced();

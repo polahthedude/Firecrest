@@ -1,11 +1,13 @@
 #pragma once
 
+#include "falcon/assets/nbt.hpp"
 #include "falcon/world/chunk.hpp"
 #include "falcon/world/collision_shapes.hpp"
 #include "falcon/world/item_stack.hpp"
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <vector>
 
 namespace falcon {
@@ -27,13 +29,18 @@ struct ItemEntity {
     int health = 5;        // ItemEntity.health: fire, a cactus and lava take it
     int burn = 0;          // ticks it still burns
     int portalWait = 0;    // Entity.portalCooldown: ticks before a portal takes it (again)
+    std::vector<std::string> tags;  // (/tag)
     int thrower = 0;       // ItemEntity.thrower: the mob that let go of it, -1 the player, 0 nobody (not saved)
     bool onGround = false;
     float bobOffset = 0.0f;  // radians: where in its bobbing and spinning this item starts
     float yaw = 0.0f;  // degrees: the way it faces, random when it appears (ItemEntity's constructor)
+    // Not an item but a Marker: a place data packs remember, never seen nor touched, with this data. (The session keeps those apart, so nothing else meets one.)
+    std::shared_ptr<NbtTag> marker;
+    float pitch = 0.0f;  // (a marker's)
     float grown = 1.0f;        // drawn this big (an ominous item spawner's grows into being)
     float thrownScale = 0.0f;  // above 0: not an item lying about but a thrown one (ThrownItemRenderer: this size, facing the camera, still)
 
+    [[nodiscard]] bool gone() const { return stack.isEmpty() && !marker; }
     [[nodiscard]] Aabb box() const { return {x - kSize / 2.0, y, z - kSize / 2.0, x + kSize / 2.0, y + kSize, z + kSize / 2.0}; }
 };
 
@@ -41,6 +48,7 @@ class ItemEntities {
 public:
     // Puts an item in the world. `bobOffset` is a random angle in radians (the caller owns the random numbers).
     ItemEntity& spawn(ItemStack stack, double x, double y, double z, double vx, double vy, double vz, int pickupDelay, float bobOffset);
+    void add(ItemEntity item) { item.id = nextId_++, items_.push_back(std::move(item)); }  // (one that was kept: its number was another run's)
     // One game tick for every item: gravity, water and lava, the move and its friction, merging, ageing, despawning.
     void tick(const Level& level, const std::function<bool(int chunkX, int chunkZ)>& isChunkRendered = nullptr);
     [[nodiscard]] std::vector<ItemEntity>& items() { return items_; }

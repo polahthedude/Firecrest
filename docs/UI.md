@@ -109,6 +109,9 @@ settings (`services_.options`) and adds `optionToggle(caption, &GameOptions::fie
   lists, pack lists). Rows derive from `ScrollList::Entry`.
 - `GuiGraphics` - drawing: `text(...)` in the game font (with Unifont fallback), `blitSprite`,
   `fill`, `blit`, scissor clipping (`pushScissor`/`popScissor` nest inside a list row's clip), tooltips.
+- `menuColors` (`ui/menu_colors.hpp`) - the colours of the console look's panels, slots, tabs and keys. A resource pack
+  that redraws the containers sets them, read from its pictures: draw a new menu in these, not in fixed greys, and write
+  its labels in 0x404040 (`GuiGraphics::text` turns that into the pack's light ink on a dark panel).
 - `Screen::onClose()` leaves the screen; override it for a screen that saves something.
 
 ## Wiring it into an application

@@ -106,7 +106,8 @@ protected:
     int mouseY_ = 0;
 
 private:
-    std::vector<SlotView> placedViews();
+    // The slots as they are now, and the one pointed at, which points into them: never one without the other.
+    void refreshViews();
     std::vector<TooltipLine> above_;  // the tooltip, on the first screen
     void drawSlots(GuiGraphics& graphics);
     void drawCarried(GuiGraphics& graphics, int mouseX, int mouseY);

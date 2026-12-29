@@ -324,7 +324,7 @@ void GameSession::searchForIsland() {
         static const bool features = islands == nullptr || std::string_view(islands) != "0";
         const auto land = [&] {
             std::array<std::int16_t, 256> heights{};
-            pipeline->lodHeights(chunkOf(fl(x)), chunkOf(fl(z)), heights, nullptr, nullptr);
+            pipeline->groundHeights(chunkOf(fl(x)), chunkOf(fl(z)), heights);
             if (std::any_of(heights.begin(), heights.end(), [](std::int16_t y) { return y > 0; })) return true;  // (the void reads as its floor, y 0)
             if (!features) return false;
             worldgen::ChunkExtras extras;
@@ -475,13 +475,22 @@ std::optional<std::array<int, 3>> GameSession::closestPortal(const WorldEdits& e
     const std::array<int, 3> from = {fl(x), fl(y), fl(z)};
     std::optional<std::array<int, 3>> found;
     double best = 0.0;
-    edits.forEachNear(from[0], from[2], dimension == 1 ? 16 : 128, [&](int bx, int by, int bz, Block b) {
-        if (!portals().isPortal(b) || !border_.inside(bx, bz)) return;
+    const int reach = dimension == 1 ? 16 : 128;
+    std::set<std::array<int, 3>> theirs;  // (a world of the game's: those in its files, as far as nothing was built over them)
+    if (const auto& game = dims_[static_cast<std::size_t>(dimension)].game)
+        for (const auto& p : game->portalsNear(from[0], from[2], reach)) theirs.insert(p);
+    const auto look = [&](int bx, int by, int bz) {
+        if (!border_.inside(bx, bz)) return;
         const double dx = bx - from[0], dy = by - from[1], dz = bz - from[2], d = dx * dx + dy * dy + dz * dz;
         if (found && (d > best || (d == best && std::array{by, bx, bz} >= std::array{(*found)[1], (*found)[0], (*found)[2]}))) return;
         best = d;
         found = {bx, by, bz};
+    };
+    edits.forEachNear(from[0], from[2], reach, [&](int bx, int by, int bz, Block b) {
+        theirs.erase({bx, by, bz});
+        if (portals().isPortal(b)) look(bx, by, bz);
     });
+    for (const auto& [bx, by, bz] : theirs) look(bx, by, bz);
     return found;
 }
 

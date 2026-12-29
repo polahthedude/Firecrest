@@ -48,6 +48,7 @@ void testSwiftSneakSpeed();
 void testFrostWalkerCells();
 void testMinecarts();
 void testPushing();       // test_logic_push.cpp
+void testTwoPlayers();    // test_logic_push.cpp
 void testMobEffects();
 void testHazards();
 void testGolemDetails();

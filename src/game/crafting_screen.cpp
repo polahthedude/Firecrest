@@ -1,4 +1,6 @@
 #include "falcon/game/crafting_screen.hpp"
+
+#include "falcon/ui/menu_colors.hpp"
 #include "falcon/game/inventory_screen.hpp"
 
 #include "falcon/game/creative_tabs.hpp"
@@ -10,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <map>
+#include <optional>
 
 namespace falcon {
 namespace {
@@ -50,9 +53,9 @@ const std::array<std::vector<Mode>, CraftingScreen::kTypes>& typeModes() {
 }
 
 // The game's slot: a grey square, dark at the top left, white at the bottom right.
-void slot(GuiGraphics& g, int x, int y, int size = 18, std::uint32_t fill = 0xFF8B8B8Bu) {
-    g.fill(x, y, x + size, y + size, 0xFF373737u);
-    g.fill(x + 1, y + 1, x + size, y + size, 0xFFFFFFFFu);
+void slot(GuiGraphics& g, int x, int y, int size = 18, std::uint32_t fill = menuColors.slot) {
+    g.fill(x, y, x + size, y + size, menuColors.slotDark);
+    g.fill(x + 1, y + 1, x + size, y + size, menuColors.slotLight);
     g.fill(x + 1, y + 1, x + size - 1, y + size - 1, fill);
 }
 
@@ -78,9 +81,9 @@ void chosen(GuiGraphics& g, int x, int y, int w, int h) {
 
 // A recessed box of the panel (LCE's darker grey well with a label).
 void box(GuiGraphics& g, int x, int y, int w, int h) {
-    g.fill(x, y, x + w, y + h, 0xFF373737u);
-    g.fill(x + 1, y + 1, x + w, y + h, 0xFFFFFFFFu);
-    g.fill(x + 1, y + 1, x + w - 1, y + h - 1, 0xFFA9A9A9u);
+    g.fill(x, y, x + w, y + h, menuColors.slotDark);
+    g.fill(x + 1, y + 1, x + w, y + h, menuColors.slotLight);
+    g.fill(x + 1, y + 1, x + w - 1, y + h - 1, menuColors.box);
 }
 
 // LCE's category of what a recipe makes: armour and transport by name, the rest by the creative tab the item is in.
@@ -163,7 +166,43 @@ bool CraftingScreen::craftable(const Option& option) const {
     return std::none_of(cells.begin(), cells.end(), [](const Cell& c) { return c.used && c.slot < 0; });
 }
 
+std::size_t CraftingScreen::made() const {
+    if (services_.session == nullptr) return 0;
+    std::size_t h = services_.session->knownRecipeCount();
+    const auto mix = [&h](std::size_t v) { h = (h ^ v) * 16777619u; };
+    for (int i = 0; i < kMainSlots; ++i) {
+        const ItemStack& stack = services_.session->inventory().item(i);
+        mix(stack.isEmpty() ? 0 : static_cast<std::size_t>(stack.item) + 1), mix(stack.isEmpty() ? 0 : static_cast<std::size_t>(stack.count));
+    }
+    return h;
+}
+
+// After every craft, and whenever anything else changes what the player holds: the recipes the new items open are listed at once, and what can be
+// made now comes first. The group pointed at stays under the pointer, on the same recipe, so the next press makes another of it.
+void CraftingScreen::refresh() {
+    if (services_.session == nullptr || made() == made_) return;
+    services_.session->unlockRecipes();
+    auto& list = all_[static_cast<std::size_t>(category_)];
+    const int at = type_ != 0 ? -1 : filling() ? chosen_ : pointerGroup();
+    std::optional<Option> kept;
+    if (at >= 0 && at < static_cast<int>(list.size())) {
+        const Group& g = list[static_cast<std::size_t>(at)];
+        kept = g.variants[static_cast<std::size_t>(g.shown)];
+    }
+    build();
+    for (std::size_t i = 0; kept && i < list.size(); ++i) {
+        auto& variants = list[i].variants;
+        const auto same = std::find_if(variants.begin(), variants.end(), [&](const Option& o) { return o.shaped == kept->shaped && o.recipe == kept->recipe; });
+        if (same == variants.end()) continue;
+        list[i].shown = static_cast<int>(same - variants.begin());
+        moveTo(list, i, static_cast<std::size_t>(at));
+        break;
+    }
+    scroll_ = std::clamp(scroll_, 0, mostScroll());
+}
+
 void CraftingScreen::build() {
+    made_ = made();
     for (auto& c : all_) c.clear();
     const auto recipes = currentRecipeManager();
     if (!recipes) return;
@@ -254,18 +293,7 @@ void CraftingScreen::craft(Group& group) {
     std::vector<int> slots;
     for (const Cell& c : cells) slots.push_back(c.slot);
     give(slots, match->result, match->remainders);
-    if (services_.session->filteringCraftable()) {  // the filtered strip drops what can no longer be made: sorted again (this group is gone from it)
-        build();
-        scroll_ = std::clamp(scroll_, 0, mostScroll());
-        return;
-    }
-    // What can be made now: the same cell stays under the pointer, but its group's state (and the others') is worked out again.
-    for (auto& list : all_) {
-        for (Group& g : list) {
-            g.craftable = false;
-            for (const Option& v : g.variants) g.craftable = g.craftable || craftable(v);
-        }
-    }
+    refresh();
 }
 
 // One of each of `slots` (-1: none) out of the inventory, and the result and what stays behind into it.
@@ -622,7 +650,7 @@ void CraftingScreen::drawInventory(GuiGraphics& g, ItemIcons& icons) {
         g.pose().translate(static_cast<float>(r.x + 1), static_cast<float>(r.y + 1)).scale(static_cast<float>(small_ - 2) / 16.0f);
         drawItemStack(g, icons, stack, 0, 0);
         g.popPose();
-        if (type_ != 0 && (!allowed(stack) || usedOf(i) >= stack.count)) g.fill(r.x + 1, r.y + 1, r.x + r.width - 1, r.y + r.height - 1, 0x90C6C6C6u);
+        if (type_ != 0 && (!allowed(stack) || usedOf(i) >= stack.count)) g.fill(r.x + 1, r.y + 1, r.x + r.width - 1, r.y + r.height - 1, withAlphaOf(0x90000000u, menuColors.panel));
     }
 }
 
@@ -635,7 +663,7 @@ void CraftingScreen::renderType(GuiGraphics& g, ItemIcons& icons) {
     const std::string title = modes[static_cast<std::size_t>(category_)].title;
     g.text(title, static_cast<float>(leftX + leftW_ / 2 - g.textWidth(title) / 2), static_cast<float>(bodyY + 12), kDark, false);
     const std::string hint = "Add from the inventory";
-    g.text(hint, static_cast<float>(leftX + leftW_ / 2 - g.textWidth(hint) / 2), static_cast<float>(bodyY + 32), 0xFF707070u, false);
+    g.text(hint, static_cast<float>(leftX + leftW_ / 2 - g.textWidth(hint) / 2), static_cast<float>(bodyY + 32), menuColors.faint, false);
     box(g, rightX, bodyY + 6, rightW_, 62);
     box(g, leftX, lowY, leftW_, lowH);
     box(g, rightX, lowY, rightW_, lowH);
@@ -657,8 +685,8 @@ void CraftingScreen::renderType(GuiGraphics& g, ItemIcons& icons) {
     }
     const Rect out = resultCell();
     const int ay = out.y + 13;
-    g.fill(leftX + pad_ + 60, ay - 1, leftX + pad_ + 70, ay + 2, 0xFF9A9A9Au);
-    for (int i = 0; i < 4; ++i) g.fill(leftX + pad_ + 70 + i, ay - 3 + i, leftX + pad_ + 71 + i, ay + 4 - i, 0xFF9A9A9Au);
+    g.fill(leftX + pad_ + 60, ay - 1, leftX + pad_ + 70, ay + 2, menuColors.mark);
+    for (int i = 0; i < 4; ++i) g.fill(leftX + pad_ + 70 + i, ay - 3 + i, leftX + pad_ + 71 + i, ay + 4 - i, menuColors.mark);
     slot(g, out.x, out.y, out.width);
     if (!result.isEmpty()) drawItemStack(g, icons, result, out.x + 5, out.y + 5);
     const std::string inv = text("container.inventory");
@@ -686,7 +714,7 @@ void CraftingScreen::renderSecond(GuiGraphics& g, int mouseX, int mouseY) {
     // The list, and under it what the Craft button makes.
     const auto item = [&](const Rect& r, const ItemStack& stack, bool faded) {
         drawItemStack(g, icons, stack, r.x + 1, r.y + 1);
-        if (faded) g.fill(r.x + 1, r.y + 1, r.x + r.width, r.y + r.height, 0x90C6C6C6u);
+        if (faded) g.fill(r.x + 1, r.y + 1, r.x + r.width, r.y + r.height, withAlphaOf(0x90000000u, menuColors.panel));
     };
     const auto square = [&](const Rect& r) { slot(g, r.x, r.y, r.width + 1); };
     ItemStack result;
@@ -721,8 +749,8 @@ void CraftingScreen::renderSecond(GuiGraphics& g, int mouseX, int mouseY) {
             square(gridCell(i));
             if (const int s = placed_[static_cast<std::size_t>(i)]; s >= 0) item(gridCell(i), inventory.item(s).copyWithCount(1), false);
         }
-        g.fill(59, 54, 65, 57, 0xFF707070u);  // (an arrow from what there is to the grid)
-        for (int i = 0; i < 4; ++i) g.fill(58 - i, 52 + i, 59 - i, 59 - i, 0xFF707070u);
+        g.fill(59, 54, 65, 57, menuColors.faint);  // (an arrow from what there is to the grid)
+        for (int i = 0; i < 4; ++i) g.fill(58 - i, 52 + i, 59 - i, 59 - i, menuColors.faint);
         for (int i = 0; i < 4 * kSecondRows; ++i) square(secondCell(i / 4 * kSecondCols + 4 + i % 4));
         for (int i = 0; i < 4 * kSecondRows && scroll_ + i < static_cast<int>(slots.size()); ++i) {
             const int s = slots[static_cast<std::size_t>(scroll_ + i)];
@@ -776,14 +804,14 @@ void CraftingScreen::renderAbove(GuiGraphics& g, int width, int, const FrameTime
         const Cell& c = cells[static_cast<std::size_t>(i)];
         const int cx = off + i % across * 18, cy = off + i / across * 18;
         const bool lacking = c.used && c.slot < 0;
-        slot(g, cx, cy, 18, lacking ? 0xFFE07070u : 0xFF8B8B8Bu);
+        slot(g, cx, cy, 18, lacking ? 0xFFE07070u : menuColors.slot);
         if (c.used) drawItemStack(g, icons, c.shown, cx + 1, cy + 1);
         if (lacking) missing(g, cx, cy);
         ok = ok && !lacking;
     }
-    g.fill(60, 25, 68, 29, 0xFF707070u);
-    for (int i = 0; i < 5; ++i) g.fill(68 + i, 22 + i, 69 + i, 32 - i, 0xFF707070u);
-    slot(g, 78, 14, 26, ok || result.isEmpty() ? 0xFF8B8B8Bu : 0xFFE07070u);
+    g.fill(60, 25, 68, 29, menuColors.faint);
+    for (int i = 0; i < 5; ++i) g.fill(68 + i, 22 + i, 69 + i, 32 - i, menuColors.faint);
+    slot(g, 78, 14, 26, ok || result.isEmpty() ? menuColors.slot : 0xFFE07070u);
     if (!result.isEmpty()) drawItemStack(g, icons, result, 83, 19);
     g.popPose();
     if (result.isEmpty()) return;
@@ -796,6 +824,7 @@ void CraftingScreen::renderAbove(GuiGraphics& g, int width, int, const FrameTime
 }
 
 void CraftingScreen::render(GuiGraphics& g, int mouseX, int mouseY, const FrameTime& time) {
+    refresh();
     if (filling()) {
         if (services_.session != nullptr) renderSecond(g, mouseX, mouseY);
         return Screen::render(g, mouseX, mouseY, time);
@@ -841,7 +870,7 @@ void CraftingScreen::render(GuiGraphics& g, int mouseX, int mouseY, const FrameT
     const auto cell = [&](const Option& option, int x, int y, bool canMake) {
         slot(g, x, y, kCell);
         drawItemStack(g, icons, option.result, x + (kCell - 16) / 2, y + (kCell - 16) / 2);
-        if (!canMake) g.fill(x + 1, y + 1, x + kCell - 1, y + kCell - 1, 0x90C6C6C6u);
+        if (!canMake) g.fill(x + 1, y + 1, x + kCell - 1, y + kCell - 1, withAlphaOf(0x90000000u, menuColors.panel));
     };
     for (int i = 0; i < strip_; ++i) {
         const Rect r = stripCell(i);
@@ -872,16 +901,16 @@ void CraftingScreen::render(GuiGraphics& g, int mouseX, int mouseY, const FrameT
             const Cell& c = cells[static_cast<std::size_t>(i)];
             const int x = gx + (i % grid_) * cellSize, y = gy + (i / grid_) * cellSize;
             const bool lacking = c.used && c.slot < 0;
-            slot(g, x, y, cellSize, lacking ? 0xFFE07070u : 0xFF8B8B8Bu);
+            slot(g, x, y, cellSize, lacking ? 0xFFE07070u : menuColors.slot);
             if (c.used) drawItemStack(g, icons, c.shown, x + (cellSize - 16) / 2, y + (cellSize - 16) / 2);
             if (lacking) missing(g, x, y);
             ok = ok && !lacking;
         }
         const int ay = gy + grid_ * cellSize / 2;  // (a grey arrow, then the result)
-        g.fill(leftX + pad_ + 60, ay - 1, leftX + pad_ + 70, ay + 2, 0xFF9A9A9Au);
-        for (int i = 0; i < 4; ++i) g.fill(leftX + pad_ + 70 + i, ay - 3 + i, leftX + pad_ + 71 + i, ay + 4 - i, 0xFF9A9A9Au);
+        g.fill(leftX + pad_ + 60, ay - 1, leftX + pad_ + 70, ay + 2, menuColors.mark);
+        for (int i = 0; i < 4; ++i) g.fill(leftX + pad_ + 70 + i, ay - 3 + i, leftX + pad_ + 71 + i, ay + 4 - i, menuColors.mark);
         const int rx = leftX + pad_ + 82, ry = ay - 13;
-        slot(g, rx, ry, 26, ok ? 0xFF8B8B8Bu : 0xFFE07070u);
+        slot(g, rx, ry, 26, ok ? menuColors.slot : 0xFFE07070u);
         drawItemStack(g, icons, option.result, rx + 5, ry + 5);
         if (!ok) missing(g, rx, ry);
     }

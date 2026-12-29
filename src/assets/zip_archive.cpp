@@ -5,6 +5,8 @@
 #include <stb_image.h>  // declarations only; also provides the raw-deflate decoder we reuse
 
 #include <algorithm>
+#include <atomic>
+#include <list>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -60,11 +62,49 @@ std::uint64_t hashOf(const std::string& name) {  // (FNV-1a)
 
 }  // namespace
 
+namespace {
+std::atomic<long> gReads{0}, gFiles{0};
+}  // namespace
+
 // A zip that is read from its file piece by piece.
 struct ZipArchive::File {
     std::ifstream in;
     std::mutex mutex;
+    ~File();
+    bool read(std::size_t offset, std::size_t n, unsigned char* to) {  // (the caller holds the mutex)
+        ++gReads;
+        in.clear();
+        in.seekg(static_cast<std::streamoff>(offset));
+        in.read(reinterpret_cast<char*>(to), static_cast<std::streamsize>(n));
+        return in.gcount() == static_cast<std::streamsize>(n);
+    }
 };
+
+namespace {
+constexpr std::size_t kPiece = 32 * 1024;
+struct Piece {
+    const void* of = nullptr;
+    std::size_t number = 0;
+    std::vector<unsigned char> bytes;
+};
+std::mutex gPiecesMutex;  // (taken inside a file's)
+std::list<Piece> gPieces;  // the one used last first
+std::atomic<std::size_t> gMostPieces{0};
+}  // namespace
+
+ZipArchive::File::~File() {
+    const std::lock_guard<std::mutex> lock(gPiecesMutex);
+    std::erase_if(gPieces, [this](const Piece& p) { return p.of == this; });
+}
+
+void ZipArchive::readAhead(std::size_t pieces) {
+    gMostPieces = pieces;
+    const std::lock_guard<std::mutex> lock(gPiecesMutex);
+    while (gPieces.size() > pieces) gPieces.pop_back();
+}
+
+long ZipArchive::readsDone() { return gReads; }
+long ZipArchive::filesDone() { return gFiles; }
 
 // `n` bytes at `offset`: in the mapped file, or read into `room`. Null when they are not all there.
 const unsigned char* ZipArchive::bytes(std::size_t offset, std::size_t n, std::vector<unsigned char>& room) const {
@@ -72,16 +112,32 @@ const unsigned char* ZipArchive::bytes(std::size_t offset, std::size_t n, std::v
     if (data_ != nullptr) return data_ + offset;
     room.resize(n);
     const std::lock_guard<std::mutex> lock(file_->mutex);
-    file_->in.clear();
-    file_->in.seekg(static_cast<std::streamoff>(offset));
-    file_->in.read(reinterpret_cast<char*>(room.data()), static_cast<std::streamsize>(n));
-    return file_->in.gcount() == static_cast<std::streamsize>(n) ? room.data() : nullptr;
+    if (gMostPieces == 0 || n > kPiece) return file_->read(offset, n, room.data()) ? room.data() : nullptr;
+    const std::lock_guard<std::mutex> pieces(gPiecesMutex);
+    for (std::size_t at = offset; at < offset + n;) {
+        const std::size_t number = at / kPiece, from = number * kPiece;
+        auto it = std::find_if(gPieces.begin(), gPieces.end(), [&](const Piece& p) { return p.of == file_.get() && p.number == number; });
+        if (it == gPieces.end()) {
+            Piece fresh{file_.get(), number, std::vector<unsigned char>(std::min(kPiece, size_ - from))};
+            if (!file_->read(from, fresh.bytes.size(), fresh.bytes.data())) return nullptr;
+            while (!gPieces.empty() && gPieces.size() >= gMostPieces) gPieces.pop_back();
+            gPieces.push_front(std::move(fresh));
+        } else {
+            gPieces.splice(gPieces.begin(), gPieces, it);
+        }
+        const Piece& piece = gPieces.front();
+        const std::size_t part = std::min(offset + n, from + piece.bytes.size()) - at;
+        std::memcpy(room.data() + (at - offset), piece.bytes.data() + (at - from), part);
+        at += part;
+    }
+    return room.data();
 }
 
 std::optional<ZipArchive> ZipArchive::open(const std::filesystem::path& file) {
     ZipArchive zip;
     if (std::getenv("FALCON_LOW_MEM") != nullptr) {  // (the Wii cannot map a file: it would be in memory whole)
         zip.file_ = std::make_shared<File>();
+        zip.file_->in.rdbuf()->pubsetbuf(nullptr, 0);  // (32 KB a zip for as long as it is open, and every seek empties it)
         zip.file_->in.open(file, std::ios::binary | std::ios::ate);
         if (!zip.file_->in) return std::nullopt;
         zip.size_ = static_cast<std::size_t>(zip.file_->in.tellg());
@@ -188,6 +244,7 @@ std::optional<std::vector<unsigned char>> ZipArchive::read(const std::string& na
     const Entry* found = find(name);
     if (found == nullptr) return std::nullopt;
     const Entry& e = *found;
+    ++gFiles;
     constexpr std::uint32_t kMost = 64u << 20;  // (no picture, sound or list is near it: a zip made to fill the memory is)
     if (e.size > kMost) return std::nullopt;
 

@@ -11,6 +11,9 @@
 #include <utility>
 
 void test_control_schemes() {
+    // splitscreen: each player points across their own half, one above the other, and stops at its edge
+    CHECK(falcon::inOwnHalf(120.0, 480.0, 0) == 240.0 && falcon::inOwnHalf(360.0, 480.0, 1) == 240.0);
+    CHECK(falcon::inOwnHalf(300.0, 480.0, 0) == 479.0 && falcon::inOwnHalf(200.0, 480.0, 1) == 0.0);
     using namespace falcon;
     const auto bit = [](PadAction a) { return PadMapper::bit(a); };
 

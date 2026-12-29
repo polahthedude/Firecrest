@@ -27,6 +27,13 @@ public:
     // Takes away what the path reaches; how many were.
     int remove(NbtTag& root) const;
     [[nodiscard]] const std::string& text() const { return text_; }
+    [[nodiscard]] bool onlyKeys() const {  // a.b.c: one tag at most
+        for (const Node& n : nodes_) {
+            if (n.kind != Node::Kind::Key) return false;
+        }
+        return true;
+    }
+    [[nodiscard]] std::string firstKey() const { return !nodes_.empty() && nodes_[0].kind != Node::Kind::MatchObject ? nodes_[0].key : std::string(); }  // (empty: it may reach any)
 
     struct Node {
         enum class Kind { Key, Index, AllElements, MatchElement, MatchObject } kind = Kind::Key;

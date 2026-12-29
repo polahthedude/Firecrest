@@ -1,4 +1,5 @@
 #include "falcon/assets/data_packs.hpp"
+#include "falcon/assets/file_bundle.hpp"
 #include "falcon/worldgen/overworld_generator.hpp"
 #include "falcon/util/thread_local.hpp"
 #include "falcon/util/console.hpp"
@@ -52,10 +53,9 @@ private:
 
 // <gameData>/data/<namespace>/worldgen, or the directory itself when it is already the worldgen folder.
 std::filesystem::path resolveWorldgenDir(const std::filesystem::path& dir) {
-    std::error_code ec;
     const std::filesystem::path nested = dir / "data" / "minecraft" / "worldgen";
-    if (std::filesystem::is_directory(nested, ec)) return nested;
-    if (std::filesystem::is_directory(dir / "noise_settings", ec)) return dir;
+    if (bundle::isFolder(nested)) return nested;
+    if (bundle::isFolder(dir / "noise_settings")) return dir;
     return nested;
 }
 
@@ -72,8 +72,7 @@ std::filesystem::path findParameterFile(const std::filesystem::path& worldgenDir
     const std::string name = stripNamespace(preset) + ".json";
     const std::filesystem::path gd = gameDataDirOf(worldgenDir);
     for (const std::filesystem::path& p : {gd / "biome-parameters" / name, gd / "worldgen" / "biome_parameters" / name, worldgenDir / "biome_parameters" / name}) {
-        std::error_code ec;
-        if (std::filesystem::is_regular_file(p, ec)) return p;
+        if (bundle::isFile(p)) return p;
     }
     return gd / "biome-parameters" / name;
 }
@@ -645,8 +644,7 @@ int OverworldGenerator::surfaceHeightAt(int x, int z) const {
     return s.minY;
 }
 
-void OverworldGenerator::surfaceHeights(int chunkX, int chunkZ, std::array<std::int16_t, 256>& out, std::array<std::int16_t, 256>* layerBottom,
-                                        std::array<std::int16_t, 256>* under, bool adjusted) const {
+void OverworldGenerator::surfaceHeights(int chunkX, int chunkZ, std::array<std::int16_t, 256>& out, bool adjusted) const {
     const NoiseSettings& s = router_->settings();
     // The density of a band round the ground, not of the whole height: from 56 under the lowest preliminary surface at the chunk's corners and middle to 48 over the
     // highest, in whole cells of 8 from the bottom of the world (the corners the chunk itself interpolates between: the same values). Again over the whole height when
@@ -659,7 +657,7 @@ void OverworldGenerator::surfaceHeights(int chunkX, int chunkZ, std::array<std::
         }
     const int worldTop = s.minY + s.height;
     const int bottom = s.minY + std::max(0, (low - 56 - s.minY) / 8 * 8), top = std::min(worldTop, s.minY + ((std::max(high + 48, s.minY) - s.minY) / 8 + 1) * 8);
-    std::vector<float> band;  // (not kept: nothing of the LODs stays when they are off)
+    std::vector<float> band;  // (not kept)
     const auto scan = [&](const float* density, int minY, int height, bool whole) {
         for (int z = 0; z < 16; ++z) {
             for (int x = 0; x < 16; ++x) {
@@ -674,18 +672,6 @@ void OverworldGenerator::surfaceHeights(int chunkX, int chunkZ, std::array<std::
                 if (!whole && (top < 0 ? minY > s.minY : top == height - 1 && minY + height < worldTop)) return false;
                 top = std::max(top, 0);  // (the bottom of the world when nothing in the column is solid)
                 out[static_cast<std::size_t>(x + 16 * z)] = static_cast<std::int16_t>(minY + top);
-                if (layerBottom != nullptr && under != nullptr) {
-                    int bottomOf = top, below = top;
-                    int yi = top;
-                    while (yi > 0 && yi > top - 24 && column[yi - 1] > 0.0f) --yi;  // down through the top layer
-                    if (yi > 0 && yi > top - 24) {
-                        int g = yi - 1;
-                        while (g > 0 && g > top - 48 && column[g] <= 0.0f) --g;  // through the air to the ground under it
-                        if (column[g] > 0.0f) bottomOf = yi, below = g;
-                    }
-                    (*layerBottom)[static_cast<std::size_t>(x + 16 * z)] = static_cast<std::int16_t>(minY + bottomOf);
-                    (*under)[static_cast<std::size_t>(x + 16 * z)] = static_cast<std::int16_t>(minY + below);
-                }
             }
         }
         return true;
@@ -701,96 +687,6 @@ void OverworldGenerator::surfaceHeights(int chunkX, int chunkZ, std::array<std::
     const float* density = router_->finalDensityVolumeScratch(chunkX, chunkZ);
     if (adjusted && densityAdjust_) densityAdjust_(const_cast<float*>(density), chunkX, chunkZ, s.minY, s.height);  // (the scratch volume is this thread's own)
     scan(density, s.minY, s.height, true);
-}
-
-int OverworldGenerator::surfaceHeightQuickAt(int x, int z) const {
-    const NoiseSettings& s = router_->settings();
-    const int minY = s.minY, maxY = s.minY + s.height - 1;
-    const DensityFunction& density = router_->finalDensity();
-    const auto solid = [&](int y) { return density.compute(x, y, z) > 0.0f; };
-    int p = preliminarySurfaceAt(x, z);
-    if (!solid(p)) {
-        // Below the preliminary level there is air (a cave or the sea over a basin): walk down to the first solid block.
-        for (int y = p - 1; y >= minY; --y) {
-            if (solid(y)) return y;
-        }
-        return minY;
-    }
-    // Solid here: the top is above or at p. Gallop up while it stays solid, then bisect between the last solid block and the first air.
-    int lastSolid = p, step = 1;
-    int firstAir = 0;
-    bool foundAir = false;  // (a height can be negative, so none stands for "not yet")
-    while (!foundAir) {
-        const int y = std::min(lastSolid + step, maxY + 1);
-        if (y > maxY) {
-            firstAir = maxY + 1;
-            foundAir = true;
-        } else if (solid(y)) {
-            lastSolid = y;
-            step *= 2;
-        } else {
-            firstAir = y;
-            foundAir = true;
-        }
-    }
-    while (firstAir - lastSolid > 1) {
-        const int mid = lastSolid + (firstAir - lastSolid) / 2;
-        if (solid(mid)) lastSolid = mid;
-        else firstAir = mid;
-    }
-    return lastSolid;
-}
-
-int OverworldGenerator::surfaceHeightNear(int x, int z, int guess) const {
-    const NoiseSettings& s = router_->settings();
-    const int minY = s.minY, maxY = s.minY + s.height - 1;
-    const DensityFunction& density = router_->finalDensity();
-    const auto solid = [&](int y) { return density.compute(x, y, z) > 0.0f; };
-    const int start = std::clamp(guess, minY, maxY);
-    if (solid(start)) {
-        // The top is at or above the guess: gallop up while it stays solid, then halve the gap between the last solid block and the first air.
-        int lastSolid = start, step = 1, firstAir = 0;
-        bool foundAir = false;  // (heights are negative down to -64, so no height can stand for "not yet")
-        while (!foundAir) {
-            const int y = std::min(lastSolid + step, maxY + 1);
-            if (y > maxY) {
-                firstAir = maxY + 1;
-                foundAir = true;
-            } else if (solid(y)) {
-                lastSolid = y;
-                step *= 2;
-            } else {
-                firstAir = y;
-                foundAir = true;
-            }
-        }
-        while (firstAir - lastSolid > 1) {
-            const int mid = lastSolid + (firstAir - lastSolid) / 2;
-            if (solid(mid)) lastSolid = mid;
-            else firstAir = mid;
-        }
-        return lastSolid;
-    }
-    // Air at the guess: the top is below it. Gallop down to the first solid block, then halve the gap.
-    int lastAir = start, step = 1, firstSolid = 0;
-    bool foundSolid = false;
-    while (!foundSolid) {
-        const int y = lastAir - step;
-        if (y < minY) return minY;  // nothing in the column is solid
-        if (solid(y)) {
-            firstSolid = y;
-            foundSolid = true;
-        } else {
-            lastAir = y;
-            step *= 2;
-        }
-    }
-    while (lastAir - firstSolid > 1) {
-        const int mid = firstSolid + (lastAir - firstSolid) / 2;
-        if (solid(mid)) firstSolid = mid;
-        else lastAir = mid;
-    }
-    return firstSolid;
 }
 
 int OverworldGenerator::preliminarySurfaceAt(int x, int z) const {

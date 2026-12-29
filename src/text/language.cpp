@@ -10,26 +10,50 @@
 namespace falcon {
 namespace {
 
+using Entries = std::unordered_map<std::string, std::string>;
+
+// The lines of one file, straight into the table: as a tree of the whole file first they took several MB for a moment.
+struct Lines final : nlohmann::json_sax<nlohmann::json> {
+    explicit Lines(Entries& to) : entries(to) {}
+    Entries& entries;
+    std::string name;
+    int depth = 0;
+    bool null() override { return depth > 0; }
+    bool boolean(bool) override { return depth > 0; }
+    bool number_integer(number_integer_t) override { return depth > 0; }
+    bool number_unsigned(number_unsigned_t) override { return depth > 0; }
+    bool number_float(number_float_t, const string_t&) override { return depth > 0; }
+    bool string(string_t& value) override {
+        if (depth == 1) entries.insert_or_assign(name, value);
+        return depth > 0;
+    }
+    bool binary(binary_t&) override { return depth > 0; }
+    bool start_object(std::size_t) override { return ++depth > 0; }
+    bool key(string_t& k) override {
+        if (depth == 1) name = k;
+        return true;
+    }
+    bool end_object() override { return --depth >= 0; }
+    bool start_array(std::size_t) override { return depth++ > 0; }  // (a file must be an object)
+    bool end_array() override { return --depth >= 0; }
+    bool parse_error(std::size_t, const std::string&, const nlohmann::detail::exception&) override { return false; }
+};
+
 // Adds the entries of every copy of lang/<code>.json (the game's, then each pack's, a later one
 // overriding single keys). Returns false if there was no usable file at all.
-bool mergeLanguageFiles(const ResourceManager& resources, const std::string& code,
-                        std::unordered_map<std::string, std::string>& entries) {
+bool mergeLanguageFiles(const ResourceManager& resources, const std::string& code, Entries& entries) {
     const ResourceLocation loc("minecraft", "lang/" + code + ".json");
     bool anyValid = false;
-    std::vector<std::string> texts = resources.readAllText(loc);
+    const auto add = [&](const std::vector<unsigned char>& text) {
+        if (!nlohmann::json::accept(text.begin(), text.end())) return;  // a broken file is skipped, the rest still load
+        Lines lines(entries);
+        anyValid = nlohmann::json::sax_parse(text.begin(), text.end(), &lines) || anyValid;
+    };
+    resources.forEachCopy(loc, add);
     for (const auto& pack : resources.packs()) {  // a pack's own namespaces have translations too
         for (const std::string& ns : pack->namespaces()) {
             if (ns == "minecraft") continue;
-            if (const auto bytes = pack->read(ResourceLocation(ns, loc.path))) texts.emplace_back(bytes->begin(), bytes->end());
-        }
-    }
-    for (const std::string& text : texts) {
-        const nlohmann::json json = nlohmann::json::parse(text, nullptr, /*allow_exceptions=*/false);
-        if (!json.is_object()) continue;  // a broken file is skipped, the rest still load
-        anyValid = true;
-        if (entries.empty()) entries.reserve(json.size());
-        for (const auto& [key, value] : json.items()) {
-            if (value.is_string()) entries.insert_or_assign(key, value.get<std::string>());
+            if (const auto bytes = pack->read(ResourceLocation(ns, loc.path))) add(*bytes);
         }
     }
     return anyValid;

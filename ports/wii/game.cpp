@@ -296,7 +296,7 @@ unsigned g_dvmDefaultCachePages = 16;  // ponytail: 512 KB (64 pages took 2.4 MB
 
 extern bool g_cacheReady;  // (memset.cpp)
 
-int main() {
+int main(int appArgc, char** appArgv) {
     g_cacheReady = true;
     int code = 1;
     VIDEO_Init();
@@ -327,20 +327,32 @@ int main() {
         setenv("FALCON_DIRECT_UPLOAD", "1", 1);  // (meshes straight into the arena: a staging copy would only cost memory where buffers are bytes)
 
         std::vector<std::string> args = {"falcon"};
+        const auto take = [&](const std::string& line) {
+            if (const auto eq = line.find('='); line.rfind("FALCON_", 0) == 0 && eq != std::string::npos) {
+                setenv(line.substr(0, eq).c_str(), line.c_str() + eq + 1, 1);  // (FALCON_X=value: what an environment variable is on the PC)
+            } else if (!line.empty()) {
+                args.push_back(line);
+            }
+        };
         if (std::ifstream file("sd:/falcon/args.txt"); file) {
             for (std::string line; std::getline(file, line);) {
                 if (!line.empty() && line.back() == '\r') line.pop_back();
-                if (const auto eq = line.find('='); line.rfind("FALCON_", 0) == 0 && eq != std::string::npos) {
-                    setenv(line.substr(0, eq).c_str(), line.c_str() + eq + 1, 1);  // (FALCON_X=value: what an environment variable is on the PC)
-                } else if (!line.empty()) {
-                    args.push_back(line);
-                }
+                take(line);
             }
         } else {
             // (the render and simulation distances are the game folder's options: make_sd.ps1 sets 3 and 5)
             args.insert(args.end(), {"--mute", "--assets", "sd:/falcon/data/assets", "--data", "sd:/falcon/data", "--game-dir", "sd:/falcon/game", "--play", "New World",
                                      "--capture", "sd:/falcon/game.png", "--capture-after", "240"});
         }
+        // The <arguments> of the app's own meta.xml, from the Homebrew Channel: after args.txt, so a second Falcon on the card can differ from the first.
+        for (int i = 1; appArgv != nullptr && i < appArgc; ++i) {
+            if (appArgv[i] != nullptr) take(appArgv[i]);
+        }
+        std::string gameDir = "sd:/falcon/game";
+        for (std::size_t i = 1; i + 1 < args.size(); ++i) {
+            if (args[i] == "--game-dir") gameDir = args[i + 1];
+        }
+        say("game folder %s\n", gameDir.c_str());
 #ifdef FALCON_WII_POOL
         {  // The region for sections' blocks and light, before the game has anything in the heap (after args.txt, which may set FALCON_POOL_MB). ponytail: MB per loaded chunk measured
             // at RD3 (FALCON_POOL_MB overrides). For the most the game allows, whatever the option says now: started at render distance 2 and raised in play
@@ -354,6 +366,7 @@ int main() {
                 void* volatile all = std::malloc(end1 - brk - 64 * 1024);  // (volatile: the compiler drops a malloc that is only freed)
                 std::free(all);
             }
+            // (splitscreen has the same: enough round two players up to render distance 3; twice as much would leave no room for the rest)
             const int side = 2 * falcon::GameOptions::maxRenderDistance() + 3;
             double mb = 7.5 * side * side / 81.0;
             if (const char* e = std::getenv("FALCON_POOL_MB")) mb = std::atof(e);
@@ -400,17 +413,21 @@ int main() {
 #endif
                     if (still < 20 || told) continue;
                     told = true;
-                    char text[400];
-                    int n = std::snprintf(text, sizeof(text), "watchdog: no frame for 20 s (at %d s); main thread pc %08lx lr %08lx; stack", s,
-                                          static_cast<unsigned long>(mainThread->ctx.pc), static_cast<unsigned long>(mainThread->ctx.lr));
-                    u32 sp = mainThread->ctx.gpr[1];
-                    for (int i = 0; i < 16 && sp >= 0x80000000u && sp < 0x94000000u && (sp & 7) == 0; ++i) {
-                        const u32 next = *reinterpret_cast<const u32*>(sp);
-                        if (next < 0x80000000u || next >= 0x94000000u) break;
-                        n += std::snprintf(text + n, sizeof(text) - n, " %08lx", static_cast<unsigned long>(*reinterpret_cast<const u32*>(next + 4)));
-                        sp = next;
-                    }
-                    say("%s\n", text);
+                    const auto where = [](const char* what, int which, const KThread* th) {
+                        char text[400];
+                        int n = std::snprintf(text, sizeof(text), "watchdog: %s %d (state %d) pc %08lx lr %08lx; stack", what, which, static_cast<int>(th->state),
+                                              static_cast<unsigned long>(th->ctx.pc), static_cast<unsigned long>(th->ctx.lr));
+                        u32 sp = th->ctx.gpr[1];
+                        for (int i = 0; i < 24 && sp >= 0x80000000u && sp < 0x94000000u && (sp & 7) == 0; ++i) {
+                            const u32 next = *reinterpret_cast<const u32*>(sp);
+                            if (next < 0x80000000u || next >= 0x94000000u) break;
+                            n += std::snprintf(text + n, sizeof(text) - n, " %08lx", static_cast<unsigned long>(*reinterpret_cast<const u32*>(next + 4)));
+                            sp = next;
+                        }
+                        say("%s\n", text);
+                    };
+                    where("no frame for 20 s, main thread: second", s, mainThread);
+                    for (int i = 0; i < wiiGameThreadCount; ++i) where("game thread", i, wiiGameThreads[i]);  // (what the main one may be waiting for)
                 }
                 say("watchdog: %d s are up; heap %.1f MB; powering off\n", watchdogSeconds, heapMB());
                 powerOff();

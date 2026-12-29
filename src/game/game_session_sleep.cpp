@@ -200,7 +200,7 @@ void GameSession::tickSleep(bool leave) {
     if (gameRuleOn("advance_time")) dayTime_ = dayTime_ + 24000 - dayTime_ % 24000;
     if (gameRuleOn("advance_weather") && (weather_.raining || weather_.thundering)) weather_.set(0, 0, false, false);
     if (mobSim_ && !remote_) mobSim_->morningGifts(renderer_.level());
-    wakeUp();
+    eachPlayer([this] { if (sleepTicks_ >= 0) wakeUp(); });  // (both: the other would sleep through the next day as well)
 }
 
 // StrawBedBlock.destroyBed: both halves go, with no item.

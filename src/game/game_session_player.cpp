@@ -74,177 +74,20 @@ void GameSession::tickPlayer(double seconds, bool steering) {
     // A menu that does not stop the game (the inventory) takes the keys: no walking, no jumping, but the world goes on.
     const PlayerInput input = steering ? sampleInput() : PlayerInput{};
     if (steering && services_.options.toggleSprint && !input.forward) sprintLatched_ = false;  // stopping ends a toggled sprint
+    PlayerInput input2;
+    if (steering && joined_) {
+        const Seated second(*this, 1);
+        input2 = sampleInput();
+        if (services_.options.toggleSprint && !input2.forward) sprintLatched_ = false;
+    }
     // (On a server too, as the game does: held to 2, a frame longer than 100 ms walked the player in slow motion.)
     const int limit = remote_ ? kMaxTicksPerFrame : std::max(kMaxTicksPerFrame, static_cast<int>(static_cast<float>(kMaxTicksPerFrame) * cmd_.tickRate / 20.0f));
     for (int i = 0; i < std::min(due, limit); ++i) {
         const auto began = std::chrono::steady_clock::now();
         playerAgeTicks_ += 1.0;
         ++loggedTicks_;
-        ++sinceAttack_;
-        if (const Item held = inventory_.selectedItem().isEmpty() ? Item::Air : inventory_.selectedItem().item; held != attackItem_) {  // (Player.tick: another item in the hand)
-            attackItem_ = held;
-            resetAttackStrength();
-        }
-        bool jumpedThisTick = false;
-        if (!pinnedPose_) {  // (a pinned camera, for screenshots, freezes the player; the world goes on)
-            const double vx = player_.vx, vy = player_.vy, vz = player_.vz;  // (what it was going at, for a splash)
-            if (mount_ != 0) {
-                { const SlowPart slow("tickMount"); tickMount(input); }
-            } else if (sleepTicks_ >= 0) {
-                { const SlowPart slow("tickSleep"); tickSleep(input.shift); }
-            } else if (riding()) {
-                { const SlowPart slow("tickRiding"); tickRiding(input); }
-            } else {
-                if (ridingEntity_ >= 0 || boat_) leaveVehicle();
-                {
-                    const Aimed aimed(player_, aimLook());  // (a bow, crossbow, trident or rod lets go through the Wii Remote's crosshair)
-                    { const SlowPart slow("tickUsingItem"); tickUsingItem(); }
-                    { const SlowPart slow("tickBow"); tickBow(); }
-                    { const SlowPart slow("tickBundle"); tickBundle(); }
-                    { const SlowPart slow("tickCrossbow"); tickCrossbow(); }
-                    { const SlowPart slow("tickTrident"); tickTrident(); }
-                    { const SlowPart slow("tickFishing"); tickFishing(); }
-                    // A spear's charge: the ticks the use is held with a spear in hand; let go, it starts again.
-                    spearCharge_ = useHeld_ && inventory_.selectedItem().type().name.ends_with("_spear") ? spearCharge_ + 1 : 0;
-                    if (spearCharge_ > 0) spearStab();
-                }
-                if (pearlCooldown_ > 0) --pearlCooldown_;
-                if (windCooldown_ > 0) --windCooldown_;
-                if (hornCooldown_ > 0) --hornCooldown_;
-                // TurtleEggBlock.stepOn: walking on turtle eggs breaks one now and then (1 in 100 a tick; landing: crackTurtleEgg(3))
-                if (player_.onGround && (player_.x != player_.xo || player_.z != player_.zo)) crackTurtleEgg(100);
-                if (player_.onGround && !player_.sneaking && info_.gameType != 3)  // (RedStoneOreBlock.stepOn)
-                    lightOre(static_cast<int>(std::floor(player_.x)), static_cast<int>(std::floor(player_.y - 0.2)), static_cast<int>(std::floor(player_.z)));
-                if (physics_ && player_.onGround && info_.gameType != 3) physics_->stepOnIce(static_cast<int>(std::floor(player_.x)), static_cast<int>(std::floor(player_.y - 0.2)), static_cast<int>(std::floor(player_.z)));
-                // BigDripleafBlock.entityInside: standing on a leaf's top tilts it. ponytail: only the block under the middle of the feet is looked at.
-                if (physics_ && player_.onGround && player_.y - std::floor(player_.y) > 0.6875) physics_->bigDripleafStepOn(static_cast<int>(std::floor(player_.x)), static_cast<int>(std::floor(player_.y)), static_cast<int>(std::floor(player_.z)));
-                if (shieldCooldown_ > 0) --shieldCooldown_;
-                if (shieldTicks_ >= 0) {  // (held up while the use key is held and the shield stays in that hand)
-                    const ItemStack& held = shieldOffhand_ ? inventory_.offhand() : inventory_.selectedItem();
-                    if (!useHeld_ || dead_ || held.isEmpty() || held.type().name != "shield") shieldTicks_ = -1;
-                    else ++shieldTicks_;
-                }
-                if (mobSim_ && !dead_ && info_.gameType != 3) {  // AbstractArrow.playerTouch: the player's own stuck arrows come back
-                    for (ItemStack trident : mobSim_->pickUpTridents(player_.x, player_.y, player_.z)) {  // (and the player's own trident)
-                        if (!inventory_.add(trident)) dropFromPlayer(trident, false);
-                        playWorldSound("entity.item.pickup", SoundSource::Players, 0.2f, (randomFloat() - randomFloat()) * 1.4f + 2.0f);
-                    }
-                    if (mobSim_->pickUpArrows(player_.x, player_.y, player_.z, creative(), [this](ItemStack stack) { return inventory_.add(stack); }) > 0) {
-                        playWorldSound("entity.item.pickup", SoundSource::Players, 0.2f, (randomFloat() - randomFloat()) * 1.4f + 2.0f);
-                    }
-                }
-                if (!targetResets_.empty()) {
-                    std::erase_if(targetResets_, [this](const TargetReset& r) {
-                        if (r.at > gameTime_) return false;
-                        const Block b = renderer_.level().block(r.x, r.y, r.z);
-                        if (registry_->type(b).name == "composter" && registry_->get(b, "level") == "7") {  // (ComposterBlock.tick: ready)
-                            setBlock(r.x, r.y, r.z, registry_->with(b, "level", "8"));
-                            const std::array<double, 3> at = {r.x + 0.5, r.y + 0.5, r.z + 0.5};
-                            playWorldSound("block.composter.ready", SoundSource::Blocks, 1.0f, 1.0f, &at);
-                        }
-                        return true;
-                    });
-                }
-                player_.usingItem = usingItem_ || shieldTicks_ >= 0 || bowTicks_ >= 0 || crossbowTicks_ >= 0 || tridentTicks_ >= 0;
-                player_.gliderEquipped = gliderUsable();
-                player_.autoJump = services_.options.autoJump;
-                const bool wasOnGround = player_.onGround;
-                player_.dolphinsGrace = effects_.level("dolphins_grace") >= 0;
-                player_.entityBoxes.clear();
-                // Entity.canBeCollidedWith: a boat and a living shulker are solid; a grown happy ghast from above, and all round while it keeps still.
-                // (A minecart is not: it is only pushed.)
-                if (mobSim_ && !remote_ && info_.gameType != 3) {
-                    for (const Mob& m : mobSim_->mobs()) {
-                        if (m.dead() || m.id == mount_ || std::abs(m.x - player_.x) > 8.0 || std::abs(m.z - player_.z) > 8.0) continue;
-                        const std::string_view k = m.species->id;
-                        const Aabb box = m.box();
-                        if (m.boat || k == "shulker" || (k == "happy_ghast" && m.growth >= 0 && (player_.y >= box.maxY || m.stillTimeout > 0))) player_.entityBoxes.push_back(box);
-                    }
-                }
-                if (remote_ && info_.gameType != 3) {
-                    for (const auto& [id, p] : remote_->players()) {
-                        if (id == remote_->vehicle() || std::abs(p.x - player_.x) > 8.0 || std::abs(p.z - player_.z) > 8.0 || remote_->isPlayerEntity(p)) continue;
-                        const std::string* k = remote_->mobName(p.type);
-                        Aabb box{};
-                        if (k == nullptr || !(k->ends_with("_boat") || k->ends_with("_raft") || *k == "shulker" || *k == "happy_ghast") || !remoteBox(p, box)) continue;
-                        if (*k != "happy_ghast" || (!net::remoteBaby(*k, p) && player_.y >= box.maxY)) player_.entityBoxes.push_back(box);
-                    }
-                }
-                const double fellBefore = player_.fallDistance, yBefore = player_.y;
-                { const SlowPart slow("player_.tick"); player_.tick(input, renderer_.level()); }
-                if (!wasOnGround && player_.onGround) {
-                    crackTurtleEgg(3);  // (TurtleEggBlock.fallOn)
-                    if (const double fell = fellBefore + std::max(0.0, yBefore - player_.y); fell > 3.0 && !player_.flying) landingBits(player_.x, player_.y, player_.z, fell);
-                    const int fx = static_cast<int>(std::floor(player_.x)), fy = static_cast<int>(std::floor(player_.y - 0.2)), fz = static_cast<int>(std::floor(player_.z));
-                    if (!input.shift && !player_.flying && !dampensVibrations(renderer_.level().block(fx, fy, fz))) vibration(player_.x, player_.y, player_.z, 2);  // (GameEvent.HIT_GROUND)
-                    if (!remote_ && !player_.flying && info_.gameType != 3 && isBlockNamed(renderer_.level().block(fx, fy, fz), "farmland") &&
-                        tramplesFarmland(fellBefore + std::max(0.0, yBefore - player_.y), randomFloat(), 0.6f, 1.8f)) {  // FarmlandBlock.fallOn
-                        setBlock(fx, fy, fz, registry_->find("dirt").value_or(Block::Air));
-                        player_.y = std::max(player_.y, fy + 1.0);
-                    }
-                }
-                jumpedThisTick = input.jump && wasOnGround && !player_.onGround && player_.vy > 0.0;
-                { const SlowPart slow("tickGlide"); tickGlide(); }
-                if (player_.fallFlying && player_.fallFlyTicks % 10 == 9) vibration(player_.x, player_.y, player_.z, 4);  // (GameEvent.ELYTRA_GLIDE)
-                sendRemoteTick(input);
-            }
-            { const SlowPart slow("tickFovModifier"); tickFovModifier(); }
-            waterVisionTicks_ = nextWaterVisionTicks(waterVisionTicks_, player_.isUnderWater(), info_.gameType == 3);  // the eyes get used to the water
-            if (ready_ && !dead_) {
-                { const SlowPart slow("footsteps"); footsteps(input.shift); }
-                if (player_.honeySliding && randomFloat() < 0.2f) playWorldSound("block.honey_block.slide", SoundSource::Players, 1.0f, 1.0f);
-                if (const int damage = player_.takeFallDamage(); damage > 0 && survivalBars() && !remote_) fallDamage(damage);  // (on a server it says how much it hurt)
-                if (player_.inWater && !wasInWater_) splash(vx, vy, vz);
-                wasInWater_ = player_.inWater;
-                { const SlowPart slow("tickBody"); tickBody(); }
-                { const SlowPart slow("pickUpItems"); pickUpItems(); }
-                { const SlowPart slow("tickStatistics"); tickStatistics(jumpedThisTick); }
-            }
-        }
-        { const SlowPart slow("tickHealth"); tickHealth(); }
-        { const SlowPart slow("tickBossDark"); tickBossDark(); }
-        if (!remote_) {  // Depth Strider's water_movement_efficiency, a third a level
-            player_.attributes.waterMovementEfficiency = std::min(1.0, enchantmentLevel(inventory_.item(Inventory::kFeet), "depth_strider") * 0.3333333432674408);
-            // Soul Speed (boots) on a soul sand or soul soil block under the feet, and Swift Sneak (leggings) for the sneaking speed.
-            const std::string& under = registry_->type(renderer_.level().block(static_cast<int>(std::floor(player_.x)), static_cast<int>(std::floor(player_.y - 0.500001)), static_cast<int>(std::floor(player_.z)))).name;
-            const bool onSoul = !dead_ && (under == "soul_sand" || under == "soul_soil");
-            // (soul_speed's tick effects: every 5 ticks on the move a soul leaves the boots, one time in three with its sound)
-            if (onSoul && gameTime_ % 5 == 0 && player_.onGround && !player_.flying && enchantmentLevel(inventory_.item(Inventory::kFeet), "soul_speed") > 0) {
-                const double mx = player_.x - player_.xo, mz = player_.z - player_.zo;
-                if (std::hypot(mx, mz) * 20.0 >= 1.0e-5) {
-                    const double px = player_.x + (static_cast<double>(randomFloat()) - 0.5) * 0.6;
-                    const double pz = player_.z + (static_cast<double>(randomFloat()) - 0.5) * 0.6;
-                    (void)particles_.spawn("soul", px, player_.y + 0.1, pz, mx * -0.2, 0.1, mz * -0.2);
-                    if (randomFloat() < 0.35f) {
-                        const float pitch = 0.6f + randomFloat() * 0.4f;
-                        playWorldSound("particle.soul_escape", SoundSource::Players, 0.6f, pitch);
-                    }
-                }
-            }
-            player_.attributes.movementEfficiency = std::clamp(equipment().apply(Attribute::MovementEfficiency, onSoul ? soulSpeedEfficiency(enchantmentLevel(inventory_.item(Inventory::kFeet), "soul_speed")) : 0.0), 0.0, 1.0);
-            player_.attributes.sneakingSpeed = std::clamp(equipment().apply(Attribute::SneakingSpeed, sneakingSpeedFor(enchantmentLevel(inventory_.item(Inventory::kLegs), "swift_sneak"))), 0.0, 1.0);
-        }
-        // Frost Walker (boots): standing on the ground and not riding, the still water in reach of the boots freezes to frosted ice, one block under the feet.
-        if (ready_ && !remote_ && !dead_ && player_.onGround && mount_ == 0) {
-            if (const int level = enchantmentLevel(inventory_.item(Inventory::kFeet), "frost_walker"); level > 0) {
-                const auto ice = registry_->find("frosted_ice");
-                const int y = static_cast<int>(std::floor(player_.y)) - 1;
-                for (const auto& [x, z] : frostWalkerCells(player_.x, player_.z, level)) {
-                    const Block b = renderer_.level().block(x, y, z);
-                    if (!ice || registry_->type(b).name != "water" || registry_->state(b).fluidLevel != 0) continue;
-                    // ReplaceDisk predicate: air above the water, then Level.isUnobstructed for the frosted ice cell (touching does not count).
-                    if (registry_->type(renderer_.level().block(x, y + 1, z)).name != "air") continue;
-                    const Aabb cell = {static_cast<double>(x), static_cast<double>(y), static_cast<double>(z), x + 1.0, y + 1.0, z + 1.0};
-                    if (player_.boundingBox().intersects(cell) || (mobSim_ && mobSim_->occupied(cell)) || (physics_ && physics_->occupied(cell))) continue;
-                    setBlock(x, y, z, *ice);
-                }
-            }
-        }
-        { const SlowPart slow("tickAir"); tickAir(); }
-        { const SlowPart slow("tickBurning"); tickBurning(); }
-        { const SlowPart slow("tickHazards"); tickHazards(); }
-        if (totemTicks_ > 0) --totemTicks_;
-        if (totemTicks_ > kTotemTicks - 30) particles_.hitBurst("totem_of_undying", player_.x, player_.y + 0.9, player_.z, 0.6, 1.8, 16);  // (TrackingEmitter: sixteen a tick for thirty ticks)
+        tickPlayerOnce(input);
+        tickSecond(input2);
         if (remote_ || cmd_.worldRuns()) {
             { const SlowPart slow("tickWorldOnce"); tickWorldOnce(true); }
             if (cmd_.steps > 0) --cmd_.steps;
@@ -260,6 +103,174 @@ void GameSession::tickPlayer(double seconds, bool steering) {
     // Entity.checkBelowWorld: 64 below the dimension's floor (0 in the Nether and the End) the void hurts whoever is there, 4 at a time through
     // any protection, in Creative too.
     if (!pinnedPose_ && player_.y < static_cast<double>(rules().minY) - 64.0) hurt(4.0f, false, true, DamageKind::Void);
+}
+
+void GameSession::tickPlayerOnce(const PlayerInput& input) {
+    ++sinceAttack_;
+    if (const Item held = inventory_.selectedItem().isEmpty() ? Item::Air : inventory_.selectedItem().item; held != attackItem_) {  // (Player.tick: another item in the hand)
+        attackItem_ = held;
+        resetAttackStrength();
+    }
+    bool jumpedThisTick = false;
+    if (!pinnedPose_) {  // (a pinned camera, for screenshots, freezes the player; the world goes on)
+        const double vx = player_.vx, vy = player_.vy, vz = player_.vz;  // (what it was going at, for a splash)
+        if (mount_ != 0) {
+            { const SlowPart slow("tickMount"); tickMount(input); }
+        } else if (sleepTicks_ >= 0) {
+            { const SlowPart slow("tickSleep"); tickSleep(input.shift); }
+        } else if (riding()) {
+            { const SlowPart slow("tickRiding"); tickRiding(input); }
+        } else {
+            if (ridingEntity_ >= 0 || boat_) leaveVehicle();
+            {
+                const Aimed aimed(player_, aimLook());  // (a bow, crossbow, trident or rod lets go through the Wii Remote's crosshair)
+                { const SlowPart slow("tickUsingItem"); tickUsingItem(); }
+                { const SlowPart slow("tickBow"); tickBow(); }
+                { const SlowPart slow("tickBundle"); tickBundle(); }
+                { const SlowPart slow("tickCrossbow"); tickCrossbow(); }
+                { const SlowPart slow("tickTrident"); tickTrident(); }
+                { const SlowPart slow("tickFishing"); tickFishing(); }
+                // A spear's charge: the ticks the use is held with a spear in hand; let go, it starts again.
+                spearCharge_ = useHeld_ && inventory_.selectedItem().type().name.ends_with("_spear") ? spearCharge_ + 1 : 0;
+                if (spearCharge_ > 0) spearStab();
+            }
+            if (pearlCooldown_ > 0) --pearlCooldown_;
+            if (windCooldown_ > 0) --windCooldown_;
+            if (hornCooldown_ > 0) --hornCooldown_;
+            // TurtleEggBlock.stepOn: walking on turtle eggs breaks one now and then (1 in 100 a tick; landing: crackTurtleEgg(3))
+            if (player_.onGround && (player_.x != player_.xo || player_.z != player_.zo)) crackTurtleEgg(100);
+            if (player_.onGround && !player_.sneaking && info_.gameType != 3)  // (RedStoneOreBlock.stepOn)
+                lightOre(static_cast<int>(std::floor(player_.x)), static_cast<int>(std::floor(player_.y - 0.2)), static_cast<int>(std::floor(player_.z)));
+            if (physics_ && player_.onGround && info_.gameType != 3) physics_->stepOnIce(static_cast<int>(std::floor(player_.x)), static_cast<int>(std::floor(player_.y - 0.2)), static_cast<int>(std::floor(player_.z)));
+            // BigDripleafBlock.entityInside: standing on a leaf's top tilts it. ponytail: only the block under the middle of the feet is looked at.
+            if (physics_ && player_.onGround && player_.y - std::floor(player_.y) > 0.6875) physics_->bigDripleafStepOn(static_cast<int>(std::floor(player_.x)), static_cast<int>(std::floor(player_.y)), static_cast<int>(std::floor(player_.z)));
+            if (shieldCooldown_ > 0) --shieldCooldown_;
+            if (shieldTicks_ >= 0) {  // (held up while the use key is held and the shield stays in that hand)
+                const ItemStack& held = shieldOffhand_ ? inventory_.offhand() : inventory_.selectedItem();
+                if (!useHeld_ || dead_ || held.isEmpty() || held.type().name != "shield") shieldTicks_ = -1;
+                else ++shieldTicks_;
+            }
+            if (mobSim_ && !dead_ && info_.gameType != 3) {  // AbstractArrow.playerTouch: the player's own stuck arrows come back
+                for (ItemStack trident : mobSim_->pickUpTridents(player_.x, player_.y, player_.z)) {  // (and the player's own trident)
+                    if (!inventory_.add(trident)) dropFromPlayer(trident, false);
+                    playWorldSound("entity.item.pickup", SoundSource::Players, 0.2f, (randomFloat() - randomFloat()) * 1.4f + 2.0f);
+                }
+                if (mobSim_->pickUpArrows(player_.x, player_.y, player_.z, creative(), [this](ItemStack stack) { return inventory_.add(stack); }) > 0) {
+                    playWorldSound("entity.item.pickup", SoundSource::Players, 0.2f, (randomFloat() - randomFloat()) * 1.4f + 2.0f);
+                }
+            }
+            if (!targetResets_.empty()) {
+                std::erase_if(targetResets_, [this](const TargetReset& r) {
+                    if (r.at > gameTime_) return false;
+                    const Block b = renderer_.level().block(r.x, r.y, r.z);
+                    if (registry_->type(b).name == "composter" && registry_->get(b, "level") == "7") {  // (ComposterBlock.tick: ready)
+                        setBlock(r.x, r.y, r.z, registry_->with(b, "level", "8"));
+                        const std::array<double, 3> at = {r.x + 0.5, r.y + 0.5, r.z + 0.5};
+                        playWorldSound("block.composter.ready", SoundSource::Blocks, 1.0f, 1.0f, &at);
+                    }
+                    return true;
+                });
+            }
+            player_.usingItem = usingItem_ || shieldTicks_ >= 0 || bowTicks_ >= 0 || crossbowTicks_ >= 0 || tridentTicks_ >= 0;
+            player_.gliderEquipped = gliderUsable();
+            player_.autoJump = services_.options.autoJump;
+            const bool wasOnGround = player_.onGround;
+            player_.dolphinsGrace = effects_.level("dolphins_grace") >= 0;
+            player_.entityBoxes.clear();
+            // Entity.canBeCollidedWith: a boat and a living shulker are solid; a grown happy ghast from above, and all round while it keeps still.
+            // (A minecart is not: it is only pushed.)
+            if (mobSim_ && !remote_ && info_.gameType != 3) {
+                for (const Mob& m : mobSim_->mobs()) {
+                    if (m.dead() || m.id == mount_ || std::abs(m.x - player_.x) > 8.0 || std::abs(m.z - player_.z) > 8.0) continue;
+                    const std::string_view k = m.species->id;
+                    const Aabb box = m.box();
+                    if (m.boat || k == "shulker" || (k == "happy_ghast" && m.growth >= 0 && (player_.y >= box.maxY || m.stillTimeout > 0))) player_.entityBoxes.push_back(box);
+                }
+            }
+            if (remote_ && info_.gameType != 3) {
+                for (const auto& [id, p] : remote_->players()) {
+                    if (id == remote_->vehicle() || std::abs(p.x - player_.x) > 8.0 || std::abs(p.z - player_.z) > 8.0 || remote_->isPlayerEntity(p)) continue;
+                    const std::string* k = remote_->mobName(p.type);
+                    Aabb box{};
+                    if (k == nullptr || !(k->ends_with("_boat") || k->ends_with("_raft") || *k == "shulker" || *k == "happy_ghast") || !remoteBox(p, box)) continue;
+                    if (*k != "happy_ghast" || (!net::remoteBaby(*k, p) && player_.y >= box.maxY)) player_.entityBoxes.push_back(box);
+                }
+            }
+            const double fellBefore = player_.fallDistance, yBefore = player_.y;
+            { const SlowPart slow("player_.tick"); player_.tick(input, renderer_.level()); }
+            if (!wasOnGround && player_.onGround) {
+                crackTurtleEgg(3);  // (TurtleEggBlock.fallOn)
+                if (const double fell = fellBefore + std::max(0.0, yBefore - player_.y); fell > 3.0 && !player_.flying) landingBits(player_.x, player_.y, player_.z, fell);
+                const int fx = static_cast<int>(std::floor(player_.x)), fy = static_cast<int>(std::floor(player_.y - 0.2)), fz = static_cast<int>(std::floor(player_.z));
+                if (!input.shift && !player_.flying && !dampensVibrations(renderer_.level().block(fx, fy, fz))) vibration(player_.x, player_.y, player_.z, 2);  // (GameEvent.HIT_GROUND)
+                if (!remote_ && !player_.flying && info_.gameType != 3 && isBlockNamed(renderer_.level().block(fx, fy, fz), "farmland") &&
+                    tramplesFarmland(fellBefore + std::max(0.0, yBefore - player_.y), randomFloat(), 0.6f, 1.8f)) {  // FarmlandBlock.fallOn
+                    setBlock(fx, fy, fz, registry_->find("dirt").value_or(Block::Air));
+                    player_.y = std::max(player_.y, fy + 1.0);
+                }
+            }
+            jumpedThisTick = input.jump && wasOnGround && !player_.onGround && player_.vy > 0.0;
+            { const SlowPart slow("tickGlide"); tickGlide(); }
+            if (player_.fallFlying && player_.fallFlyTicks % 10 == 9) vibration(player_.x, player_.y, player_.z, 4);  // (GameEvent.ELYTRA_GLIDE)
+            sendRemoteTick(input);
+        }
+        { const SlowPart slow("tickFovModifier"); tickFovModifier(); }
+        waterVisionTicks_ = nextWaterVisionTicks(waterVisionTicks_, player_.isUnderWater(), info_.gameType == 3);  // the eyes get used to the water
+        if (ready_ && !dead_) {
+            { const SlowPart slow("footsteps"); footsteps(input.shift); }
+            if (player_.honeySliding && randomFloat() < 0.2f) playWorldSound("block.honey_block.slide", SoundSource::Players, 1.0f, 1.0f);
+            if (const int damage = player_.takeFallDamage(); damage > 0 && survivalBars() && !remote_) fallDamage(damage);  // (on a server it says how much it hurt)
+            if (player_.inWater && !wasInWater_) splash(vx, vy, vz);
+            wasInWater_ = player_.inWater;
+            { const SlowPart slow("tickBody"); tickBody(); }
+            { const SlowPart slow("pickUpItems"); pickUpItems(); }
+            if (seat_ == 0) { const SlowPart slow("tickStatistics"); tickStatistics(jumpedThisTick); }
+        }
+    }
+    { const SlowPart slow("tickHealth"); tickHealth(); }
+    if (seat_ == 0) { const SlowPart slow("tickBossDark"); tickBossDark(); }
+    if (!remote_) {  // Depth Strider's water_movement_efficiency, a third a level
+        player_.attributes.waterMovementEfficiency = std::min(1.0, enchantmentLevel(inventory_.item(Inventory::kFeet), "depth_strider") * 0.3333333432674408);
+        // Soul Speed (boots) on a soul sand or soul soil block under the feet, and Swift Sneak (leggings) for the sneaking speed.
+        const std::string& under = registry_->type(renderer_.level().block(static_cast<int>(std::floor(player_.x)), static_cast<int>(std::floor(player_.y - 0.500001)), static_cast<int>(std::floor(player_.z)))).name;
+        const bool onSoul = !dead_ && (under == "soul_sand" || under == "soul_soil");
+        // (soul_speed's tick effects: every 5 ticks on the move a soul leaves the boots, one time in three with its sound)
+        if (onSoul && gameTime_ % 5 == 0 && player_.onGround && !player_.flying && enchantmentLevel(inventory_.item(Inventory::kFeet), "soul_speed") > 0) {
+            const double mx = player_.x - player_.xo, mz = player_.z - player_.zo;
+            if (std::hypot(mx, mz) * 20.0 >= 1.0e-5) {
+                const double px = player_.x + (static_cast<double>(randomFloat()) - 0.5) * 0.6;
+                const double pz = player_.z + (static_cast<double>(randomFloat()) - 0.5) * 0.6;
+                (void)particles_.spawn("soul", px, player_.y + 0.1, pz, mx * -0.2, 0.1, mz * -0.2);
+                if (randomFloat() < 0.35f) {
+                    const float pitch = 0.6f + randomFloat() * 0.4f;
+                    playWorldSound("particle.soul_escape", SoundSource::Players, 0.6f, pitch);
+                }
+            }
+        }
+        player_.attributes.movementEfficiency = std::clamp(equipment().apply(Attribute::MovementEfficiency, onSoul ? soulSpeedEfficiency(enchantmentLevel(inventory_.item(Inventory::kFeet), "soul_speed")) : 0.0), 0.0, 1.0);
+        player_.attributes.sneakingSpeed = std::clamp(equipment().apply(Attribute::SneakingSpeed, sneakingSpeedFor(enchantmentLevel(inventory_.item(Inventory::kLegs), "swift_sneak"))), 0.0, 1.0);
+    }
+    // Frost Walker (boots): standing on the ground and not riding, the still water in reach of the boots freezes to frosted ice, one block under the feet.
+    if (ready_ && !remote_ && !dead_ && player_.onGround && mount_ == 0) {
+        if (const int level = enchantmentLevel(inventory_.item(Inventory::kFeet), "frost_walker"); level > 0) {
+            const auto ice = registry_->find("frosted_ice");
+            const int y = static_cast<int>(std::floor(player_.y)) - 1;
+            for (const auto& [x, z] : frostWalkerCells(player_.x, player_.z, level)) {
+                const Block b = renderer_.level().block(x, y, z);
+                if (!ice || registry_->type(b).name != "water" || registry_->state(b).fluidLevel != 0) continue;
+                // ReplaceDisk predicate: air above the water, then Level.isUnobstructed for the frosted ice cell (touching does not count).
+                if (registry_->type(renderer_.level().block(x, y + 1, z)).name != "air") continue;
+                const Aabb cell = {static_cast<double>(x), static_cast<double>(y), static_cast<double>(z), x + 1.0, y + 1.0, z + 1.0};
+                if (inPlayers(cell) || (mobSim_ && mobSim_->occupied(cell)) || (physics_ && physics_->occupied(cell))) continue;
+                setBlock(x, y, z, *ice);
+            }
+        }
+    }
+    { const SlowPart slow("tickAir"); tickAir(); }
+    { const SlowPart slow("tickBurning"); tickBurning(); }
+    { const SlowPart slow("tickHazards"); tickHazards(); }
+    if (totemTicks_ > 0) --totemTicks_;
+    if (totemTicks_ > kTotemTicks - 30) particles_.hitBurst("totem_of_undying", player_.x, player_.y + 0.9, player_.z, 0.6, 1.8, 16);  // (TrackingEmitter: sixteen a tick for thirty ticks)
 }
 
 // Minecraft.tick with the game frozen: the player goes on (and its effects), the rest stands where it is.
@@ -306,13 +317,16 @@ void GameSession::tickWorldOnce(bool withPlayer) {
             if (!(wool && dampensVibrations(*wool)) && !dampensVibrations(on)) vibration(e.x, e.y, e.z, 2, 35, e.thrower == -1);
         };
     }
+    // (MinecraftServer.tickChildren: the functions before anything in the world moves. Vein miners look for the item with Age:0s that a block dropped.)
+    if (ready_ && !remote_) { const SlowPart slow("tickCommands"); tickCommands(); }
     if (ready_ && !remote_) itemEntities_.tick(renderer_.level(), [this](int cx, int cz) { return renderer_.isChunkRendered(cx, cz); });  // (on a server the items are the server's: pumpRemote puts them there)
     if (ready_ && !remote_) {
         const auto feet = info_.gameType == 3 || dead_ ? std::nullopt : std::optional<std::array<double, 3>>({player_.x, player_.y, player_.z});
-        orbs_.tick(renderer_.level(), feet, player_.eyeHeight() / 2.0, [this](int cx, int cz) { return renderer_.isChunkRendered(cx, cz); });
+        std::optional<std::array<double, 3>> other;
+        if (const Player* p = otherPlayer(); p != nullptr && info_.gameType != 3 && !otherDead()) other = {p->x, p->y, p->z};
+        orbs_.tick(renderer_.level(), feet, player_.eyeHeight() / 2.0, [this](int cx, int cz) { return renderer_.isChunkRendered(cx, cz); }, other);
     }
     if (ready_) { const SlowPart slow("tickTime"); tickTime(); }
-    if (ready_ && !remote_) { const SlowPart slow("tickCommands"); tickCommands(); }
     if (bonusChestPending_ && ready_ && dimension_ == 0) placeBonusChest();
     if (ready_) { const SlowPart slow("tickWeather"); tickWeather(); }
     if (ready_) { const SlowPart slow("tickBorder"); tickBorder(); }
@@ -326,6 +340,10 @@ void GameSession::tickWorldOnce(bool withPlayer) {
     if (ghostTicks_ > 0) --ghostTicks_;
     if (!remote_) pumpHeadSkins();
     if (mount_ != 0 && !pinnedPose_) { const SlowPart slow("positionRider"); positionRider(); }  // (the mount has moved: now the rider)
+    if (joined_) {
+        const Seated second(*this, 1);
+        if (mount_ != 0) positionRider();
+    }
     if (ready_) { const SlowPart slow("tickPortal"); tickPortal(); }  // (on a server only its test commands)
     { const SlowPart slow("tickAnchorRespawn"); tickAnchorRespawn(); }
     if (ready_ && !remote_ && dimension_ == 2) { const SlowPart slow("tickEndGateway"); tickEndGateway(); }
@@ -412,11 +430,8 @@ void GameSession::tickFluids() {
     renderer_.endBatch();
 }
 
-void GameSession::tickMobs() {
-    if (!mobSim_) return;
-    const FramePart part(FramePart::kMobs);
-    MobTick in;
-    in.level = &renderer_.level();
+MobPlayer GameSession::mobView() {
+    MobPlayer in;
     in.player = {player_.x, player_.y, player_.z};
     in.playerEyeY = player_.eyeY();
     in.playerYaw = player_.yaw;
@@ -432,7 +447,6 @@ void GameSession::tickMobs() {
     in.playerSprinting = player_.sprinting;
     in.playerSwimming = player_.isSwimming();
     in.playerSleeping = sleepTicks_ >= 0;
-    in.gameTime = gameTime_;
     if (in.playerSleeping) {
         const std::string_view way = registry_->get(renderer_.level().block(sleepBed_[0], sleepBed_[1], sleepBed_[2]), "facing");
         in.bedHead = sleepBed_;
@@ -441,7 +455,6 @@ void GameSession::tickMobs() {
     in.playerHero = effects_.level("hero_of_the_village") >= 0 && !dead_ && info_.gameType != 3;
     in.shoulderLand = !dead_ && info_.gameType != 3 && !player_.flying && !player_.inWater && player_.onGround && mount_ == 0;
     in.shoulderDrop = dead_ || info_.gameType == 3 || player_.fallDistance > 0.5 || player_.inWater || player_.flying || sleepTicks_ >= 0 || hurtTime_ > 0;
-    in.thundering = dimension_ == 0 && weather_.thunder(1.0) > 0.9f;  // (Level.isThundering)
     in.playerVelocity = {player_.vx, player_.vy, player_.vz};
     for (const int slot : {Inventory::kFeet, Inventory::kLegs, Inventory::kChest, Inventory::kHead}) {  // (#piglin_safe_armor)
         const ItemStack& worn = inventory_.item(slot);
@@ -454,6 +467,19 @@ void GameSession::tickMobs() {
     in.mountStrafe = mountStrafe_;
     in.mountJump = mountJump_;
     in.playerEffects = static_cast<std::uint8_t>((effects_.level("slowness") >= 0 ? 1 : 0) | (effects_.level("poison") >= 0 ? 2 : 0) | (effects_.level("weakness") >= 0 ? 4 : 0));
+    if (info_.gameType != 3 && !dead_ && !inventory_.selectedItem().isEmpty()) in.playerHolding = inventory_.selectedItem().type().name;
+    return in;
+}
+
+void GameSession::tickMobs() {
+    if (!mobSim_) return;
+    const FramePart part(FramePart::kMobs);
+    const Seated first(*this, 0);  // (and again, whatever is thrown in between: Mobs::tick changes seats)
+    MobTick in;
+    static_cast<MobPlayer&>(in) = mobView();
+    in.level = &renderer_.level();
+    in.gameTime = gameTime_;
+    in.thundering = dimension_ == 0 && weather_.thunder(1.0) > 0.9f;  // (Level.isThundering)
     if (raid_.active && dimension_ == 0) in.raidCentre = raid_.center;
     in.difficulty = difficulty_;
     in.dayTime = dayTime_;
@@ -472,12 +498,16 @@ void GameSession::tickMobs() {
     in.maxCramming = std::atoi(gameRuleValue("max_entity_cramming").c_str());
     in.universalAnger = gameRuleOn("universal_anger");
     in.renderDistance = renderDistance();
-    if (info_.gameType != 3 && !dead_ && !inventory_.selectedItem().isEmpty()) in.playerHolding = inventory_.selectedItem().type().name;
     for (const auto& [pos, playing] : jukeboxes_) in.jukeboxes.push_back(pos);
     if (dimension_ == 0) in.worldSpawn = worldSpawn();
-    in.isChunkVisible = [this](int cx, int cz) { return renderer_.isChunkVisible(cx, cz); };
     in.isChunkRendered = [this](int cx, int cz) { return renderer_.isChunkRendered(cx, cz); };
-    { const SlowPart slow("mobSim.tick"); mobSim_->tick(in); }
+    MobTick other;
+    if (joined_) {
+        const Seated second(*this, 1);
+        other = in;  // (the world's part is the same)
+        static_cast<MobPlayer&>(other) = mobView();
+    }
+    { const SlowPart slow("mobSim.tick"); mobSim_->tick(in, joined_ ? &other : nullptr); }
     if (in.maxCramming > 0 && mobSim_->playerCrowd() > in.maxCramming - 1 && rng_() % 4u == 0) hurt(6.0f, false, true, DamageKind::Generic, "cramming");
     for (const auto& [id, amount] : std::exchange(thorns_, {})) {
         if (const Mob* m = mobSim_->find(id); m != nullptr && !m->dead()) {
@@ -601,6 +631,11 @@ void GameSession::tickHud(double seconds) {
     for (int i = 0; i < std::min(due, kMaxTicksPerFrame); ++i) {
         highlight_.tick(inventory_.selectedItem(), services_.options.notificationDisplayTime);
         hand_.tick(inventory_.selectedItem(), inventory_.offhand(), player_.yaw, player_.pitch);
+        if (joined_) {
+            const Seated second(*this, 1);
+            highlight_.tick(inventory_.selectedItem(), services_.options.notificationDisplayTime);
+            hand_.tick(inventory_.selectedItem(), inventory_.offhand(), player_.yaw, player_.pitch);
+        }
         if (chatFont_ != nullptr) chat_.tick(*chatFont_, services_.options);  // ages chat messages for the fade
         if (titleTime_ > 0 && --titleTime_ == 0) title_.clear(), subtitle_.clear();  // (Gui.tick)
         if (actionBarTime_ > 0) --actionBarTime_;
@@ -632,10 +667,13 @@ void GameSession::dropFromPlayer(const ItemStack& stack, bool scatter) {
 
 // Fades linearly with the distance from the head: gone at 16 blocks (more for a louder sound).
 double GameSession::soundReach(float volume, const std::array<double, 3>& at) const {
-    const auto head = player_.eye();
-    const double dx = at[0] - head[0], dy = at[1] - head[1], dz = at[2] - head[2];
-    const double range = 16.0 * std::max(1.0f, volume);
-    return std::clamp(1.0 - std::max(0.0, std::sqrt(dx * dx + dy * dy + dz * dz) - 1.0) / (range - 1.0), 0.0, 1.0);
+    const auto heard = [&](const Player& by) {
+        const auto head = by.eye();
+        const double dx = at[0] - head[0], dy = at[1] - head[1], dz = at[2] - head[2];
+        const double range = 16.0 * std::max(1.0f, volume);
+        return std::clamp(1.0 - std::max(0.0, std::sqrt(dx * dx + dy * dy + dz * dz) - 1.0) / (range - 1.0), 0.0, 1.0);
+    };
+    return joined_ ? std::max(heard(player_), heard(*otherPlayer())) : heard(player_);  // (both listen to the one TV)
 }
 
 std::uint64_t GameSession::startWorldSound(const std::string& event, SoundSource source, float volume, float pitch, const std::array<double, 3>* at) {
@@ -659,7 +697,7 @@ std::uint64_t GameSession::startWorldSound(const std::string& event, SoundSource
     pitch = std::clamp(pitch, 0.5f, 2.0f);
     // (a server plays the player's own sounds, a burp, at the player's feet)
     const bool onPlayer = at == nullptr || (std::hypot((*at)[0] - player_.x, (*at)[2] - player_.z) < 0.5 && std::abs((*at)[1] - player_.y) < 2.0);
-    const int remoteMs = remoteCue(event, onPlayer, byHand_);
+    const int remoteMs = seat_ == 0 ? remoteCue(event, onPlayer, byHand_) : 0;  // (the speaker is the first player's Remote)
     static const bool log = std::getenv("FALCON_SOUND_LOG") != nullptr;  // (for tests, which run muted: what would have been heard)
     if (log) falcon::log::line("sound %s volume %.2f pitch %.2f%s\n", event.c_str(), static_cast<double>(volume), static_cast<double>(pitch), remoteMs > 0 ? " (Wii Remote)" : "");
     const std::uint64_t voice = services_.sounds.play(event, source, volume, pitch, false, remoteMs);
@@ -986,14 +1024,7 @@ void GameSession::die() {
     }
 }
 
-void GameSession::respawn() {
-    if (remote_) {  // ServerboundClientCommandPacket PERFORM_RESPAWN: the server puts the player back (a position, the health, the inventory) and says so
-        remote_->sendRespawn();
-        dead_ = false;
-        vitals_.health = vitals_.maxHealth;
-        hurtTime_ = invulnerableTime_ = 0;
-        return;
-    }
+void GameSession::freshBody() {
     dead_ = false;
     effects_.clear();
     absorption_ = 0.0f;
@@ -1007,6 +1038,17 @@ void GameSession::respawn() {
     invulnerableTime_ = hurtTime_ = regenTimer_ = 0;
     lastHurt_ = 0.0f;
     lastHealthShown_ = displayHealth_ = static_cast<int>(vitals_.maxHealth);
+}
+
+void GameSession::respawn() {
+    if (remote_) {  // ServerboundClientCommandPacket PERFORM_RESPAWN: the server puts the player back (a position, the health, the inventory) and says so
+        remote_->sendRespawn();
+        dead_ = false;
+        vitals_.health = vitals_.maxHealth;
+        hurtTime_ = invulnerableTime_ = 0;
+        return;
+    }
+    freshBody();
     goToRespawnPoint(true);
 }
 
@@ -1424,7 +1466,7 @@ bool GameSession::giveItem(const std::string& spec) {
 // ObjectiveCriteria for the player: the stat criteria (minecraft.custom:minecraft.jump -> custom/jump; deathCount, totalKillCount) add what
 // the stat rose by; health, food, xp, level, air and armor are what the player has now.
 void GameSession::tickCriteria() {
-    const std::string& me = services_.playerName;
+    const std::string me = seatName();
     for (const Objective& o : scoreboard_.objectives) {
         const std::string& c = o.criteria;
         if (c == "dummy" || c == "trigger" || c.empty()) continue;

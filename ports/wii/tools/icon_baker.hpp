@@ -2,10 +2,14 @@
 
 #include "falcon/assets/image.hpp"
 #include "falcon/assets/resource_manager.hpp"
+#include "falcon/world/item_stack.hpp"
 
+#include <atomic>
 #include <cstddef>
 #include <filesystem>
 #include <map>
+#include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -26,5 +30,22 @@ struct BakedIcons {
 // item's (ItemIcons::pictureSlot), 32 x 32, by key. `packs`: resource packs to draw with (to compare with the game's own file for them).
 [[nodiscard]] BakedIcons bakeIcons(const std::filesystem::path& root, const std::filesystem::path& cache, const std::map<std::string, Image>& extra = {},
                                    const ResourceManager::PackList& packs = {});
+
+// For each resource pack a file of its own, with the pictures that are others with it on, and its pack.png made small (render/icon_cache.hpp:
+// packIconFile): a console only reads them, whatever packs are on. The game's own are drawn once, for the first pack.
+class PackIconBaker {
+public:
+    PackIconBaker(std::filesystem::path root, std::filesystem::path cache);
+    ~PackIconBaker();
+    // `done` counts up to `total`; empty bytes and no error: cancelled.
+    [[nodiscard]] BakedIcons bake(const std::shared_ptr<const ResourceSource>& pack, const std::optional<Image>& picture, std::atomic<int>& done, std::atomic<int>& total, const std::atomic<bool>& cancel);
+
+private:
+    struct Drawer;
+    std::filesystem::path root_, cache_;
+    std::unique_ptr<Drawer> game_;
+    std::vector<ItemStack> stacks_;
+    std::map<std::string, Image> plain_;
+};
 
 }  // namespace falcon

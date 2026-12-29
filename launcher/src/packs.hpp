@@ -40,6 +40,8 @@ struct FetchedPack {
 [[nodiscard]] Result<FetchedPack> fetchPack(HttpClient& http, PackKind kind, const std::string& id, const std::filesystem::path& card, const std::string& world,
                                             const std::filesystem::path& work, const ProgressFn& progress, const std::atomic<bool>& cancel);
 
+// The game's folder on a Wii's card, or on a New 3DS's.
+[[nodiscard]] std::string gameFolder(const std::filesystem::path& card);
 [[nodiscard]] std::vector<std::string> worldsOnCard(const std::filesystem::path& card);
 [[nodiscard]] std::vector<std::string> packsOnCard(const std::filesystem::path& card, PackKind kind, const std::string& world);
 // Only what packsOnCard() lists.

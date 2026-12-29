@@ -1,5 +1,6 @@
 // Rules of the world on the game's own data: how long blocks take to dig and what they drop, blocks that fall, burn and explode, redstone, and the command tree.
 // (Needs the game's exported data; without it the tests say so and pass.)
+#include "falcon/packs/pack_store.hpp"
 #include "falcon/world/block_support.hpp"
 #include "falcon/assets/asset_locator.hpp"
 #include "falcon/game/command_data.hpp"
@@ -25,6 +26,7 @@
 #include "falcon/world/player.hpp"
 #include "falcon/world/random_sequences.hpp"
 #include "falcon/world/world_save.hpp"
+#include "../src/game/command_runner.hpp"
 
 #include <algorithm>
 #include <array>
@@ -56,6 +58,7 @@ int g_failures = 0;
 using namespace falcon;
 
 int testFrameComparator(const BlockRegistry& blocks);  // test_world_frames.cpp
+int testGameWorlds(const falcon::BlockRegistry& blocks);  // (test_world_game.cpp)
 int testPortals(const BlockRegistry& blocks);  // test_world_portals.cpp
 int testClientPiston(const BlockRegistry& blocks);
 int testStructureLoot(const std::filesystem::path& dataDir, const std::filesystem::path& cacheDir, const BlockRegistry& blocks);  // test_world_structures.cpp
@@ -96,6 +99,13 @@ void test_commands_real(const std::filesystem::path& dataDir, const BlockRegistr
     const CommandParse badCount = parseCommand(*tree, cheats, "give @s stone abc");
     CHECK(!badCount.complete && badCount.error == "Expected integer");
     CHECK(parseCommand(*tree, cheats, "nonsense").error == "command.unknown.command");
+    {  // A function's line is read up to the "run": what follows is read when it is run.
+        CommandContext line = cheats;
+        line.upToRun = true;
+        const CommandParse some = parseCommand(*tree, line, "execute as @a at @s if score @s a matches 1.. run give @s nothing"), all = parseCommand(*tree, cheats, "execute as @a run give @s stone 5");
+        CHECK(some.complete && some.parts.back().node->redirectsToRoot && some.parts.size() == 12 && all.complete && all.parts.size() == 8);
+        CHECK(!parseCommand(*tree, line, "execute as @a run").complete && !parseCommand(*tree, line, "execute az @a run help").complete && !parseCommand(*tree, line, "give @s nothing").complete);
+    }
     {  // type= given more than once: all of them hold
         const auto passes = [](std::vector<std::string> wanted, const std::string& type) {
             std::multimap<std::string, std::string> options{{"limit", "5"}};
@@ -154,12 +164,72 @@ void test_command_data(const CommandTree& tree, const CommandContext& cheats, co
     DataPacks read;
     read.read(packs, {"file/b"}, {});
     CHECK(read.found().size() == 2 && read.description("file/a") == "First");
-    const std::vector<std::string>* hello = read.function("t:hello");
+    const DataPacks::Lines hello = read.function("t:hello");
     CHECK(hello != nullptr && hello->size() == 2 && (*hello)[0] == "say one two" && (*hello)[1] == "$say $(who)");
     CHECK(read.named("#minecraft:tick") == std::vector<std::string>{"t:hello"} && read.named("t:nothing").empty());
     read.read(packs, {}, {});
     CHECK(read.function("t:hello") != nullptr && (*read.function("t:hello"))[0] == "say over");  // (the later pack wins)
+    {  // Hundreds of functions with much the same names: each is found by its own, and one asked for again is the one that was kept.
+        for (int i = 0; i < 300; ++i) write(("b/data/t/function/a/long/way/down/number_" + std::to_string(i) + ".mcfunction").c_str(), ("say " + std::to_string(i)).c_str());
+        read.read(packs, {}, {});
+        bool all = read.functionNames().size() == 302;  // (with t:hello and the tag)
+        for (int i = 0; i < 300; ++i) {
+            const DataPacks::Lines lines = read.function("t:a/long/way/down/number_" + std::to_string(i));
+            all = all && lines != nullptr && lines->size() == 1 && (*lines)[0] == "say " + std::to_string(i);
+        }
+        CHECK(all && read.function("t:hello") == read.function("t:hello"));
+        CHECK(read.function("t:a/long/way/down/number_300") == nullptr && read.function("t:a/long/way") == nullptr && read.function("a:a") == nullptr);
+    }
     fs::remove_all(packs);
+    {  // The pack browser: what is asked, and what is taken from an answer.
+        using namespace packstore;
+        CHECK(searchPath(Kind::Data, "a b&c", Order::Best, 20) ==
+              "/v2/search?limit=20&offset=20&index=relevance&facets=%5B%5B%22project_type%3Adatapack%22%5D%2C%5B%22versions%3A26.4.1%22%2C%22versions%3A26.4%22%5D%5D&query=a%20b%26c");
+        CHECK(filesPath(Kind::Data, "../../x", "26.4.1").empty() && !filesPath(Kind::Resource, "123", "26.4.1").empty());
+        CHECK(safeFileName("../..\\a:b?.zip") == "a_b_.zip" && safeFileName("") == "pack.zip" && safeFileName("T v3.0.0+26.4.zip") == "T v3.0.0+26.4.zip" && safeFileName("..zip") == "pack.zip");
+        CHECK(ownServer("https://cdn.modrinth.com/data/a.zip") && !ownServer("http://cdn.modrinth.com/a.zip") && !ownServer("https://cdn.modrinth.com.evil.example/a.zip"));
+        const Page page = readPage(R"({"hits":[{"project_id":"ab","title":"T","author":"me","description":"line\none","downloads":12,"color":255,"versions":["1"]},{"title":"no id"},7],"total_hits":31})");
+        CHECK(page.error.empty() && page.total == 31 && page.items.size() == 1 && page.items[0].about == "line one" && page.items[0].downloads == 12 && page.items[0].color == 255);
+        CHECK(!readPage("<html>").error.empty() && !readPage("[]").error.empty());
+        const std::string sha(40, 'A');
+        const auto modrinth = [&](const std::string& url, const std::string& name) {
+            return readFile(R"([{"version_number":"3","files":[{"primary":false},{"primary":true,"filename":")" + name + R"(","url":")" + url + R"(","size":9,"hashes":{"sha1":")" + sha + R"("}}]}])");
+        };
+        const File good = modrinth("https://cdn.modrinth.com/a.zip", "a.zip");
+        CHECK(good.error.empty() && good.size == 9 && good.version == "3" && good.sha1 == std::string(40, 'a'));
+        CHECK(!modrinth("https://other.example/a.zip", "a.zip").error.empty() && !modrinth("https://cdn.modrinth.com/a.jar", "a.jar").error.empty() && !readFile("[]").error.empty());
+    }
+    {  // An array's numbers take the room the widest needs, and say the same whatever that is.
+        NbtNumbers n;
+        std::vector<std::int64_t> same;
+        for (const std::int64_t v : {std::int64_t{0}, std::int64_t{-128}, std::int64_t{127}, std::int64_t{128}, std::int64_t{-32769}, std::int64_t{5}, std::int64_t{1} << 40, std::int64_t{-1}}) {
+            n.push_back(v), same.push_back(v);
+            CHECK(n.list() == same && n.size() == same.size() && n[0] == 0);
+        }
+        n.set(1, 70000), same[1] = 70000;
+        CHECK(n == NbtNumbers(same) && !(n == NbtNumbers{0, 1}));
+        n.truncate(2);
+        CHECK(n == NbtNumbers({0, 70000}));
+    }
+
+    {  // What is asked of every entity: the quick questions first, each without its "!"; and what keeps what was read: what is asked for every tick stays.
+        const auto sel = CommandRunner::readySelector("@e[type=!pig,nbt={a:[1,2]},scores={x=1..},tag=!done,dx=3,tag=mine,limit=2]");
+        std::string tests;
+        for (const auto& t : sel->tests) tests += std::string(t.key) + (t.negate ? "!" : "=") + t.value + ";";
+        CHECK(sel->kind == 'e' && sel->box && sel->error.empty() && sel->options.size() == 7 && tests == "tag!done;tag=mine;scores={x=1..};nbt={a:[1,2]};");
+        CommandCache::Kept<std::shared_ptr<const int>> kept;
+        int made = 0;
+        const auto get = [&](const std::string& key) { return CommandCache::of(kept, key, [&] { return std::make_shared<const int>(++made); }); };
+        const auto first = get("one");
+        CHECK(*get("one") == 1 && made == 1);
+        for (std::size_t i = 0; i < CommandCache::kMost * 5; ++i) {
+            (void)get(std::to_string(i));
+            if (i % 100 == 0) CHECK(*get("one") == 1);
+        }
+        CHECK(kept.now.size() + kept.before.size() <= CommandCache::kMost * 2 && *first == 1 && made == 1 + static_cast<int>(CommandCache::kMost) * 5);
+        (void)get("0");
+        CHECK(made == 2 + static_cast<int>(CommandCache::kMost) * 5);
+    }
 
     std::string missing;
     const NbtTag arguments = NbtTag::compound().put("who", NbtTag::ofString("Ty")).put("n", NbtTag::ofInteger(NbtTag::Type::Int, 4));
@@ -485,6 +555,19 @@ void test_block_physics_real(const std::filesystem::path& dataDir, const BlockRe
     for (int i = 0; i < 40; ++i) physics.tick();
     CHECK(physics.primedTnt().empty());  // it went off
 
+    // A blast destroys what lies there, not what those it kills drop: the player's things were gone with the creeper that killed them.
+    {
+        ItemEntities lying;
+        const ItemStack thing(itemRegistry().find("stick").value(), 1);
+        lying.spawn(thing, 8.5, 80.0, 8.5, 0.0, 0.0, 0.0, 10, 0.0f);
+        BlockPhysics::Host creeper = host;
+        creeper.player = [] { return PhysicsPlayer{Aabb{8.2, 80.0, 8.2, 8.8, 81.8, 8.8}, 81.6, true}; };
+        creeper.hurtPlayer = [&](float) { lying.spawn(thing, 8.5, 81.3, 8.5, 0.0, 0.2, 0.0, 40, 0.0f); };
+        BlockPhysics blast(level, behaviours, lying, creeper, 99);
+        blast.explode(8.5, 80.1, 8.0, 3.0f, false);
+        CHECK(lying.items().size() == 2 && lying.items()[0].stack.isEmpty() && !lying.items()[1].stack.isEmpty());
+    }
+
     // A blue wither skull's blast (power 1, resistances capped at 0.8): obsidian beside it goes, bedrock stays; a plain power-1 blast leaves both.
     const Block obsidian = blocks.find("obsidian").value(), bedrock = blocks.find("bedrock").value();
     level.setBlock(4, 70, 4, obsidian);
@@ -724,6 +807,21 @@ void test_mining_real(const std::filesystem::path& dataDir, const BlockRegistry&
     int rewardStacks = 0;
     for (const ItemStack& s : loot.containerLoot("chests/trial_chambers/reward", 27, random)) rewardStacks += s.isEmpty() ? 0 : 1;
     CHECK(rewardStacks >= 2);
+    {  // A pack's items with several components and enchantments of their own, through a nested table (this ended the game: the list was gone while it was walked).
+        namespace fs = std::filesystem;
+        const fs::path pack = fs::temp_directory_path() / "falcon_loot_pack", tables = pack / "data/minecraft/loot_table/chests";
+        fs::create_directories(tables);
+        std::ofstream(tables / "outer.json") << R"({"pools":[{"rolls":1,"entries":[{"type":"minecraft:loot_table","value":"minecraft:chests/inner"}]}]})";
+        std::ofstream(tables / "inner.json") << R"({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:iron_sword","modifier":[)"
+                                                R"({"type":"minecraft:set_components","components":{"minecraft:rarity":"epic","minecraft:repair_cost":7,"minecraft:unbreakable":{}}},)"
+                                                R"({"type":"minecraft:set_enchantments","enchantments":{"minecraft:sharpness":3,"minecraft:unbreaking":2}}]}]}]})";
+        BlockLoot packed(dataDir, blocks);
+        packed.pack = pack;
+        std::string all;
+        for (const ItemStack& s : packed.containerLoot("chests/outer", 27, random)) all += s.components;
+        for (const char* const part : {"rarity", "repair_cost", "unbreakable", "sharpness", "unbreaking"}) CHECK(all.find(part) != std::string::npos);
+        fs::remove_all(pack);
+    }
     const std::vector<ItemStack> none = loot.containerLoot("chests/no_such_table", 27, random);
     CHECK(none.size() == 27 && std::all_of(none.begin(), none.end(), [](const ItemStack& s) { return s.isEmpty(); }));
     // Fishing: one catch a time; treasure (a name tag, a saddle, a nautilus shell ...) only from open water, fish most of the time.
@@ -2178,6 +2276,7 @@ int main() {
     test_run_merge(*blocks);
     g_failures += testFrameComparator(*blocks);
     g_failures += testPortals(*blocks);
+    g_failures += testGameWorlds(*blocks);
     g_failures += testClientPiston(*blocks);
     g_failures += testStructureLoot(dataDir, cache, *blocks);
     if (g_failures != 0) {

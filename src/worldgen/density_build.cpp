@@ -722,7 +722,12 @@ std::unique_ptr<DensityGraph> DensityGraphBuilder::build() {
         forEachChild(g, n, [&](int c) { cost += g.costs[static_cast<std::size_t>(c)]; });
         g.costs[i] = cost;
     }
-    for (RootPlan& plan : g.plans) describeCells(g, plan);
+    for (RootPlan& plan : g.plans) {
+        describeCells(g, plan);
+        RootPlan fine;
+        if (!plan.cells && splitCells(g, plan.root, fine)) describeCells(g, fine);
+        g.cellPlans.push_back(fine.cells ? std::move(fine) : RootPlan{});
+    }
     // (a data pack's, as a rule: the game's own ask for one noise a block at the most, or can be made by cells)
     for (const RootPlan& plan : g.plans) {
         RootPlan wide;
@@ -733,7 +738,7 @@ std::unique_ptr<DensityGraph> DensityGraphBuilder::build() {
             const Node& n = g.nodes[static_cast<std::size_t>(id)];
             return n.op == Op::Noise && n.i1 == 0 && (n.axes & kAxisY) != 0;
         });
-        if (plan.cells || noises < 2) wide = RootPlan{};
+        if (plan.cells || noises < (plan.interps.empty() ? 1 : 2)) wide = RootPlan{};
         wide.slotOf.assign(wide.root < 0 ? 0 : g.nodes.size(), -1);
         for (const int id : wide.region) wide.slotOf[static_cast<std::size_t>(id)] = wide.slotCount++;
         g.widePlans.push_back(std::move(wide));

@@ -5,6 +5,7 @@
 # Not part of the ordinary build: it carries the Wii's programs, which are built first (ports/wii/README.md), into FALCON_WII_BUILD_DIR.
 # On other systems there is no window, only what the tests and CI use: the logic, and falcon_fetch_game.
 set(FALCON_WII_BUILD_DIR "${CMAKE_SOURCE_DIR}/build-wii" CACHE PATH "Where falcon_wii_game.dol and falcon_wii_forwarder.dol are")
+set(FALCON_3DS_GAME "${CMAKE_SOURCE_DIR}/build-3ds/falcon_3ds_game.3dsx" CACHE FILEPATH "The 3DS's game. Without it the builder offers the Wii only.")
 set(FALCON_LAUNCHER_DIST "${CMAKE_SOURCE_DIR}/dist-launcher" CACHE PATH "Where the finished builder is placed")
 
 # ---------------------------------------------------------------------------
@@ -18,6 +19,8 @@ add_library(falcon_launcher_core STATIC EXCLUDE_FROM_ALL
     src/tables.cpp
     src/legacy4j.cpp
     src/package.cpp
+    src/cards.cpp
+    src/romfs.cpp
     src/packs.cpp
     "${CMAKE_SOURCE_DIR}/tools/animation_reader.cpp"
 )
@@ -31,10 +34,14 @@ if(WIN32)
         src/resources.cpp
         src/wad.cpp
         src/wii.cpp
+        src/game_data.cpp
+        src/pack_pictures.cpp
+        src/n3ds.cpp
+        src/hbl.cpp   # Winsock
         src/app.cpp
         "${CMAKE_SOURCE_DIR}/ports/wii/tools/icon_baker.cpp")
     target_compile_definitions(falcon_launcher_core PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
-    target_link_libraries(falcon_launcher_core PUBLIC winhttp bcrypt crypt32 ole32 shell32 shlwapi uuid advapi32)
+    target_link_libraries(falcon_launcher_core PUBLIC winhttp ws2_32 iphlpapi bcrypt crypt32 ole32 shell32 shlwapi uuid advapi32)
 else()
     target_sources(falcon_launcher_core PRIVATE src/http_posix.cpp)  # (HTTP/1.1 over OpenSSL, with the game's src/platform/tls_http.cpp)
 endif()
@@ -77,6 +84,10 @@ set(WII_GAME    "${FALCON_WII_BUILD_DIR}/falcon_wii_game.dol")
 set(WII_FORWARD "${FALCON_WII_BUILD_DIR}/falcon_wii_forwarder.dol")
 set(WII_CHANNEL "${CMAKE_CURRENT_BINARY_DIR}/wii_channel.bin")
 set(GAME_TABLES "${CMAKE_CURRENT_SOURCE_DIR}/tables/GameTables.java")
+if(EXISTS "${FALCON_3DS_GAME}")
+    set(N3DS_LINE "N3DS_GAME RCDATA \"${FALCON_3DS_GAME}\"\n")
+    set(N3DS_GAME "${FALCON_3DS_GAME}")
+endif()
 set(PC_GAME     "${CMAKE_BINARY_DIR}/Falcon.exe")  # (falcon_client)
 add_custom_command(OUTPUT "${WII_CHANNEL}"
     COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_SOURCE_DIR}/ports/wii/make_wad.py" --dol "${WII_FORWARD}" --contents "${WII_CHANNEL}"
@@ -91,7 +102,7 @@ file(GENERATE OUTPUT "${LAUNCHER_RC}" CONTENT
 BUILDER_UI RCDATA \"${UI_PAGE}\"
 WII_GAME RCDATA \"${WII_GAME}\"
 WII_CHANNEL RCDATA \"${WII_CHANNEL}\"
-GAME_TABLES RCDATA \"${GAME_TABLES}\"
+${N3DS_LINE}GAME_TABLES RCDATA \"${GAME_TABLES}\"
 PC_GAME RCDATA \"${PC_GAME}\"
 WEBVIEW2_LOADER RCDATA \"${WV2_LOADER}\"
 
@@ -118,7 +129,7 @@ PRODUCTVERSION ${PROJECT_VERSION_MAJOR},${PROJECT_VERSION_MINOR},${PROJECT_VERSI
 }
 ")
 set_source_files_properties("${LAUNCHER_RC}" PROPERTIES GENERATED TRUE
-    OBJECT_DEPENDS "${UI_PAGE};${WII_GAME};${WII_CHANNEL};${GAME_TABLES};${PC_GAME};${WV2_LOADER};${FALCON_ICO}")
+    OBJECT_DEPENDS "${UI_PAGE};${WII_GAME};${WII_CHANNEL};${N3DS_GAME};${GAME_TABLES};${PC_GAME};${WV2_LOADER};${FALCON_ICO}")
 # (Its own target so windres gets no -I flags, as with the game's resource file.)
 add_custom_target(falcon_launcher_parts DEPENDS "${WII_CHANNEL}")
 add_library(falcon_launcher_rc OBJECT EXCLUDE_FROM_ALL "${LAUNCHER_RC}")

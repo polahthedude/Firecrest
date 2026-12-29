@@ -71,6 +71,7 @@ void GameSession::completeUsingItem() {
     ItemStack& held = inventory_.item(usedSlot_);
     const ItemStack before = held;
     const ItemType& type = before.type();
+    addStat("used/" + type.name);
     emitUseEffects(type);
     vibration(player_.x, player_.y, player_.z, 8);  // (GameEvent.EAT, DRINK)
     if (const auto& food = type.food) {
@@ -165,6 +166,7 @@ void GameSession::releaseBow() {
     vx = (vx + gauss() * 0.0075) * speed + player_.vx;
     vy = (vy + gauss() * 0.0075) * speed + (player_.onGround ? 0.0 : player_.vy);
     vz = (vz + gauss() * 0.0075) * speed + player_.vz;
+    addStat("used/bow");
     mobSim_->shoot(Projectile::Kind::Arrow, player_.x, player_.eyeY() - 0.1, player_.z, vx, vy, vz, 2.0f, -1);
     Projectile& arrow = mobSim_->lastShot();
     arrow.crit = power >= 1.0f;

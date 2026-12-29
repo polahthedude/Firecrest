@@ -7,7 +7,8 @@ certificates from Dolphin's NAND: neither is in the repo. The banner and icon ar
 which Dolphin takes; a real Wii takes it only through an installer that allows fakesigned titles.
 
     python -I ports/wii/make_wad.py --contents <file>   only what goes in it (no keys needed): u32 count, u32 sizes, then the contents.
-                                                        Falcon's builder carries that and packs it with the player's keys (launcher/src/wad.cpp).
+                                                        Firecrest Builder carries that and packs it (launcher/src/wad.cpp). It has the title key as the
+                                                        ticket holds it, so TITLE and the title key's seed must not change here alone.
 """
 import argparse, hashlib, os, struct, subprocess
 

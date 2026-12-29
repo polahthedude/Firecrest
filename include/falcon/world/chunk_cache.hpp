@@ -30,7 +30,8 @@ public:
     [[nodiscard]] std::shared_ptr<Chunk> take(ChunkPos pos);
     [[nodiscard]] bool contains(ChunkPos pos) const;
     // Forgets the chunks furthest from `center` until the packed ones fit the budget.
-    void trim(ChunkPos center);
+    void trim(ChunkPos center) { trim(center, center); }
+    void trim(ChunkPos center, ChunkPos other);  // (the farthest from both go first)
 
     // Forgets everything (another dimension: none of it is of use there).
     void clear();

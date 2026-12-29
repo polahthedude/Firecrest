@@ -31,6 +31,9 @@ protected:
     [[nodiscard]] std::unique_ptr<Widget> makeDisplayTime();
     [[nodiscard]] std::unique_ptr<Widget> makeTextBackground();
     [[nodiscard]] std::unique_ptr<Widget> makeSprintWindow();
+    // The console look's Controls pages end with these: walking, and what a button does while it is held.
+    void addMovingOptions();
+    void addHeldButtonOptions(bool sneak);
     [[nodiscard]] std::unique_ptr<Widget> squaredSlider(const std::string& captionKey, double GameOptions::*field, const std::string& tip);
 
     ScreenServices& services_;

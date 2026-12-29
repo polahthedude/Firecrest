@@ -15,6 +15,7 @@
 #include "falcon/ui/confirm_screen.hpp"
 #include "falcon/game/options_screen.hpp"
 #include "falcon/game/options_screens.hpp"
+#include "falcon/game/pack_selection_screen.hpp"
 #include "falcon/game/safety_screen.hpp"
 #include "falcon/game/select_world_screen.hpp"
 #include "falcon/text/text_layout.hpp"
@@ -337,8 +338,7 @@ std::function<void()> openPlayMenu(ScreenNavigator& navigator, ScreenServices& s
         std::vector<ConsoleMenuScreen::Item> items = {
             {"New World", [&n, &s] { openNewWorld(n, s); }, "block/grass_block_side.png"},
             {"Load Existing World", [&n, &s] { openPlayGameTab(n, s, 0, false); }, "item/filled_map.png"},
-            {"Join a Server", [&n, &s] { openPlayGameTab(n, s, 2, false); }, "players"},
-        };
+        };  // (servers are the main menu's Multiplayer)
         n.push(std::make_unique<ConsoleMenuScreen>(n, s, std::move(items), "Play"));
     };
 }
@@ -348,10 +348,12 @@ std::function<void()> openSettings(ScreenNavigator& navigator, ScreenServices& s
         auto& n = navigator;
         auto& s = services;
         std::vector<ConsoleMenuScreen::Item> items = {
-            {"Game Options", openScreen<ConsoleGameOptionsScreen>(n, s)},
-            {"Audio", openScreen<SoundOptionsScreen>(n, s)},
             {"Graphics", openScreen<ConsoleGraphicsScreen>(n, s)},
+            {"Effects", openScreen<ConsoleEffectsScreen>(n, s)},
+            {"Sound", openScreen<SoundOptionsScreen>(n, s)},
             {"User Interface", openScreen<ConsoleInterfaceScreen>(n, s)},
+            {"Chat", openScreen<ChatOptionsScreen>(n, s)},
+            {"Languages", openScreen<LanguageSelectScreen>(n, s)},
             {"Reset to Defaults", [&n, &s] { resetSettings(n, s); }},
         };
         n.push(std::make_unique<ConsoleMenuScreen>(n, s, std::move(items)));
@@ -364,9 +366,10 @@ std::function<void()> openHelpAndOptions(ScreenNavigator& navigator, ScreenServi
         auto& s = services;
         std::vector<ConsoleMenuScreen::Item> items = {
             {"Change Skin", openScreen<SkinCustomizationScreen>(n, s)},
-            {"How To Play", openScreen<HowToPlayScreen>(n, s)},
-            {"Controls", handheld ? openScreen<HandheldControlsScreen>(n, s) : openScreen<ControlSchemeScreen>(n, s)},
+            {"Resource Packs", openScreen<PackSelectionScreen>(n, s)},
+            {"Controls", openScreen<ControlSchemeScreen>(n, s)},
             {"Settings", openSettings(n, s)},
+            {"How To Play", openScreen<HowToPlayScreen>(n, s)},
             {"Credits", [&n, &s] {
                  if (s.resources != nullptr) n.push(std::make_unique<EndScreen>(n, s, *s.resources, [] {}, true));
              }},

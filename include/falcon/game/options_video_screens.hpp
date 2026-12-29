@@ -8,7 +8,7 @@ namespace falcon {
 
 struct VideoSettingsModel;  // the pages and options of the screen below (options_video_screens.cpp)
 
-// "Video Settings", laid out like VulkanMod's settings screen: a column of pages down the left (Video, Graphics, LODs, Other), a search bar along the top, the options of the open
+// "Video Settings", laid out like VulkanMod's settings screen: a column of pages down the left (Video, Graphics, Other), a search bar along the top, the options of the open
 // page in a list (the name on the left, its control on the right: a switch, a row of values with arrows, or a slider), what the hovered option does in a box beside the list, and
 // Undo, Apply and Done at the bottom right. A change waits in a copy of the options until Apply (Undo takes it back, Done leaves without it), the options a change touched are
 // marked, and the Graphics page starts with the preset (Fast, Fancy or Fabulous!) that sets the quality options together.
@@ -17,7 +17,7 @@ public:
     VideoSettingsScreen(ScreenNavigator& navigator, ScreenServices& services);
     ~VideoSettingsScreen() override;
 
-    // Sets the options a graphics preset controls (Fast, Fancy or Fabulous!), the LODs among them.
+    // Sets the options a graphics preset controls (Fast, Fancy or Fabulous!).
     static void applyPreset(GameOptions& options, GraphicsPreset preset);
 
     void render(GuiGraphics& graphics, int mouseX, int mouseY, const FrameTime& time) override;

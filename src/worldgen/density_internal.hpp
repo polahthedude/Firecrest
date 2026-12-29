@@ -92,6 +92,10 @@ struct RootPlan {
     std::int32_t slotCount = 0;
     std::vector<std::int32_t> interps;  // Interpolated nodes of the region
     bool cells = false;                 // it can be made cell by cell (density_cells.cpp)
+    bool flats = false;                 // and has leaves that do not hang on y
+    bool noises = false;                // and has noises asked at every block (then `region` goes on down to them)
+    int cellWidth = 0;
+    int cellHeight = 0, rowHeight = 0;  // the tallest and the lowest of the interpolated nodes' cells
     bool wide = false;                  // the region goes on below the `interpolated` nodes' neighbours, to the noises themselves (splitsWide)
     bool groundRules = false;           // the root is above 0 only where interps[0] is, and does not hang on how far above 0 that is
 };
@@ -109,6 +113,7 @@ struct GraphData {
     std::vector<std::int32_t> extra;  // interval_select functions, spline coordinate nodes
     std::vector<RootPlan> plans;
     std::vector<RootPlan> widePlans;       // by plan: the same function noise by noise, for one that asks for several at every block (root -1: none)
+    std::vector<RootPlan> cellPlans;       // by plan: the same function with its noises as leaves, where it is made by cells only that way (root -1: none)
     std::vector<std::int32_t> planOfNode;  // node id -> index into plans (-1: not a root)
     std::vector<Range> ranges;             // by node: what it can come to anywhere
     std::vector<std::int32_t> costs;       // by node: the noise layers under it that hang on y (0: it costs next to nothing in a column)
@@ -286,8 +291,52 @@ template <class F>
     }
 }
 
+// A spline (util.CubicSpline.Multipoint.sample) at one place; `coord(node)`: what a coordinate is there.
+template <class CoordFn>
+float splineSample(const GraphData& g, int multiIndex, CoordFn& coord) {
+    const SplineMulti& m = g.multis[static_cast<std::size_t>(multiIndex)];
+    const SplinePoint* pts = &g.points[static_cast<std::size_t>(m.firstPoint)];
+    const int n = m.count;
+    const float x = coord(m.coordNode);
+    // CubicSpline.Multipoint.sample: beyond the ends first, then the first location above x (a data pack's need not be in order).
+    const int last = n - 1;
+    const auto value = [&](const SplinePoint& p) { return p.sub >= 0 ? splineSample(g, p.sub, coord) : p.constant; };
+    int i = -1;
+    if (x > pts[0].location) {
+        if (x >= pts[last].location) {
+            i = last;
+        } else {
+            for (i = 0; i + 1 < last && !(x < pts[i + 1].location); ++i) {}
+        }
+    }
+    if (i < 0) {
+        const float y = value(pts[0]);
+        const float d = pts[0].derivative;
+        return d == 0.0f ? y : y + d * (x - pts[0].location);
+    }
+    if (i == last) {
+        const float y = value(pts[last]);
+        const float d = pts[last].derivative;
+        return d == 0.0f ? y : y + d * (x - pts[last].location);
+    }
+    const float x0 = pts[i].location;
+    const float x1 = pts[i + 1].location;
+    const float t = (x - x0) / (x1 - x0);
+    const float y0 = value(pts[i]);
+    const float y1 = value(pts[i + 1]);
+    const float d0 = pts[i].derivative;
+    const float d1 = pts[i + 1].derivative;
+    const float a = d0 * (x1 - x0) - (y1 - y0);
+    const float b = (-d1) * (x1 - x0) + (y1 - y0);
+    return lerpf(t, y0, y1) + (t * (1.0f - t)) * lerpf(t, a, b);
+}
+
 // The volume made cell by cell; false where it is not one for that (the caller has another way). density_cells.cpp
 [[nodiscard]] bool runCells(const GraphData& g, const RootPlan& plan, DensityEvaluator& ev, const DensityVolume& v, float* out, const DensityWant& want);
+// DensityGraph::sampleColumn for nodes.
+void columnOf(const GraphData& g, DensityEvaluator& ev, const std::int32_t* nodes, int nodeCount, int x, int z, int bottom, int step, int count, float* out);
+// A plan for a function whose leaves are noises asked at every block; false where it has none, or more than cells can be made of.
+[[nodiscard]] bool splitCells(const GraphData& g, std::int32_t root, RootPlan& plan);
 void describeCells(GraphData& g, RootPlan& plan);  // (fills in RootPlan::cells and groundRules)
 
 }  // namespace falcon::worldgen::detail

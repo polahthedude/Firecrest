@@ -1,3 +1,4 @@
+#include "falcon/assets/file_bundle.hpp"
 #include "falcon/client.hpp"
 #include "falcon/util/frame_parts.hpp"
 #include "falcon/util/log.hpp"
@@ -30,6 +31,7 @@
 #include "falcon/text/font.hpp"
 #include "falcon/text/language.hpp"
 #include "falcon/text/text_layout.hpp"
+#include "falcon/ui/menu_colors.hpp"
 #include "falcon/ui/gui_graphics.hpp"
 #include "falcon/net/server_pinger.hpp"
 #include "falcon/game/game_options.hpp"
@@ -66,6 +68,7 @@
 #include "falcon/game/title_screen.hpp"
 #include "falcon/ui/confirm_screen.hpp"
 #include "falcon/world/level_info.hpp"
+#include "falcon/world/old_worlds.hpp"
 #include "falcon/version.hpp"
 #include "falcon/util/random_seed.hpp"
 
@@ -492,8 +495,8 @@ int Client::run() {
         };
         falcon::log::info("gpu", "vendor %s; renderer %s; version %s; shading language %s", glText(gl::VENDOR).c_str(), glText(gl::RENDERER).c_str(), glText(gl::VERSION).c_str(),
                           glText(0x8B8C).c_str());  // (GL_SHADING_LANGUAGE_VERSION)
-        falcon::log::info("options", "render distance %d, simulation %d, LODs %s (%d chunks, detail %d), vsync %s, max framerate %d, GUI scale %d, language %s", gameOptions.renderDistance,
-                          gameOptions.simulationDistance, gameOptions.lodsEnabled ? "on" : "off", gameOptions.lodChunkRadius, gameOptions.lodDetail, gameOptions.enableVsync ? "on" : "off",
+        falcon::log::info("options", "render distance %d, vsync %s, max framerate %d, GUI scale %d, language %s", gameOptions.renderDistance,
+                          gameOptions.enableVsync ? "on" : "off",
                           gameOptions.framerateLimit, gameOptions.guiScale, gameOptions.language.c_str());
     }
 
@@ -511,6 +514,7 @@ int Client::run() {
     falcon::log::line("loaded %zu language strings\n", language.size());
 
     TextureManager textures(resources);
+    menuColors = menuColorsFrom(resources);
     if (!options_.keepOriginalBadge) {
         const std::optional<Image> badge = badgeLoad.get();
         if (badge) textures.add(kEditionTexturePath, *badge);
@@ -627,12 +631,17 @@ int Client::run() {
     // The item pictures of the packs that are on, made behind the game (and the screen that shows it).
     std::function<void(const ResourceManager&)> loadRegistries;  // (set below, once there are screen services)
     PackIcons packIconMaker(gameDir / "falcon_cache" / "icons", FALCON_VERSION_STRING " " + std::string(kGameVersion) + "/1",
-                            [&loadRegistries](const ResourceManager& r) { loadRegistries(r); });
+                            [&loadRegistries](const ResourceManager& r) { loadRegistries(r); },
+#ifdef FALCON_CONSOLE
+                            true);
+#else
+                            std::getenv("FALCON_READY_ICONS") != nullptr);  // (a console's way, to look at on a PC)
+#endif
     enum class Ask { None, Player, Server, Start } packScreen = Ask::None;  // who the progress screen is to be opened for
     bool packWork = false;  // pictures were being made last frame
     int framebufferNowW = options_.width;  // the window's current size, for the GUI Scale button's range
     int framebufferNowH = options_.height;
-    ScreenServices services{language, font, panorama, gameOptions, sounds, music, packs, {}, gameDir, {}, {},
+    ScreenServices services{language, font, panorama, gameOptions, sounds, music, packs, {}, gameDir, {},
                             loadLanguageList(resources), nullptr, {}, {}, "Player", {}, {}, {}, {}, {}, {}, &resources};
     if (options_.username && !options_.username->empty()) services.playerName = *options_.username;
     if (options_.uuid) services.playerUuid = *options_.uuid;
@@ -640,7 +649,6 @@ int Client::run() {
     services.accounts = std::make_shared<net::Accounts>(gameDir / "accounts");
     if (services.accounts->current()) useAccount(services);  // (before what the program was started with)
     services.maxGuiScale = [&] { return calculateGuiScale(framebufferNowW, framebufferNowH, /*requested=*/0, false); };
-    services.videoModes = [&window] { return window.videoModes(); };
     GameUiContext gameUi(services);  // what the UI library needs from the game
     navigator.setUi(gameUi);
     loadRegistries = [&services](const ResourceManager& r) { loadGameRegistries(services, r); };
@@ -672,6 +680,8 @@ int Client::run() {
     navigator.setHoldShift(options_.holdShift);
     // A world being opened: what takes seconds to read is made on a thread (GameSession::prepare) while the loading screen draws.
     std::future<GameSession::Prepared> preparing;
+    std::future<void> early;  // consoles: the blocks and items, the same for every world, read while the title is up (6 s of a 3DS's loading)
+    int titleFrames = 0;
     std::optional<LevelInfo> preparingInfo;
     struct Joining {
         std::string address;
@@ -717,8 +727,7 @@ int Client::run() {
         return std::to_string(w) + "x" + std::to_string(h) + " framebuffer, " + std::string(graphicsApiId(window.graphicsApi())) + (window.focused() ? ", focused" : ", not focused");
     });
     falcon::log::addContext("options", [&gameOptions] {
-        return "render distance " + std::to_string(gameOptions.renderDistance) + ", LODs " + (gameOptions.lodsEnabled ? std::to_string(gameOptions.lodChunkRadius) + " chunks" : std::string("off")) +
-               ", language " + gameOptions.language;
+        return "render distance " + std::to_string(gameOptions.renderDistance) + ", language " + gameOptions.language;
     });
     falcon::log::addContext("world", [&session] { return session ? session->describe() : std::string("no world is open"); });
 
@@ -1017,6 +1026,12 @@ int Client::run() {
         }
         // Resource packs that finished loading in the background go live here, between frames.
         // Screens are rebuilt so they pick up new text, and memory the old resources used is returned.
+#ifdef FALCON_CONSOLE
+        if (static bool wasBusy = false; reloader.busy() != wasBusy) {
+            wasBusy = !wasBusy;
+            if (wasBusy && session) session->makeRoomForPacks();
+        }
+#endif
         const bool resourcesReloaded = reloader.update();
 #ifdef FALCON_CONSOLE
         packIconMaker.update(resources, ItemIcons::kMaxSize, session != nullptr || preparing.valid());
@@ -1027,6 +1042,8 @@ int Client::run() {
             if (session) session->resourcesReloaded();
             trimWorkingSet();
         }
+        if (session) session->finishPackChange();
+        else if (!preparing.valid()) reloader.askOwed();
         serverPacks.update();
 
         // Leaving a world: close every screen above the title, then let the world go (its GL objects with it).
@@ -1042,6 +1059,19 @@ int Client::run() {
             serverPacks.clear();
             packOffers.clear();
             falcon::log::line("[heap] leaving the world: %.1f MB in use (peak %.1f)\n", static_cast<double>(heapBytes()) / 1048576.0, static_cast<double>(heapPeakBytes()) / 1048576.0);
+            if (consoleStyle)
+                session->onWritingBack = [&, shown = Clock::now()](float progress) mutable {  // (a Minecraft world takes a while to write on a console)
+                    if (Clock::now() - shown < std::chrono::milliseconds(250)) return;
+                    shown = Clock::now();
+                    gl::Viewport(0, 0, fbW, fbH);
+                    gl::ClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+                    gl::Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+                    guiRenderer.begin(fbW, fbH, guiScale);
+                    graphics.beginFrame(firstWidth, firstHeight, fbW, fbH, firstInsetX, firstInsetY);
+                    drawConsoleLoading(graphics, firstWidth, firstHeight, "Preparing to Save Level", "Saving for Minecraft", progress);
+                    guiRenderer.end();
+                    window.swapBuffers();
+                };
             session.reset();
             falcon::log::line("[heap] left the world: %.1f MB in use, %.1f free in one piece\n", static_cast<double>(heapBytes()) / 1048576.0, static_cast<double>(largestFreeBytes()) / 1048576.0);
 #ifdef __wii__
@@ -1095,10 +1125,21 @@ int Client::run() {
             worldToStart.reset();
             appliedEarly |= navigator.apply(screens);
             auto levelInfo = readLevelInfo(gameDir / "saves" / pathFromUtf8(folder));
+            if (levelInfo && !levelInfo->oldVersion.empty()) {  // (the world list has asked: SelectWorldScreen::joinSelected)
+                // ponytail: the screen stands still meanwhile; it is folders renamed and some small files, a chunk is upgraded when it is read
+                const std::string error = upgradeGameFolder(gameDir / "saves" / pathFromUtf8(folder));
+                levelInfo = readLevelInfo(gameDir / "saves" / pathFromUtf8(folder));
+                if (levelInfo && !error.empty()) levelInfo->fromGame = false, levelInfo->unreadable = error;
+            }
             if (levelInfo && options_.gameType) levelInfo->gameType = *options_.gameType;  // --gamemode
             if (levelInfo && options_.cheats) levelInfo->allowCommands = true;               // --cheats
             if (!levelInfo) {
                 falcon::log::line("cannot open world '%s': no readable level.dat\n", folder.c_str());
+            } else if (!levelInfo->keepsSave()) {
+                falcon::log::line("cannot open world '%s': %s\n", folder.c_str(), levelInfo->unreadable.c_str());
+                leftWorld = true;  // (a --capture run does not wait for it)
+                navigator.push(std::make_unique<ConfirmScreen>(navigator, "This Minecraft world cannot be opened", levelInfo->unreadable, language.get("gui.done"),
+                                                                language.get("gui.cancel"), [](bool) {}));
             } else if (session == nullptr && !preparing.valid()) {
                 preparingInfo = *levelInfo;
                 falcon::log::line("[heap] opening the world: %.1f MB in use, %.1f free in one piece\n", static_cast<double>(heapBytes()) / 1048576.0, static_cast<double>(largestFreeBytes()) / 1048576.0);
@@ -1111,6 +1152,21 @@ int Client::run() {
                 fitScreen();
             }
         }
+#ifdef FALCON_CONSOLE
+        if (session == nullptr && !preparing.valid() && !early.valid() && !reloader.busy() && ++titleFrames > 60) {
+            nextThreadMakesChunks(0);
+            early = std::async(std::launch::async, [&services, &resources] {
+                const auto started = std::chrono::steady_clock::now();
+                try {
+                    loadGameRegistries(services, resources);
+                } catch (const std::exception& e) {
+                    falcon::log::line("the blocks and items could not be read yet: %s\n", e.what());  // (a world being opened tries again, and says so)
+                    return;
+                }
+                falcon::log::line("the blocks and items read in %.1f s, before a world is chosen\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count());
+            });
+        }
+#endif
         if (preparing.valid() && preparing.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
             const std::optional<LevelInfo> levelInfo = std::move(preparingInfo);
             preparingInfo.reset();
@@ -1332,6 +1388,7 @@ int Client::run() {
                 if (cut++ % 60 == 0) falcon::log::line("out of memory in a game tick: the rest of it skipped (%u so far)\n", cut);
             }
             try {  // (out of memory opening one of these screens: it does not open; it ended the game)
+            if (const int key = session->consumeSecondKey(); key != 0 && steering) screens.back()->keyPressed(key, 0);  // (splitscreen)
             const bool asked = session->consumeDeathRequest();
             if (asked && session->gameRule("immediate_respawn")) session->respawn();
             else if (asked) navigator.push(std::make_unique<DeathScreen>(navigator, services));  // "You Died!"

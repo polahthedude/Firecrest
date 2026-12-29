@@ -76,6 +76,27 @@ inline void (*remoteRumble)(int milliseconds) = nullptr;
 inline bool freeAim = false;
 inline double aimX = 0.0, aimY = 0.0;
 
+// Splitscreen: the second player's controller, as the keys and buttons the first one's presses (their default codes). The platform fills it in while
+// playing; nothing on the PC.
+struct SecondPad {
+    bool present = false;
+    std::array<bool, 349> keys{};
+    std::array<bool, 8> buttons{};
+    std::vector<int> pressed;  // the keys that went down since the game last looked
+    int wheel = 0;             // the hotbar's notches since then
+    double lookX = 0.0, lookY = 0.0;
+    double aimX = 0.0, aimY = 0.0;
+    bool freeAim = false;
+    bool menu = false;  // the game's: the menu that is up is theirs, and their controller works it
+};
+inline SecondPad secondPad;
+inline bool splitHalves = false;  // the game's: two players, one above the other. Each points at their own half
+// Where a pointer at `y` of a screen `height` high is in a player's (0, 1) own half of it, spread over the whole height; the edge when it is outside.
+[[nodiscard]] constexpr double inOwnHalf(double y, double height, int player) {
+    const double own = y * 2.0 - player * height;
+    return own < 0.0 ? 0.0 : own > height - 1.0 ? height - 1.0 : own;
+}
+
 enum class PadAction : std::uint8_t { Jump, Sneak, SneakToggle, Attack, Use, HotbarLeft, HotbarRight, Inventory, Crafting, Drop, Camera, Pause, Players, Recentre };
 
 // The controllers' buttons. The Remote's are the low half; the high half is the extension's, the Nunchuk's or the Classic Controller's

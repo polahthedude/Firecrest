@@ -25,8 +25,9 @@ struct PackInfo {
     bool required = false;        // cannot be unselected (the Default pack)
     bool builtIn = false;
     PackCompatibility compatibility = PackCompatibility::Compatible;
-    std::optional<Image> icon;    // decoded pack.png, if the pack has one
     std::filesystem::path path;   // a pack the player put in a folder: where it is (a folder or a .zip)
+    std::string seen;             // (a .zip: its size and date when it was looked into)
+    std::string stamp;            // (a .zip: ZipArchive::stamp)
 };
 
 // The packs the Resource Packs screen can list: the game's three built-in packs plus anything in
@@ -55,6 +56,10 @@ public:
     // unknown id, and for a pack that cannot be opened.
     [[nodiscard]] std::shared_ptr<const ResourceSource> openSource(const std::string& id) const;
 
+    // A pack's own picture (pack.png), at most 128 dots wide. nullopt: it has none, or there was no memory for it. `made`: where Firecrest
+    // Builder put a small one (packIconFile), which needs neither the pack's file nor room for a big picture.
+    [[nodiscard]] std::optional<Image> picture(const std::string& id, const std::vector<std::filesystem::path>& made = {}) const;
+
     // Compatibility of a pack.mcmeta "pack" block: min_format/max_format if present, else
     // pack_format (which must match exactly).
     [[nodiscard]] static PackCompatibility checkFormat(const std::string& mcmetaJson);
@@ -66,7 +71,7 @@ private:
     std::filesystem::path assetsRoot_;
     std::filesystem::path gameDir_;
     std::vector<std::filesystem::path> extraDirectories_;
-    void scanFolders();  // adds the packs of the folders (not the built-in ones)
+    void scanFolders(const std::map<std::string, PackInfo>& before = {});  // adds the packs of the folders (not the built-in ones); those that are as they were in `before` are not opened
 };
 
 }  // namespace falcon

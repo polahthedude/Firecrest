@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(Falcon
-    VERSION 0.27.0
+    VERSION 0.41.0
     DESCRIPTION "Firecrest - a C++ block-world sandbox client"
     LANGUAGES CXX C
 )
@@ -194,6 +194,7 @@ add_library(falcon_base
     src/assets/asset_locator.cpp
     src/assets/asset_index.cpp
     src/assets/zip_archive.cpp
+    src/assets/file_bundle.cpp
     src/assets/data_packs.cpp
     src/world/dimensions.cpp
     src/assets/resource_source.cpp
@@ -282,6 +283,7 @@ add_library(falcon_ui
     src/ui/sprite_manager.cpp
     src/ui/gui_graphics.cpp
     src/ui/menu_icons.cpp
+    src/ui/menu_colors.cpp
     src/ui/widgets.cpp
     src/ui/text_edit.cpp
     src/ui/screen.cpp
@@ -306,6 +308,7 @@ add_library(falcon_core
     src/resource_reloader.cpp
     src/game/server_packs.cpp
     src/packs/pack_repository.cpp
+    src/packs/pack_store.cpp
     src/packs/pack_selection_model.cpp
     src/world/level_summary.cpp
     src/world/new_world.cpp
@@ -335,6 +338,11 @@ add_library(falcon_core
     src/world/world_pipeline.cpp
     src/world/terrain.cpp
     src/world/mesher.cpp
+    src/world/game_entities.cpp
+    src/world/game_export.cpp
+    src/world/old_blocks.cpp
+    src/world/old_worlds.cpp
+    src/world/game_world.cpp
     src/world/level_info.cpp
     src/world/player.cpp
     src/world/player_movement.cpp
@@ -390,8 +398,6 @@ add_library(falcon_core
     src/render/mob_pose.cpp
     src/render/mob_renderer.cpp
     src/render/world_renderer.cpp
-    src/render/lod_renderer.cpp
-    src/render/far_terrain.cpp
     src/world/server_list.cpp
     src/worldgen/random.cpp
     src/worldgen/json_tree.cpp
@@ -409,7 +415,6 @@ add_library(falcon_core
     src/worldgen/material.cpp
     src/worldgen/overworld_generator.cpp
     src/worldgen/underground.cpp
-    src/worldgen/lod_surface.cpp
     src/net/server_pinger.cpp
     src/net/connection.cpp
     src/net/protocol_data.cpp
@@ -507,6 +512,7 @@ add_library(falcon_core
     src/game/game_session_render.cpp
     src/game/subtitle_overlay.cpp
     src/game/game_session_debug.cpp
+    src/game/game_session_split.cpp
     src/game/item_render.cpp
     src/game/container_screen.cpp
     src/game/inventory_screen.cpp
@@ -526,6 +532,7 @@ add_library(falcon_core
     src/game/remote_container_screen.cpp
     src/game/sound_options_screen.cpp
     src/game/pack_selection_screen.cpp
+    src/game/pack_browser_screen.cpp
 )
 add_library(falcon::core ALIAS falcon_core)
 if(WIN32)

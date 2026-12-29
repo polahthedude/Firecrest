@@ -34,6 +34,20 @@ StorageKind storageKindOf(std::string_view name) {
     return StorageKind::None;
 }
 
+StorageKind blockEntityKindOf(std::string_view name) {
+    if (const StorageKind k = storageKindOf(name); k != StorageKind::None) return k;
+    if (name.ends_with("_sign")) return StorageKind::Sign;
+    if (name.ends_with("_banner")) return StorageKind::Banner;
+    if (name == "spawner") return StorageKind::Spawner;
+    if (name == "campfire" || name == "soul_campfire") return StorageKind::Campfire;
+    if (name == "player_head" || name == "player_wall_head") return StorageKind::Skull;
+    if (name == "vault") return StorageKind::Vault;
+    if (name.ends_with("command_block")) return StorageKind::Command;
+    if (name == "structure_block") return StorageKind::Structure;
+    if (name == "jigsaw") return StorageKind::Jigsaw;
+    return name == "decorated_pot" ? StorageKind::Pot : StorageKind::None;
+}
+
 int storageSlotCount(StorageKind kind) {
     switch (kind) {
         case StorageKind::Chest:
@@ -251,43 +265,73 @@ std::vector<std::pair<int, ItemStack>> containerContents(const ItemStack& stack)
     return out;
 }
 
+NbtTag BlockStorages::oneToNbt(const Pos& pos, BlockStorage& of) {
+    BlockStorage* const storage = &of;
+    std::vector<NbtTag> slots;
+    for (int i = 0; i < storage->items.size(); ++i) {
+        const ItemStack& stack = storage->items.item(i);
+        if (stack.isEmpty()) continue;
+        NbtTag s = stackToNbt(stack);
+        s.put("slot", integer(i));
+        slots.push_back(std::move(s));
+    }
+    const bool blockData = storage->kind == StorageKind::Sign || storage->kind == StorageKind::Banner || storage->kind == StorageKind::Pot || storage->kind == StorageKind::Brushable ||
+                           storage->kind == StorageKind::Jukebox || storage->kind == StorageKind::Beacon || storage->kind == StorageKind::Lectern ||
+                           storage->kind == StorageKind::Spawner || storage->kind == StorageKind::Bookshelf;  // (its last_interacted_slot, for the comparator)
+    // (an empty one is kept too: a structure's chest the player emptied would be filled again the next time the world is opened)
+    NbtTag t = NbtTag::compound();
+    t.put("x", integer(pos[0])).put("y", integer(pos[1])).put("z", integer(pos[2])).put("kind", integer(static_cast<int>(storage->kind)));
+    t.put("items", NbtTag::ofList(std::move(slots)));
+    if (storage->disabledSlots != 0) t.put("disabled", integer(storage->disabledSlots));
+    if (blockData || !storage->data.fields.empty()) t.put("data", storage->data);  // (a renamed chest's CustomName)
+    if (storage->kind == StorageKind::Campfire) {
+        for (int i = 0; i < 4; ++i) t.put("cook" + std::to_string(i), integer(storage->timer[static_cast<std::size_t>(i)])).put("cookTotal" + std::to_string(i), integer(storage->timerTotal[static_cast<std::size_t>(i)]));
+    }
+    if (isFurnaceKind(storage->kind)) {
+        const FurnaceState& f = storage->furnace;
+        t.put("lit", integer(f.litTimeRemaining)).put("litTotal", integer(f.litTotalTime)).put("cook", integer(f.cookingProgress)).put("cookTotal", integer(f.cookingTotalTime));
+        NbtTag used = NbtTag::compound();
+        for (const auto& [id, count] : f.recipesUsed) used.put(id, integer(count));
+        t.put("used", std::move(used));
+    }
+    if (storage->kind == StorageKind::BrewingStand) {
+        const BrewingState& b = storage->brewing;
+        t.put("fuel", integer(b.fuel)).put("brew", integer(b.brewTime)).put("brewWith", NbtTag::ofString(b.brewTime > 0 ? itemRegistry().item(b.ingredient).name : std::string()));
+    }
+    if (storage->was != 0) t.put("was", NbtTag::ofInteger(NbtTag::Type::Long, storage->was));
+    return t;
+}
+
 NbtTag BlockStorages::toNbt() const {
     std::vector<NbtTag> list;
-    for (const auto& [pos, storage] : storages_) {
-        std::vector<NbtTag> slots;
-        for (int i = 0; i < storage->items.size(); ++i) {
-            const ItemStack& stack = storage->items.item(i);
-            if (stack.isEmpty()) continue;
-            NbtTag s = stackToNbt(stack);
-            s.put("slot", integer(i));
-            slots.push_back(std::move(s));
-        }
-        const bool blockData = storage->kind == StorageKind::Sign || storage->kind == StorageKind::Banner || storage->kind == StorageKind::Pot || storage->kind == StorageKind::Brushable ||
-                               storage->kind == StorageKind::Jukebox || storage->kind == StorageKind::Beacon || storage->kind == StorageKind::Lectern ||
-                               storage->kind == StorageKind::Spawner || storage->kind == StorageKind::Bookshelf;  // (its last_interacted_slot, for the comparator)
-        // (an empty one is kept too: a structure's chest the player emptied would be filled again the next time the world is opened)
-        NbtTag t = NbtTag::compound();
-        t.put("x", integer(pos[0])).put("y", integer(pos[1])).put("z", integer(pos[2])).put("kind", integer(static_cast<int>(storage->kind)));
-        t.put("items", NbtTag::ofList(std::move(slots)));
-        if (storage->disabledSlots != 0) t.put("disabled", integer(storage->disabledSlots));
-        if (blockData || !storage->data.fields.empty()) t.put("data", storage->data);  // (a renamed chest's CustomName)
-        if (storage->kind == StorageKind::Campfire) {
-            for (int i = 0; i < 4; ++i) t.put("cook" + std::to_string(i), integer(storage->timer[static_cast<std::size_t>(i)])).put("cookTotal" + std::to_string(i), integer(storage->timerTotal[static_cast<std::size_t>(i)]));
-        }
-        if (isFurnaceKind(storage->kind)) {
-            const FurnaceState& f = storage->furnace;
-            t.put("lit", integer(f.litTimeRemaining)).put("litTotal", integer(f.litTotalTime)).put("cook", integer(f.cookingProgress)).put("cookTotal", integer(f.cookingTotalTime));
-            NbtTag used = NbtTag::compound();
-            for (const auto& [id, count] : f.recipesUsed) used.put(id, integer(count));
-            t.put("used", std::move(used));
-        }
-        if (storage->kind == StorageKind::BrewingStand) {
-            const BrewingState& b = storage->brewing;
-            t.put("fuel", integer(b.fuel)).put("brew", integer(b.brewTime)).put("brewWith", NbtTag::ofString(b.brewTime > 0 ? itemRegistry().item(b.ingredient).name : std::string()));
-        }
-        list.push_back(std::move(t));
-    }
+    for (const auto& [pos, storage] : storages_) list.push_back(oneToNbt(pos, *storage));
     return NbtTag::ofList(std::move(list));
+}
+
+namespace {
+void addTo(std::uint64_t& h, std::uint64_t v) { h = (h ^ v) * 0x100000001B3ull, h ^= h >> 29; }
+void addTo(std::uint64_t& h, const std::string& s) {
+    for (const char c : s) addTo(h, static_cast<std::uint64_t>(static_cast<unsigned char>(c)));
+    addTo(h, s.size());
+}
+void addTo(std::uint64_t& h, const NbtTag& t) {
+    addTo(h, static_cast<std::uint64_t>(t.isInteger() ? t.integer : std::llround(t.real * 4096.0)));
+    addTo(h, t.text);
+    for (const NbtTag& i : t.items) addTo(h, i);
+    for (const auto& [k, v] : t.fields) addTo(h, k), addTo(h, v);
+    for (const std::int64_t n : t.numbers) addTo(h, static_cast<std::uint64_t>(n));
+}
+}  // namespace
+
+std::int64_t storageSum(const NbtTag& storage) {
+    std::uint64_t h = 0xCBF29CE484222325ull;
+    for (const auto& [k, v] : storage.fields)
+        if (k != "was") addTo(h, k), addTo(h, v);
+    return h != 0 ? static_cast<std::int64_t>(h) : 1;
+}
+
+void BlockStorages::markAsWas(const Pos& pos) {
+    if (BlockStorage* s = find(pos)) s->was = storageSum(oneToNbt(pos, *s));
 }
 
 void BlockStorages::fromNbt(const NbtTag& list) {
@@ -299,7 +343,7 @@ void BlockStorages::fromNbt(const NbtTag& list) {
         const auto kind = static_cast<StorageKind>(kindNumber);
         const Pos pos = {static_cast<int>(t.getInt("x")), static_cast<int>(t.getInt("y")), static_cast<int>(t.getInt("z"))};
         BlockStorage& storage = ensure(pos, kind);
-        storage.disabledSlots = static_cast<std::uint16_t>(t.getInt("disabled"));
+        storage.disabledSlots = static_cast<std::uint16_t>(t.getInt("disabled")), storage.was = t.getInt("was");
         if (const NbtTag* slots = t.get("items"); slots != nullptr) {
             for (const NbtTag& s : slots->items) {
                 ItemStack stack = stackFromNbt(s);
@@ -517,7 +561,7 @@ std::optional<bool> spawnerLightAllows(const NbtTag& data, int sky, int block) {
         const NbtTag* r = rules->get(key);
         if (r == nullptr) return true;
         if (r->isInteger()) return light == r->integer;
-        const std::vector<std::int64_t>& n = r->numbers;
+        const NbtNumbers& n = r->numbers;
         if (n.size() == 2) return light >= n[0] && light <= n[1];
         if (r->items.size() == 2) return light >= r->items[0].integer && light <= r->items[1].integer;
         return light >= r->getInt("min_inclusive", 0) && light <= r->getInt("max_inclusive", 15);

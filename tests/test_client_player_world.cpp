@@ -1545,7 +1545,7 @@ void test_priority_pool_and_level_info() {
     CHECK(plain && plain->style == falcon::TerrainStyle::Hills && plain->madeByFalcon);
     CHECK(!falcon::readLevelInfo(saves / "missing"));
 
-    // A world from the reference game (no Falcon note) can only be a stand-in; a Falcon note makes it Falcon's, in the world type it names.
+    // A world from the reference game (no Falcon note) of another version is refused, with the reason (this version's: test_world_game.cpp); a Falcon note makes it Falcon's, in the world type it names.
     falcon::NbtTag data = falcon::NbtTag::compound();
     data.put("LevelName", falcon::NbtTag::ofString("Reference World"));
     data.put("GameType", falcon::NbtTag::ofInteger(falcon::NbtTag::Type::Int, 0));
@@ -1561,7 +1561,7 @@ void test_priority_pool_and_level_info() {
         out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
     }
     const auto reference = falcon::readLevelInfo(saves / "Reference");
-    CHECK(reference && !reference->madeByFalcon && reference->seed == 123456789012LL && reference->style == falcon::TerrainStyle::Hills);
+    CHECK(reference && !reference->keepsSave() && reference->unreadable.find("older version") != std::string::npos && reference->seed == 123456789012LL && reference->style == falcon::TerrainStyle::Hills);
     falcon::NbtTag legacy = falcon::NbtTag::compound();
     legacy.put("world_type", falcon::NbtTag::ofString("minecraft:flat"));
     data.put("Falcon", legacy);

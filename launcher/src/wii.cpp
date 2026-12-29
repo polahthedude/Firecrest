@@ -1,17 +1,8 @@
 #include "wii.hpp"
 
-#include "legacy4j.hpp"
 #include "util.hpp"
 
-#include "icon_baker.hpp"
-
-#include "falcon/world/block_outlines.hpp"
-#include "falcon/world/block_registry.hpp"
-#include "falcon/world/collision_shapes.hpp"
-#include "falcon/world/item_registry.hpp"
-#include "falcon/world/recipes.hpp"
-
-#include <set>
+#include <iterator>
 
 namespace launcher {
 
@@ -31,7 +22,7 @@ constexpr const char* kMeta =
 
 // (one argument a line: ports/wii/game.cpp)
 constexpr const char* kArguments = "--assets\nsd:/falcon/data/assets\n--data\nsd:/falcon/data\n--game-dir\nsd:/falcon/game\n";
-constexpr const char* kOptions = "renderDistance:3\nsimulationDistance:5\n";
+constexpr const char* kOptions = "renderDistance:3\n";
 
 constexpr const char* kReadme =
     "Firecrest for the Wii\r\n"
@@ -62,56 +53,23 @@ Result<std::vector<PackageFile>> wiiPackage(const WiiInput& input, const GameCon
     files.push_back(text("falcon/args.txt", kArguments, true));
     files.push_back(text("falcon/game/falcon_options.txt", kOptions, true));
 
-    // ---- made here once, because the Wii would take minutes over it ----
-    if (progress) progress({"Drawing the item icons", 0, 0});
-    const fs::path cache = work / "cache";
-    const falcon::BakedIcons icons = falcon::bakeIcons(content.root, cache, input.pictures);
-    if (icons.file.empty()) return R::fail("prepare", "The item icons could not be made (" + icons.error + ").");
-    if (cancel.load()) return R::fail("cancelled", "Cancelled.");
-    files.push_back({"falcon/icons.bin", icons.file, {}, false});
-    if (progress) progress({"Preparing blocks and recipes", 0, 0});
-    std::string error;
-    const auto blocks = falcon::BlockRegistry::loadFromGameData(content.root, cache, error);
-    const auto items = blocks ? falcon::ItemRegistry::loadFromGameData(content.root, cache, blocks.get(), error) : nullptr;
-    if (!items || !falcon::CollisionShapes::loadFromGameData(content.root, cache, *blocks, error) || !falcon::BlockOutlines::loadFromGameData(content.root, cache, *blocks, error) ||
-        !falcon::RecipeManager::loadFromGameData(content.root, cache, *items, error)) {
-        return R::fail("prepare", "The blocks and recipes could not be prepared (" + error + ").");
-    }
-    for (const char* name : {"blocks", "collision", "items", "outlines", "recipes"}) {
-        const fs::path file = cache / (std::string(name) + ".cache");
-        std::error_code ec;
-        if (!fs::is_regular_file(file, ec)) return R::fail("disk", "Cannot write to " + narrow(cache.wstring()) + " (is the disk full?).");
-        files.push_back({"falcon/game/falcon_cache/" + std::string(name) + ".cache", {}, file, false});
-    }
-    for (const char* name : {"blocks", "collision"}) files.push_back({"falcon/cache/" + std::string(name) + ".cache", {}, cache / (std::string(name) + ".cache"), false});
-
-    for (PackageFile& f : menuSoundFiles(input.sounds)) files.push_back(std::move(f));
+    auto data = gameDataFiles(input.look, content, work, progress, cancel);
+    if (!data) return R::fail(data.error);
+    files.insert(files.end(), std::make_move_iterator(data->begin()), std::make_move_iterator(data->end()));
 
     // ---- the channel ----
-    if (input.key) {
-        if (progress) progress({"Making the channel", 0, 0});
-        const auto certificates = wiiCertificates(http, work);
-        if (!certificates) return R::fail(certificates.error);
-        auto wad = channelWad(input.channel, *input.key, *certificates);
+    // (Its certificates come from Nintendo's server: without them the game goes on the card all the same, and the page says that the channel is missing.)
+    if (progress) progress({"Making the Wii Menu channel", 0, 0});
+    bool channel = false;
+    if (const auto certificates = wiiCertificates(http, work); !certificates) {
+        logLine("no channel: " + certificates.error.message);
+    } else {
+        auto wad = channelWad(input.channel, *certificates);
         if (!wad) return R::fail(wad.error);
-        files.push_back({"wad/Firecrest.wad", std::move(*wad), {}, false});
+        files.push_back({kChannelFile, std::move(*wad), {}, false});
+        channel = true;
     }
-    files.push_back(text("README.txt", std::string(kReadme) + (input.key ? kReadmeChannel : "")));
-
-    // ---- the game's own files ----
-    std::set<std::string> objects;  // (the .jar has stand-ins for a few of them, the title's panorama: the real ones go)
-    for (const auto& [name, file] : content.objects) {
-        files.push_back({"falcon/data/assets/" + name, {}, file, false});
-        objects.insert("assets/" + name);
-    }
-    std::error_code ec;
-    for (fs::recursive_directory_iterator it(content.root, ec), end; !ec && it != end; it.increment(ec)) {
-        std::error_code itemError;
-        if (!it->is_regular_file(itemError)) continue;
-        const std::string name = narrow(fs::relative(it->path(), content.root, itemError).generic_wstring());
-        if (name != "unpacked.json" && !objects.contains(name)) files.push_back({"falcon/data/" + name, {}, it->path(), false});
-    }
-    if (ec) return R::fail("disk", "Could not read " + narrow(content.root.wstring()) + ".");
+    files.push_back(text("README.txt", std::string(kReadme) + (channel ? kReadmeChannel : "")));
     return R::success(std::move(files));
 }
 

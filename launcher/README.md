@@ -1,7 +1,7 @@
 # Firecrest Builder
 
-A Windows program that starts Firecrest on this PC, and makes it for a console from the player's own copy of the game. Today that is the Wii; the Nintendo 3DS is listed
-as not ready. It replaced the PC launcher on 2026-12-22 (the folder and the CMake targets kept their names).
+A Windows program that starts Firecrest on this PC, and makes it for a console from the player's own copy of the game. Those are the Wii and the
+New Nintendo 3DS. It replaced the PC launcher on 2026-12-22 (the folder and the CMake targets kept their names).
 
 Its version is the game's (`VERSION` in the top `CMakeLists.txt`).
 
@@ -13,12 +13,32 @@ It needs two things of the player's:
 2. **The Legacy4J mod's `.jar`** for Minecraft 1.21, dropped on the window. The player downloads it (Modrinth, CurseForge). Without it, menus show
    item icons and use the game's click.
 
-The channel for the Wii Menu needs the console's key: if BootMii's `keys.bin` (saved with a NAND backup) is on the card that is built onto,
-or on another removable drive, `wad/Firecrest.wad` is made too. Without it the Homebrew Channel starts the game.
+The SD card is found by itself (`src/cards.cpp`): the removable drives are looked at every two seconds, and one that is surely meant is chosen, first
+one with Firecrest for the chosen console on it, then one of that console's, then any other in FAT32 that is not the other console's. When two are as likely the player picks. A
+folder chosen on a card means the card itself, because the game only works from there. The builder never formats a card.
+
+The Wii Menu's channel goes onto it as `wad/Firecrest.wad`, where WAD managers look; the player installs it once with one, on the console. It needs no
+`keys.bin`: a WAD's contents are locked with a title key of our own, and the ticket holds that key locked with the Wii's common key. That one value is
+always the same for our title, so the builder carries it (`src/wad.cpp`) and not the common key, which cannot be worked out from it. If Nintendo's
+server, which has the public certificates, does not answer, the rest is built without the channel.
 
 It writes a `.zip`, or straight onto an SD card or into a folder: the game for the Homebrew Channel, the game's files, the caches and icons
 a PC makes ahead for the Wii, the channel and `README.txt` with the steps. On a card, files that are the same are not
 written again, and worlds, options and `args.txt` stay as they are. About 540 MB, 410 MB as a `.zip`, some 26,500 files; a minute or so.
+
+## The New Nintendo 3DS
+
+`n3ds.cpp` puts all the game's data in one file, `3ds/falcon/data.romfs` (`romfs.cpp` writes it, about 480 MB), beside `3ds/Firecrest.3dsx`: three files where the Wii's
+card has 26,500. The same Minecraft and Legacy4J files make the same file, and `data.romfs.id` says which one it is. It gets there in one of two ways:
+
+* **On its SD card**, found like the Wii's, or as a `.zip`.
+* **Over Wi-Fi** (`hbl.cpp`). The player presses Y in the Homebrew Launcher, which takes the game as from devkitPro's `3dslink` (port 17491), keeps it and starts it with
+  `take-data`. The game then waits for its data (port 17493, `ports/3ds/receive_data.cpp`). A sending that broke off goes on where it stopped, and data that is there
+  already is not sent again. At 500 KB/s (a New 3DS, 2026-12-24) all of it takes 16 minutes, 8 without the worlds' music.
+  * The console is looked for on this PC's own network by trying port 17491 on its 254 addresses, only outwards. `3dslink`'s broadcast finds it too, but listening
+    for the answer makes Windows' firewall ask. The player can type the address instead.
+
+An older 3DS has too little memory: the game says so and stops.
 
 ## Play
 
@@ -26,6 +46,10 @@ The first tab starts Firecrest on this PC. It needs the installed Minecraft, lik
 `builder\Firecrest.exe`; it reads the unpacked files in `builder\<version>`, where the sounds are copied too (some 400 MB, once). Worlds, settings and
 resource packs are in `%LOCALAPPDATA%\Falcon\play`, never in the player's `.minecraft`. There is no sign-in yet, so only singleplayer and servers with
 `online-mode=false` work.
+
+The game's 22,000 small files go as one, `falcon/data/files.fcb` (6 MB; `include/falcon/assets/file_bundle.hpp`), since 0.32.0: before a world a console looked for and opened
+thousands of them one by one. A build onto a card from before takes the small files off it once the rest is written: those this build has in `files.fcb`, by name,
+and folders that are empty then; nothing else. A file the bundle does not have is still read from the card.
 
 ## Resource packs, data packs, mods
 
@@ -44,6 +68,9 @@ latter. A Wii's card keeps packs in `falcon/game`, a 3DS's in `3ds/falcon/game`.
 * **Resource packs** go to `falcon/game/resourcepacks` as a `.zip`. Only those marked 16x or 8x- are listed, and none over 64 MB is sent, for the
   Wii's memory. The player turns them on in the game. One sent this way (Default Dark Mode)
   was found and put on in the test Dolphin, on the title screen, with no memory trouble (2026-12-23); not tried in a world there.
+  Its item icons are drawn here too (`pack_pictures.cpp`, 1 to 2 s a pack) and go to `falcon/game/falcon_cache/icons`: a Wii took 7 minutes over
+  a pack, with a game going on in front of it, and since 0.32.0 the consoles draw none. A `.zip` the player copied to the card by hand gets
+  them at the next build or the next pack that is added; until then its items are drawn as they are first seen.
 * **Data packs** stay a `.zip` too (64 MB at most). They go to `falcon/game/datapacks`, where the game offers them for new worlds (Create World, More Options, Data
   Packs), or into the `datapacks` folder of one world on the card, where they are on the next time it is played. The tab then says what of the pack the game does
   not read (`docs/data-packs.md`), and warns when a pack changes the land of a world that is there already. A data pack that holds pictures as well is also put with
@@ -79,7 +106,8 @@ For development, `falcon_fetch_game <folder> launcher/tables/GameTables.java` ma
 
 ## Build
 
-Build the Wii's programs first (`ports/wii/README.md`), so that `build-wii/` has `falcon_wii_game.dol` and `falcon_wii_forwarder.dol`. Then,
+Build the consoles' programs first (`ports/wii/README.md`, `ports/3ds/CMakeLists.txt`), so that `build-wii/` has `falcon_wii_game.dol` and `falcon_wii_forwarder.dol` and
+`build-3ds/` has `falcon_3ds_game.3dsx` (without that one the builder offers the Wii only; `FALCON_3DS_GAME` says where else it is). Then,
 with Visual Studio's tools and Python:
 
 ```
@@ -87,7 +115,7 @@ cmake --preset release
 cmake --build --preset launcher
 ```
 
-The result is `dist-launcher\FirecrestBuilder.exe` (25 MB, one file). It carries the page, the PC game, the Wii's programs, WebView2's loader and the source of
+The result is `dist-launcher\FirecrestBuilder.exe` (40 MB, one file). It carries the page, the PC game, the consoles' programs, WebView2's loader and the source of
 the table maker (below). It carries nothing of the
 game, no console keys and no certificates: Nintendo's public certificates are fetched from its update server and checked against a hash.
 
@@ -102,7 +130,8 @@ game's files.
 ## Without a window
 
 ```
-FirecrestBuilder.exe --build wii --out <file.zip | folder> [--legacy4j <mod.jar>] [--jar <client.jar>] [--keys <keys.bin>]
+FirecrestBuilder.exe --build <wii | 3ds> --out <file.zip | folder> [--legacy4j <mod.jar>] [--jar <client.jar>]
+FirecrestBuilder.exe --build 3ds --wifi <address | auto> [--no-music] [--legacy4j <mod.jar>] [--jar <client.jar>]
 ```
 
 Without `--jar` the installed game is looked for. Exit code 0 when it is built. The log is `%LOCALAPPDATA%\Falcon\logs\launcher.log`, and goes to stderr too with `FALCON_LAUNCHER_LOG_STDERR=1`.

@@ -312,13 +312,15 @@ bool serverOnly(const std::string& name) {
     return kNames.count(name) != 0;
 }
 
+bool visible(const CommandTree& tree, const CommandNode& from, const CommandNode& child, bool cheats, bool singleplayer) {
+    return (!child.restricted || cheats) && !(singleplayer && &from == &tree.root() && serverOnly(child.name));
+}
+
 std::vector<const CommandNode*> visibleChildren(const CommandTree& tree, const CommandNode& node, bool cheats, bool singleplayer = false) {
     std::vector<const CommandNode*> out;
     const CommandNode& from = tree.continuation(node);
     for (const auto& child : from.children) {
-        if (child->restricted && !cheats) continue;
-        if (singleplayer && &from == &tree.root() && serverOnly(child->name)) continue;
-        out.push_back(child.get());
+        if (visible(tree, from, *child, cheats, singleplayer)) out.push_back(child.get());
     }
     return out;
 }
@@ -489,6 +491,11 @@ std::shared_ptr<const CommandTree> CommandTree::loadFromGameData(const std::file
         for (auto& child : n.children) mark(*child);
     };
     mark(tree->root_);
+    const std::function<void(CommandNode&)> link = [&](CommandNode& n) {
+        n.after = &tree->find(n);
+        for (auto& child : n.children) link(*child);
+    };
+    link(tree->root_);
     return tree;
 }
 
@@ -505,7 +512,9 @@ const CommandNode* CommandTree::resolve(const std::vector<std::string>& path) co
     return node;
 }
 
-const CommandNode& CommandTree::continuation(const CommandNode& node) const {
+const CommandNode& CommandTree::continuation(const CommandNode& node) const { return node.after != nullptr ? *node.after : find(node); }
+
+const CommandNode& CommandTree::find(const CommandNode& node) const {
     if (node.redirectsToRoot) return root_;
     if (node.redirect.empty()) return node;
     const CommandNode* target = resolve(node.redirect);
@@ -538,9 +547,10 @@ struct ParseSearch {
         std::string argumentError;
         bool matchedAny = false;
         // Literals first, then the arguments, as the game tries its nodes.
-        std::vector<const CommandNode*> candidates = visibleChildren(tree, node, ctx.cheats, ctx.singleplayer);
-        std::stable_sort(candidates.begin(), candidates.end(), [](const CommandNode* a, const CommandNode* b) { return !a->isArgument() && b->isArgument(); });
-        for (const CommandNode* child : candidates) {
+        const auto& children = tree.continuation(node).children;
+        for (std::size_t i = 0; i < children.size() * 2; ++i) {
+            const CommandNode* const child = children[i % children.size()].get();
+            if (child->isArgument() != (i >= children.size()) || !visible(tree, tree.continuation(node), *child, ctx.cheats, ctx.singleplayer)) continue;
             std::size_t end = 0;
             if (!child->isArgument()) {
                 const std::size_t n = child->name.size();
@@ -573,6 +583,13 @@ struct ParseSearch {
                 fail(parts, end, "command.unknown.command");  // incomplete
             } else if (end + 1 >= text.size()) {
                 fail(parts, end, "command.unknown.command");  // a space and nothing after it
+            } else if (child->redirectsToRoot && ctx.upToRun) {
+                best = CommandParse();
+                best.parts = parts;
+                best.last = child;
+                best.end = end;
+                best.complete = haveBest = true;
+                return true;
             } else if (descend(*child, end + 1, parts, depth + 1)) {
                 return true;
             }

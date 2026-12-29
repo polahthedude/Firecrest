@@ -4,6 +4,7 @@
 #include "falcon/assets/resource_source.hpp"
 
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -42,10 +43,11 @@ public:
     [[nodiscard]] std::optional<std::string> readText(const ResourceLocation& loc) const;
     // Every copy of a text file, lowest priority first (base assets, then each pack that has it),
     // for files the game merges instead of replacing (language files, sounds.json).
-    [[nodiscard]] std::vector<std::string> readAllText(const ResourceLocation& loc) const;
+    // Each copy of the file is handed over by itself and gone before the next is read (the game's language file alone is 565 KB in one piece).
+    void forEachCopy(const ResourceLocation& loc, const std::function<void(const std::vector<unsigned char>&)>& use) const;
 
-    // Who supplies a file: one entry per copy, lowest priority first, nullptr standing for the
-    // base assets. Two managers with equal answers give the same file, so a reload can skip it.
+    // Which packs have a file of their own, lowest priority first (the base assets are not asked: the same for all, and slow on a
+    // console's card). Two managers with equal answers give the same file, so a reload can skip it.
     [[nodiscard]] std::vector<const void*> providers(const ResourceLocation& loc) const;
 
     [[nodiscard]] PackList packs() const;

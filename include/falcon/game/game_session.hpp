@@ -63,6 +63,8 @@
 #include "falcon/world/loot.hpp"
 #include "falcon/world/sculk_spread.hpp"
 #include "falcon/world/villager_trades.hpp"
+#include "falcon/world/game_entities.hpp"
+#include "falcon/world/game_world.hpp"
 #include "falcon/world/world_pipeline.hpp"
 #include "falcon/game/subtitle_overlay.hpp"
 #include "falcon/util/first_use.hpp"
@@ -72,6 +74,7 @@
 #include <cstdint>
 #include <map>
 #include <nlohmann/json.hpp>
+#include <deque>
 #include <set>
 #include <filesystem>
 #include <memory>
@@ -120,6 +123,9 @@ public:
         std::optional<Rules> rules;
     };
     [[nodiscard]] static Prepared prepare(const ScreenServices& services, const ResourceManager& resources, const LevelInfo& info);
+    // How far prepare() is, on the loading bar: its share (kPrepareShare) and what it is at. The chunks have the rest of the bar.
+    static constexpr float kPrepareShare = 0.3f;
+    [[nodiscard]] static std::pair<float, const char*> prepareProgress();
     GameSession(ScreenServices& services, const ResourceManager& resources, Window& window, const LevelInfo& info, Prepared prepared = {});
     // Leaving the world (quitting to the title, closing the window) saves it.
     ~GameSession();
@@ -141,6 +147,9 @@ public:
     void renderHud(GuiGraphics& graphics, int guiWidth, int guiHeight, bool chatFocused = false);
     // What the second screen shows while playing (game_session_panel.cpp), drawn there when it is not as it was, or `fresh`; whether it was.
     bool renderTouchPanel(GuiGraphics& graphics, double millis, bool fresh);
+    // Splitscreen: the second player opened a screen, or asks for one by a key (E 69, C 67, Escape 256; else 0). What follows is about their things
+    // until play goes on.
+    [[nodiscard]] int consumeSecondKey();
     // The recipe toast (top right). Drawn over every screen by the client, so it runs on the time, not the HUD's pass.
     void renderToasts(GuiGraphics& graphics, int guiWidth, double nowMillis);
     // The game's "Loading terrain..." screen (LevelLoadingScreen), drawn instead of the HUD until ready(): the blurred panorama,
@@ -215,6 +224,8 @@ public:
     [[nodiscard]] std::vector<PackEvent> takePackEvents() { return std::exchange(packEvents_, {}); }
     void answerPack(const PackId& id, PackAnswer answer) { if (remote_) remote_->answerPack(id, answer); }
     void resourcesReloaded();  // other resource packs are on: the world is shown with them
+    void makeRoomForPacks();   // (a console) others are about to be read: what is read again after them anyway is let go
+    void finishPackChange();   // each frame: the steps of it that found no memory are tried again, once a second
     std::string loadingNote;   // on the loading screen in place of its own words, when there is something to say
     void acceptConduct() { if (remote_) remote_->acceptCodeOfConduct(); }
     // The statistics and advancements are the server's: asked for as their screens open. The revision goes up when an answer came.
@@ -246,6 +257,8 @@ public:
         ItemStack item;
         int rotation = 0;
         int dimension = 0;
+        bool invisible = false, fixed = false;  // ItemFrame.Invisible, .Fixed (only by command: nobody turns it or takes it down)
+        NbtTag origin{};                        // out of the game's own files: the rest of it (world/game_entities.hpp)
     };
     // A painting hung in a world played here: the cell it was put against, the Face it looks out of, its picture and size in blocks.
     struct LocalPainting {
@@ -254,13 +267,15 @@ public:
         std::string asset = "kebab";
         int width = 1, height = 1;
         int dimension = 0;
+        std::string variant{};  // when it is not the picture's name
+        NbtTag origin{};
     };
     // A filled map's data and picture (null when it has none), for the windows that show maps.
     [[nodiscard]] const MapData* mapDataOf(const ItemStack& stack) const;
     [[nodiscard]] const Texture2D* mapPicture(const ItemStack& stack) { return mapTexture(stack); }
     // MapId.addToTooltip: a map item's id, locked and scale lines (translated), for the item tooltips.
     [[nodiscard]] std::vector<std::string> mapTooltipLines(const ItemStack& stack) const;
-    [[nodiscard]] bool sleeping() const { return sleepTicks_ >= 0; }
+    [[nodiscard]] bool sleeping() const { return seat_ == 0 && sleepTicks_ >= 0; }
     void leaveBed() { if (sleepTicks_ >= 0) wakeUp(); }  // the sleep screen's Leave Bed button
     // The server sent the player on to another ("host:port"), with what it asked to be kept for that one; "" for not.
     [[nodiscard]] const std::string& transferTo() const { return transferTo_; }
@@ -354,7 +369,7 @@ public:
     void setGameRule(const std::string& rule, const std::string& value);        // /gamerule without the chat line
     [[nodiscard]] static const std::map<std::string, std::string>& knownGameRules();  // every game rule with the value a new world has
     // Statistics, by the game's own names ("custom/jump", "mined/stone", "killed/zombie", ...): distances in centimetres, times in ticks, damage in tenths of a heart.
-    void addStat(const std::string& key, std::int64_t amount = 1) { stats_[key] += amount; }
+    void addStat(const std::string& key, std::int64_t amount = 1) { if (seat_ == 0) stats_[key] += amount; }  // (they are the first player's)
     void countDropped(const ItemStack& stack);  // thrown away by the player (not scattered by dying)
     void countOpened(RemoteMenuKind kind, StorageKind storage, const std::array<int, 3>* at);  // a block's window opened
     [[nodiscard]] std::int64_t stat(const std::string& key) const {
@@ -368,6 +383,7 @@ public:
     [[nodiscard]] bool hasAdvancement(const std::string& id) const { return advancements_.count(id) != 0; }
     // The recipe is unlocked (a server's recipes are all listed: its own unlocks are not kept here).
     [[nodiscard]] bool recipeUnlocked(const std::string& id) const { return remote_ ? serverRecipes_.empty() || knownRecipes_.count(id) != 0 : recipes_.count(id) != 0; }
+    [[nodiscard]] std::size_t knownRecipeCount() const { return remote_ ? serverRecipes_.size() + knownRecipes_.size() : recipes_.size(); }
     // The book of a server: its recipes in collections (a recipe's id is its number), one placed in a window's grid, one looked at (it is new no
     // more), and what the server says a placed one lacks (once).
     [[nodiscard]] std::vector<RecipeCollection> serverRecipeCollections(RecipeBookType book) const;
@@ -442,6 +458,7 @@ public:
     [[nodiscard]] bool dead() const { return dead_; }
     // True once after the player died: the game shows the death screen.
     [[nodiscard]] bool consumeDeathRequest() {
+        if (seat_ != 0) return false;  // (the second player's window is up: when it has closed)
         const bool asked = deathRequested_;
         deathRequested_ = false;
         return asked;
@@ -458,7 +475,16 @@ public:
     // the reference game is not ours to write into), and not from test runs (a pinned camera, --capture, --bench) unless FALCON_SAVE=1. Also done every five minutes.
     // False when the world should have been saved and could not be.
     // `aside`: written on another thread from a copy, for the save every five minutes (it stopped a 3DS for 3.4 s); true then means it was begun.
-    bool save(bool aside = false);
+    struct SavedPart {  // a dimension's part of a save
+        const char* name;
+        std::filesystem::path file;
+        WorldSave save;
+        std::shared_ptr<WorldEdits> edits;
+        int dimension = 0;
+    };
+    bool save(bool aside = false, std::vector<SavedPart>* kept = nullptr);  // (`kept`: gets what was saved)
+    // A world of the game's own: called now and then, 0 to 1, while its changes go into the game's files as the session ends.
+    std::function<void(float)> onWritingBack;
     void endOpenBatches() { renderer_.endOpenBatches(); }  // (see WorldRenderer)
     void setSavingEnabled(bool enabled) { savingEnabled_ = enabled; }
     [[nodiscard]] bool savingEnabled() const { return savingEnabled_; }
@@ -547,6 +573,8 @@ public:
     [[nodiscard]] BackgroundMusic backgroundMusic();
 
 private:
+    unsigned packSteps_ = 0;  // resourcesReloaded: a bit for each step still to do, and when they are tried next
+    std::chrono::steady_clock::time_point packStepsAt_{}, oldModelsAt_{};
     const nlohmann::json& placeAttribute(const char* name);
     std::array<int, 4> biomeHereAt_{0, 1 << 30, 0, 0};  // the block and dimension biomeHere_ is of (a search of the climate, asked for at every tick)
     std::string biomeHere_;
@@ -594,7 +622,22 @@ private:
     struct LootInbox {
         std::mutex mutex;
         std::vector<std::pair<int, worldgen::ChunkExtras::Loot>> items;  // (dimension, container)
+        struct Taken {  // what the blocks of a chunk of the game's own hold
+            int dimension;
+            ChunkPos chunk;
+            BlockStorages blocks;
+            std::vector<worldgen::ChunkExtras::Loot> loot;
+            bool blocksToo = false;       // (the chunk is the game's own; else only its entities are)
+            GameEntities entities{};
+        };
+        GameEntityContext who;  // (for the workers, who read them)
+        std::deque<Taken> taken;  // (not a vector: that would copy them to grow, which their storages cannot be)
     };
+    [[nodiscard]] std::shared_ptr<GameChunks> gameChunksOf(int dimension, const worldgen::BiomeRegistry* biomes) const;  // null: not a world of the game's
+    void takeOverGameBlocks();
+    void takeOverGameEntities(ChunkPos chunk, GameEntities&& entities);
+    [[nodiscard]] GameEntityContext entityContext() const;
+    [[nodiscard]] std::map<int, MapData>::iterator mapAt(int id) const;  // (a map of the game's own is read when it is first asked for)
     [[nodiscard]] std::function<std::shared_ptr<Chunk>(int, int, worldgen::ChunkExtras&)> withLoot(int dimension, std::function<std::shared_ptr<Chunk>(int, int, worldgen::ChunkExtras&)> make);
     void fillGeneratedLoot(bool mayWait);
 
@@ -811,6 +854,7 @@ private:
     // ---- the player's body ----
     void tickBody();
     void loadSave();
+    void writeIntoGame(std::vector<SavedPart>& parts);  // (the last thing a session does)
     void tickHealth();
     void tickBossDark();
     float bossDark_ = 0.0f, bossDarkO_ = 0.0f;  // BossHealthOverlay's darkening of the world: 0 none .. 1 (a Wither's bar is up)
@@ -919,7 +963,7 @@ private:
     void renderFramedItem(const std::array<double, 3>& camPos, const ItemStack& item, const std::array<double, 3>& middle, float yaw, float pitch, int rotation, int sky, int block, int seed);
     void renderShelves(const std::array<double, 3>& camPos);
     [[nodiscard]] NbtTag framesToNbt() const;
-    void framesFromNbt(const NbtTag& list);
+    void framesFromNbt(const NbtTag& list);  // (these are added to what hangs there)
     std::vector<LocalFrame> frames_;
     struct PaintingVariant {
         std::string id, asset;
@@ -973,7 +1017,8 @@ private:
     void mapsFromNbt(const NbtTag& tag);
     MapColors mapColors_;
     bool mapColorsTried_ = false;
-    std::map<int, MapData> maps_;
+    mutable std::map<int, MapData> maps_;
+    mutable std::set<int> mapsMissing_;  // (looked for in the game's files, and not there)
     int nextMapId_ = 0;
     // The second screen's map and when that screen was last drawn (game_session_panel.cpp)
     void tickPanelMap();
@@ -1121,7 +1166,7 @@ private:
     void refreshSystemLines();
     void collectDrop(Block broken, int x, int y, int z, const ItemStack& tool, bool correctTool);
     // A block taken out of the world by the player: the block goes, it sounds, and in survival it drops what its loot table says (and wears the tool).
-    void breakBlockAt(int x, int y, int z, bool survival);
+    void breakBlockAt(int x, int y, int z, bool survival, bool byHand = true);  // (not by hand: /setblock and /fill ... destroy, which drop what it has)
     // Level.destroyBlock: a block that lost what held it breaks: particles, sound, what it drops (in creative too), its water left behind.
     void popOff(int x, int y, int z, Block b);
     [[nodiscard]] Block waterLeftBy(Block b) const;
@@ -1162,6 +1207,8 @@ private:
         std::shared_ptr<const Decorator> decorator;
         std::function<void(Chunk&, int, int, const worldgen::ChunkExtras&)> decorate;
         std::function<std::shared_ptr<Chunk>(int, int, worldgen::ChunkExtras&)> makeChunk;  // the finished chunk (null: generator + decoration)
+        std::function<std::shared_ptr<Chunk>(int, int, worldgen::ChunkExtras&)> bareChunk;  // the same without the game's own chunks and the loot
+        std::shared_ptr<GameChunks> game;  // a world of the game itself: its finished chunks, which come before makeChunk's own
         std::shared_ptr<WorldPipeline> pipeline;  // the game's features and structures (null: the old decoration); /locate and /place use it
         std::shared_ptr<WorldEdits> edits;
         NbtTag mobs, containers;
@@ -1267,6 +1314,8 @@ private:
     DataPacks packs_;                  // the world's own data packs, read when first asked for
     bool packsRead_ = false, packsStale_ = false, loadedPacks_ = false, packsTick_ = false;
     int commandsRun_ = 0;              // function lines run this tick (max_command_sequence_length)
+    friend struct CommandCache;
+    std::shared_ptr<struct CommandCache> commandCache_;  // the lines and selectors already read (command_runner.hpp)
     std::ofstream* trace_ = nullptr;   // /debug function: where it writes
     int camera_ = 0;                   // the mob a spectator looks through (a click on it, /spectate; 0: none), on a server the entity it says
     // ---- the HUD's occasional parts (game_session_hud.cpp) ----
@@ -1518,6 +1567,58 @@ private:
     void interact(double dt, bool active);
     void interactPass(double dt, bool active);  // one hand's go (offhandPass_: the off-hand stack is in the hand slot)
     [[nodiscard]] Camera camera() const;
+    void renderView(const Camera& cam, int framebufferWidth, int framebufferHeight);  // the world from one camera, into the viewport
+    void moveSecondCamera();
+    // ---- the second player (game_session_split.cpp) ----
+    struct Seat;    // what belongs to one player, of the one who does not sit in the members now
+    struct SeatOf;
+    struct Seated {  // while it lives that player (0, 1) sits in the members; the one before them after
+        GameSession& s;
+        const int was;
+        Seated(GameSession& session, int seat) : s(session), was(session.seat_) { if (s.seat_ != seat) s.changeSeats(); }
+        ~Seated() { if (s.seat_ != was) s.changeSeats(); }
+        Seated(const Seated&) = delete;
+        Seated& operator=(const Seated&) = delete;
+    };
+    std::shared_ptr<Seat> other_;  // (null: no splitscreen)
+    int seat_ = 0;
+    bool joined_ = false;
+    int secondKey_ = 0;
+    static constexpr const char* kSecondName = "Player 2";
+    bool secondOpened_ = false;
+    bool secondOpening_ = false;  // their screen was asked for this frame: it opens in the next, which still counts as playing
+    double secondGone_ = 0.0;  // seconds without their controller
+    int secondDeadTicks_ = 0, secondDimension_ = 0;
+    NbtTag second_;            // the save's, and theirs while they are away
+    Matrix4f tagView_{};       // the player's view and projection of the last frame, for the name tags on their half
+    void makeSecondSeat();
+    void changeSeats();
+    [[nodiscard]] const Player* otherPlayer() const;  // null with one player
+    [[nodiscard]] bool otherDead() const;
+    [[nodiscard]] int otherMount() const;  // the mob they ride (0: none)
+    [[nodiscard]] std::array<int, 2> viewSize(int width, int height) const;  // of one player's part of the screen
+    template <class F>
+    void eachPlayer(const F& one) {  // `one` with each player in the members in turn (just once with one player)
+        one();
+        if (!joined_) return;
+        const Seated other(*this, 1 - seat_);
+        one();
+    }
+    [[nodiscard]] MobPlayer mobView();  // what the mobs know of the player who sits here
+    [[nodiscard]] bool inPlayers(const Aabb& room) const;
+    void placeBesideOther();
+    void joinSecond();
+    void leaveSecond();
+    void pumpSecond(double dt, bool active);
+    void tickSecond(const PlayerInput& input);
+    void interactSecond(double dt, bool active);
+    [[nodiscard]] NbtTag secondToNbt() const;
+    void secondFromNbt(const NbtTag& t);
+    [[nodiscard]] std::string seatName() const;    // the name of the player who sits here
+    void freshBody();                              // full health and food, no effects (respawning)
+    void tickPlayerOnce(const PlayerInput& input);  // the player's own part of a game tick
+    void drawOwnBody(const std::array<double, 3>& camPos);  // the player seen from outside
+    void drawHud(GuiGraphics& g, int guiWidth, int guiHeight, bool chatFocused);
     [[nodiscard]] std::vector<std::string> debugLines() const;
 
     struct Benchmark {
@@ -1586,6 +1687,15 @@ private:
     };
     std::vector<TakenItem> takenItems_;  // just picked up: drawn flying to the player for three ticks (ItemPickupParticle)
     ItemEntities itemEntities_;
+    std::vector<ItemEntity> markers_;  // (Marker: data packs' own; their ids from kMarkerIds on)
+    static constexpr int kMarkerIds = 1 << 29;
+    int nextMarker_ = kMarkerIds;
+    void placeKept(ItemEntity e) {  // a kept item or marker, back in the world
+        if (!e.marker) return itemEntities_.add(std::move(e));
+        if (e.id < kMarkerIds) e.id = nextMarker_;
+        nextMarker_ = std::max(nextMarker_, e.id + 1);
+        markers_.push_back(std::move(e));
+    }
     ExperienceOrbs orbs_;
     int takeXpDelay_ = 0;
     bool bonusChestPending_ = false;
@@ -1713,6 +1823,7 @@ private:
     int useDuration_ = 0;        // the whole use
     int usedSlot_ = -1;          // the hotbar slot of the item that is used (Inventory::kOffhand: the off hand's)
     bool offhandPass_ = false;   // the right click is being tried with the off hand (Minecraft.startUseItem: main hand, then off hand)
+    std::int64_t stickUsedAt_ = 0;  // (when a carrot on a stick was last counted as used)
     int useActs_ = 0;            // counts swings and uses: the main hand's go did something if it moved
     bool useHeld_ = false;       // the use key is down (set every frame)
     [[nodiscard]] bool canConsume(const ItemStack& stack) const;  // Consumable.canConsume: food only when hungry (or always eatable, or in creative); anything else always
@@ -1760,6 +1871,7 @@ private:
     ControlScheme hintScheme_{};
     decltype(ControlSettings::buttons) hintButtons_{};
     bool ready_ = false;
+    bool opening_ = true;            // the world is being opened (not a portal or a respawn): prepare() had the first part of the bar
     float progress_ = 0.0f;          // 0..1: the chunks around the spawn and the player's section
     float smoothedProgress_ = 0.0f;  // what the bar shows: eases towards progress_ like the game's (0.2 of the gap per tick)
     double loadElapsed_ = 0.0;       // seconds spent on the loading screen

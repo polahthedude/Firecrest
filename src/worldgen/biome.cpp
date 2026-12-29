@@ -1,4 +1,5 @@
 #include "falcon/assets/data_packs.hpp"
+#include "falcon/assets/file_bundle.hpp"
 #include "falcon/worldgen/biome.hpp"
 #include "falcon/util/thread_local.hpp"
 #include "falcon/util/console.hpp"
@@ -191,8 +192,7 @@ bool parseBiome(const JsonValue& js, BiomeInfo& b) {
 
 std::shared_ptr<const BiomeRegistry> BiomeRegistry::load(const std::filesystem::path& biomeDir, std::string& error) {
     namespace fs = std::filesystem;
-    std::error_code ec;
-    if (!fs::is_directory(biomeDir, ec)) {
+    if (!bundle::isFolder(biomeDir)) {
         error = "biome directory not found: " + biomeDir.string();
         return nullptr;
     }
@@ -723,6 +723,16 @@ climate::TargetPoint ClimateSampler::sample(int qx, int qy, int qz) {
     return t;
 }
 
+void ClimateSampler::sampleColumn(int qx, int qy, int qz, int count, climate::TargetPoint* out) {
+    const DensityFunction functions[6] = {router_->temperature(), router_->vegetation(), router_->continents(), router_->erosion(), router_->depth(), router_->ridges()};
+    column_.resize(6 * static_cast<std::size_t>(count));
+    router_->graph().sampleColumn(functions, 6, qx * 4, qz * 4, qy * 4, 4, count, column_.data());
+    for (int i = 0; i < count; ++i) {
+        const auto at = [&](int f) { return climate::quantize(column_[static_cast<std::size_t>(f * count + i)]); };
+        out[i].temperature = at(0), out[i].humidity = at(1), out[i].continentalness = at(2), out[i].erosion = at(3), out[i].depth = at(4), out[i].weirdness = at(5);
+    }
+}
+
 void ClimateSampler::sampleFloats(int x, int y, int z, float out[6]) {
     evaluator_.setPosition(x, y, z);
     out[0] = evaluator_.value(router_->temperature());
@@ -926,8 +936,9 @@ void BiomeSource::column(Context& ctx, int qx, int qz, std::uint8_t* out) const 
         }
     }
     if (router_->temperature().dependsOnY() || router_->vegetation().dependsOnY() || router_->continents().dependsOnY() || router_->erosion().dependsOnY() || router_->ridges().dependsOnY()) {
-        for (int i = 0; i < ChunkBiomes::kQuartsY; ++i)
-            out[i] = static_cast<std::uint8_t>(tree_->searchCanonical(ctx.sampler_->sample(qx, ChunkBiomes::kMinQuartY + i, qz), ctx.cache_));
+        std::array<climate::TargetPoint, ChunkBiomes::kQuartsY> points;
+        ctx.sampler_->sampleColumn(qx, ChunkBiomes::kMinQuartY, qz, ChunkBiomes::kQuartsY, points.data());
+        for (int i = 0; i < ChunkBiomes::kQuartsY; ++i) out[i] = static_cast<std::uint8_t>(tree_->searchCanonical(points[static_cast<std::size_t>(i)], ctx.cache_));
     } else {  // only the depth changes down the column
         std::array<std::int64_t, ChunkBiomes::kQuartsY> depths;
         std::array<BiomeId, ChunkBiomes::kQuartsY> ids;

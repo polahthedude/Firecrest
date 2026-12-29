@@ -27,51 +27,6 @@ namespace falcon::worldgen {
 using namespace detail;
 
 // ---------------------------------------------------------------------------------------------------------------
-// Splines (util.CubicSpline.Multipoint.sample). `coord(node)` returns a coordinate function's value.
-namespace {
-
-template <class CoordFn>
-float splineSample(const GraphData& g, int multiIndex, CoordFn& coord) {
-    const SplineMulti& m = g.multis[static_cast<std::size_t>(multiIndex)];
-    const SplinePoint* pts = &g.points[static_cast<std::size_t>(m.firstPoint)];
-    const int n = m.count;
-    const float x = coord(m.coordNode);
-    // CubicSpline.Multipoint.sample: beyond the ends first, then the first location above x (a data pack's need not be in order).
-    const int last = n - 1;
-    const auto value = [&](const SplinePoint& p) { return p.sub >= 0 ? splineSample(g, p.sub, coord) : p.constant; };
-    int i = -1;
-    if (x > pts[0].location) {
-        if (x >= pts[last].location) {
-            i = last;
-        } else {
-            for (i = 0; i + 1 < last && !(x < pts[i + 1].location); ++i) {}
-        }
-    }
-    if (i < 0) {
-        const float y = value(pts[0]);
-        const float d = pts[0].derivative;
-        return d == 0.0f ? y : y + d * (x - pts[0].location);
-    }
-    if (i == last) {
-        const float y = value(pts[last]);
-        const float d = pts[last].derivative;
-        return d == 0.0f ? y : y + d * (x - pts[last].location);
-    }
-    const float x0 = pts[i].location;
-    const float x1 = pts[i + 1].location;
-    const float t = (x - x0) / (x1 - x0);
-    const float y0 = value(pts[i]);
-    const float y1 = value(pts[i + 1]);
-    const float d0 = pts[i].derivative;
-    const float d1 = pts[i + 1].derivative;
-    const float a = d0 * (x1 - x0) - (y1 - y0);
-    const float b = (-d1) * (x1 - x0) + (y1 - y0);
-    return lerpf(t, y0, y1) + (t * (1.0f - t)) * lerpf(t, a, b);
-}
-
-}  // namespace
-
-// ---------------------------------------------------------------------------------------------------------------
 // Point evaluation
 DensityEvaluator::DensityEvaluator(const DensityGraph& graph)
     : g_(&graph.data()), graphId_(graph.data().id), val_(graph.data().nodes.size(), 0.0f), stamp_(graph.data().nodes.size(), 0u) {}
@@ -857,6 +812,12 @@ DensityFunction DensityGraph::function(int rootId) const {
     return f;
 }
 
+void DensityGraph::sampleColumn(const DensityFunction* functions, int functionCount, int x, int z, int bottom, int step, int count, float* out) const {
+    std::array<std::int32_t, 8> nodes{};
+    for (int i = 0; i < functionCount; ++i) nodes[static_cast<std::size_t>(i)] = functions[i].node_;
+    columnOf(*d_, threadEvaluator(*this), nodes.data(), functionCount, x, z, bottom, step, count, out);
+}
+
 std::size_t DensityGraph::nodeCount() const { return d_->nodes.size(); }
 std::uint64_t DensityGraph::id() const { return d_->id; }
 
@@ -871,7 +832,8 @@ void DensityFunction::fillVolume(const DensityVolume& v, float* out, const Densi
     if (want.cells != nullptr) want.cells->known = false;
     if (!graph_ || v.size() == 0) return;
     const GraphData& g = graph_->data();
-    if (!runCells(g, g.plans[static_cast<std::size_t>(plan_)], threadEvaluator(*graph_), v, out, want)) {
+    const RootPlan& fine = g.cellPlans[static_cast<std::size_t>(plan_)];
+    if (!runCells(g, fine.root >= 0 ? fine : g.plans[static_cast<std::size_t>(plan_)], threadEvaluator(*graph_), v, out, want)) {
         const RootPlan& wide = g.widePlans[static_cast<std::size_t>(plan_)];
         if (wide.root >= 0) runWide(g, wide, threadEvaluator(*graph_), v, want, out);
         else fillVolumePlainly(v, out);

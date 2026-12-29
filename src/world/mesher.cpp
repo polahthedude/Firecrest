@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 namespace falcon {
@@ -574,13 +575,30 @@ struct Mesher {
                     }
                 }
             }
+            // Leaves of a pack that sticks tufts through each block (Better Leaves: four quads of 3.5 blocks each, on top of the cube's six), which filled a real Wii's
+            // screen many times over: 9 frames a second (2026-12-28). Far ones keep every other pair, a tuft's two sides; a console also leaves out what the tufts
+            // hide anyway: the cubes' faces against each other, and the tufts of a block with leaves all round.
+            static const bool lean = std::getenv("FALCON_LOW_MEM") != nullptr;
+            bool tufts = false, buried = false;
+            if (s.leaves && cutoutLeaves) {
+                const auto isTuft = [](const ModelQuad& q) { return q.cullFace < 0; };
+                tufts = std::any_of(chosen->quads->begin(), chosen->quads->end(), isTuft) && !std::all_of(chosen->quads->begin(), chosen->quads->end(), isTuft);
+                if (tufts) leafInterior = true;
+                buried = tufts && lean;
+                for (int face = 0; face < kFaceCount && buried; ++face) {
+                    const int nx = x + kStep[face][0], ny = y + kStep[face][1], nz = z + kStep[face][2];
+                    buried = padded.opaque(nx, ny, nz) || sameBlock(block, padded.at(nx, ny, nz));
+                }
+            }
+            int tuft = 0;
             for (const ModelQuad& quad : *chosen->quads) {
+                if (tufts && quad.cullFace < 0 && (buried || (leafLod && ((tuft++ / 2 + wx + wy + wz) & 1) != 0))) continue;
                 if (quad.cullFace >= 0) {
                     const int* step = kStep[quad.cullFace];
                     if (padded.opaque(x + step[0], y + step[1], z + step[2])) continue;
                     if (s.cullSame && sameBlock(block, padded.at(x + step[0], y + step[1], z + step[2]))) {
                         if (s.leaves) leafInterior = true;
-                        if (!s.leaves || !cutoutLeaves || leafLod) continue;
+                        if (!s.leaves || !cutoutLeaves || leafLod || (lean && tufts)) continue;
                     }
                 }
                 const std::uint32_t rgb = quad.tint >= 0 ? tint(s, x, z) : 0xFFFFFF;

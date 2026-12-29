@@ -320,6 +320,31 @@ Font::~Font() = default;
 Font::Font(Font&&) noexcept = default;
 Font& Font::operator=(Font&&) noexcept = default;
 
+namespace {
+// The files a font is made of: its definitions, those they refer to, and their pictures and .zips.
+void fontFiles(const ResourceManager& resources, const std::string& name, int depth, std::vector<ResourceLocation>& out) {
+    out.emplace_back("minecraft", "font/" + name + ".json");
+    const auto text = resources.readText(out.back());
+    const json def = text ? json::parse(*text, nullptr, false) : json();
+    if (depth > 8 || !def.is_object() || !def.contains("providers")) return;
+    for (const json& provider : def["providers"]) {
+        const std::string type = provider.value("type", "");
+        if (type == "reference") fontFiles(resources, ResourceLocation::parse(provider.value("id", "")).path, depth + 1, out);
+        for (const char* key : {"file", "hex_file"}) {
+            if (!provider.contains(key) || !provider[key].is_string()) continue;
+            const ResourceLocation file = ResourceLocation::parse(provider[key].get<std::string>());
+            out.emplace_back(file.ns, type == "bitmap" ? "textures/" + file.path : file.path);
+        }
+    }
+}
+}  // namespace
+
+bool Font::changed(const ResourceManager& before, const ResourceManager& after, const std::string& name) {
+    std::vector<ResourceLocation> files;
+    fontFiles(before, name, 0, files);  // (a definition that is another is itself among them)
+    return std::any_of(files.begin(), files.end(), [&](const ResourceLocation& file) { return before.providers(file) != after.providers(file); });
+}
+
 FontData Font::prepare(const ResourceManager& resources, const std::string& name) {
     FontData data;
     FontLoader(resources, data).loadDefinition(name, 0);

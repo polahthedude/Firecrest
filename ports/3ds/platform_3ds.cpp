@@ -343,7 +343,6 @@ void Window::setIcon(const std::vector<Image>&) {}
 void Window::setIconFromExecutable() {}
 void Window::setFullscreen(bool) {}
 void Window::setVsync(bool vsync) { vsync_ = vsync; }
-std::vector<std::string> Window::videoModes() const { return {"400x240@60 (24bit)"}; }
 bool Window::shiftDown() const { return keyDown(340) || keyDown(344); }  // (GLFW_KEY_LEFT_SHIFT, GLFW_KEY_RIGHT_SHIFT)
 bool Window::keyDown(int glfwKey) const {
     return glfwKey >= 0 && glfwKey < static_cast<int>(simKeys_.size()) && simKeys_[static_cast<std::size_t>(glfwKey)];

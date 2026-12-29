@@ -79,6 +79,7 @@ public:
     std::uint16_t layerSoon(const std::string& texture) const;
     // The thread that reads what is first wanted mid-game (FALCON_LOW_MEM; else null: it is read at once). It is gone with this.
     [[nodiscard]] PriorityPool* cardReader() const { return cardReader_.get(); }
+    void waitForReader() const;  // until it does nothing (what it reads for others is about to go); a pack's pictures wait and go on after
     [[nodiscard]] std::uint32_t plainColor(std::uint16_t layer) const override { return layer < plain_.size() ? plain_[layer].load(std::memory_order_relaxed) : 0xFFFFFF; }
     [[nodiscard]] std::uint16_t plainLayer() const override { return plainLayer_; }
     [[nodiscard]] RenderType layerType(std::uint16_t layer) const;
@@ -128,6 +129,7 @@ public:
     // Other resource packs are on: the pictures and models that come from somewhere else now are read again, every layer keeping its number. True when
     // what the chunks were built from has changed. ponytail: the grass and leaf colour maps stay as they were until the next world.
     bool reload(const ResourceManager& next);
+    void dropRetired() { retired_.clear(); }  // what was baked before it: once no chunk is being built from that any more
 
     [[nodiscard]] const BlockRegistry& registry() const { return registry_; }
     [[nodiscard]] std::size_t bakedStates() const { return baked_.load(); }
@@ -277,6 +279,8 @@ private:
     // Reads it with the lock let go of, and again if the packs or pictures changed meanwhile.
     Layer readUnlocked(const std::string& name, std::unique_lock<std::mutex>& lock) const;
     mutable std::unordered_set<std::string> soon_;  // (layerSoon: layers whose picture has not been read)
+    void readSoon() const;  // (the card reader: one of soon_ after the other)
+    mutable std::atomic<bool> readingHeld_{false};
     mutable std::uint64_t picturesChanged_ = 0;  // (reload, addPicture)
     mutable std::atomic<bool> pendingFlag_{false};
     TextureArray2D array_;

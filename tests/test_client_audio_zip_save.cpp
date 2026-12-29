@@ -1,5 +1,6 @@
 // Client tests: audio, zip, save.
 #include "test_support.hpp"
+#include "falcon/assets/file_bundle.hpp"
 
 #include "falcon/assets/data_packs.hpp"
 #include "falcon/world/new_world.hpp"
@@ -433,6 +434,63 @@ void test_data_packs() {
     CHECK(falcon::worldPackNotes(base / "world", one).empty() && falcon::worldPackNotes(base / "world", one).empty());
     CHECK(falcon::worldPackNotes(base / "world", {}).size() == 1 && falcon::worldPackNotes(base / "world", {}).empty());
     fs::remove_all(base);
+}
+
+// The consoles' one file of small files reads as the files themselves do, and what is not in it comes from the card.
+void test_file_bundle() {
+    using namespace falcon;
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "falcon_bundle_test";
+    fs::remove_all(root);
+    const auto write = [&](const std::string& name, const std::string& text) {
+        fs::create_directories((root / name).parent_path());
+        std::ofstream(root / name, std::ios::binary) << text;
+    };
+    const auto text = [&](const std::string& name) {
+        const auto b = readWholeFile(root / name);
+        return b ? std::string(b->begin(), b->end()) : std::string("(none)");
+    };
+    for (int i = 0; i < 3000; ++i) write("data/minecraft/recipe/r" + std::to_string(i) + ".json", "{\"n\": " + std::to_string(i) + "}");
+    std::string big;  // (more than a block, and not one that packs well)
+    std::uint32_t r = 1;
+    for (int i = 0; i < 100000; ++i) big += static_cast<char>((r = r * 1664525u + 1013904223u) >> 24);
+    write("data/minecraft/structure/deep/big.nbt", big);
+    write("data/minecraft/tags/item/empty.json", "");
+    write("assets/minecraft/models/block/stone.json", "stone");
+    write("assets/minecraft/lang/en_us.json", "words");
+    write("assets/minecraft/sounds/a.ogg", "sound");
+    const auto before = datapacks::list(root / "data/minecraft/recipe");
+    const auto made = bundle::makeOf(root);
+    CHECK(made.error.empty() && made.names.size() == 3003);
+    std::ofstream(root / "files.fcb", std::ios::binary).write(reinterpret_cast<const char*>(made.bytes.data()), static_cast<std::streamsize>(made.bytes.size()));
+    std::string huge(200 * 1024, 'x');
+    write("data/minecraft/structure/deep/huge.nbt", huge);
+    const auto withHuge = bundle::makeOf(root);
+    CHECK(withHuge.names.size() == 3003);  // (too big to go in, but its folder's list has it)
+    std::ofstream(root / "files.fcb", std::ios::binary).write(reinterpret_cast<const char*>(withHuge.bytes.data()), static_cast<std::streamsize>(withHuge.bytes.size()));
+    fs::remove_all(root / "data"), fs::remove_all(root / "assets/minecraft/models");
+    write("data/minecraft/structure/deep/huge.nbt", huge);
+    CHECK(text("data/minecraft/recipe/r7.json") == "(none)");
+    CHECK(bundle::mount(root / "files.fcb", root));
+    bool same = true;
+    for (int i = 0; i < 3000; ++i) same = same && text("data/minecraft/recipe/r" + std::to_string(i) + ".json") == "{\"n\": " + std::to_string(i) + "}";
+    CHECK(same);
+    CHECK(text("data/minecraft/structure/deep/big.nbt") == big);
+    CHECK(text("data/minecraft/tags/item/empty.json").empty());
+    CHECK(text("assets/minecraft/models/block/stone.json") == "stone");
+    CHECK(text("assets/minecraft/lang/en_us.json") == "words");  // (from the card)
+    CHECK(text("data/minecraft/recipe/none.json") == "(none)" && bundle::missing(root / "data/minecraft/recipe/none.json"));
+    CHECK(text("data/minecraft/structure/deep/huge.nbt") == huge && !bundle::missing(root / "data/minecraft/structure/deep/huge.nbt"));
+    CHECK(bundle::missing(root / "data/somepack/tags/block/a.json") && !bundle::isFolder(root / "data/somepack/tags") && !bundle::isFolder(root / "data/minecraft/none") && bundle::isFolder(root / "data/minecraft/recipe"));
+    CHECK(!bundle::missing(root / "assets/minecraft/sounds/b.ogg"));  // (not one of its folders: the card knows)
+    CHECK(datapacks::list(root / "data/minecraft/recipe") == before);
+    CHECK(datapacks::list(root / "data/minecraft/structure", ".nbt").size() == 2);
+    CHECK(datapacks::exists(root / "data/minecraft/recipe/r1.json") && !datapacks::exists(root / "data/minecraft/recipe/none.json"));
+    CHECK(bundle::isFolder(root / "data/minecraft/recipe") && bundle::isFolder(root / "data/minecraft/structure/deep") && !bundle::isFolder(root / "data/minecraft/loot_table"));
+    bundle::unmount();
+    fs::resize_file(root / "files.fcb", withHuge.bytes.size() - 10);  // (a copy that was cut off: the files themselves are read)
+    CHECK(!bundle::mount(root / "files.fcb", root) && !bundle::mounted());
+    fs::remove_all(root);
 }
 
 void test_zip_archive() {
@@ -1017,6 +1075,14 @@ void test_chunk_cache() {
     CHECK(smallCache.count() == 6);
     smallCache.trim({0, 0});
     CHECK(smallCache.count() == 3 && smallCache.contains({0, 0}) && smallCache.contains({10, 0}) && smallCache.contains({20, 0}) && !smallCache.contains({50, 0}));
+    // Two players (splitscreen): what is near either of them stays.
+    ChunkCache shared(packed.size() * 3 + packed.size() / 2);
+    for (int i = 0; i < 6; ++i) {
+        shared.hold({i * 10, 0}, chunk);
+        shared.pack({i * 10, 0});
+    }
+    shared.trim({0, 0}, {51, 0});
+    CHECK(shared.count() == 3 && shared.contains({0, 0}) && shared.contains({10, 0}) && shared.contains({50, 0}) && !shared.contains({30, 0}));
 }
 
 // The decoded-sound cache stays inside its byte budget, lets go of the sounds played longest ago, and never keeps a sound bigger than a

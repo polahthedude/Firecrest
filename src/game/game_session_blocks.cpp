@@ -284,6 +284,7 @@ void GameSession::attackMob(int id) {
         }
         if (const Mob* after = landed ? mobSim_->find(id) : nullptr) addStat("custom/damage_dealt", std::lround((healthBefore - std::max(0.0f, after->health)) * 10.0f));
     }
+    if (held.type().maxDamage > 0 && held.type().attackDamageBonus > 0.0f) addStat("used/" + held.type().name);  // (ItemStack.hurtEnemy)
     if (!creative()) damageHeldTool(held.type().maxDamage > 0 && held.type().attackDamageBonus > 0.0f ? 1 : 0);
 }
 
@@ -334,7 +335,7 @@ void GameSession::wearItem(ItemStack& stack, int amount, bool armour) {
     }
 }
 
-void GameSession::breakBlockAt(int x, int y, int z, bool survival) {
+void GameSession::breakBlockAt(int x, int y, int z, bool survival, bool byHand) {
     const Block broken = renderer_.level().block(x, y, z);
     // (DoublePlantBlock.playerWillDestroy: a tall grass drops before it goes, while its loot still finds the other half)
     if (const std::string& nest = registry_->type(broken).name; mobSim_ && !remote_ && (nest == "bee_nest" || nest == "beehive") && advancementWaits("bee_nest_destroyed")) {
@@ -347,14 +348,14 @@ void GameSession::breakBlockAt(int x, int y, int z, bool survival) {
     if (dropsFirst && survival && !remote_ && gameRuleOn("block_drops")) collectDrop(broken, x, y, z, inventory_.selectedItem(), true);
     setBlock(x, y, z, remote_ ? Block::Air : waterLeftBy(broken));
     if (!registry_->isAir(broken) && !dampensVibrations(broken)) vibration(x + 0.5, y + 0.5, z + 0.5, 12);  // (GameEvent.BLOCK_DESTROY)
-    swingArm();
+    if (byHand) swingArm();
     if (registry_->isAir(broken)) return;
     // (BeehiveBlock.playerDestroy: the bees come out angry, unless silk touch takes them along: collectDrop)
     if (const std::string& n = registry_->type(broken).name; mobSim_ && (n == "beehive" || n == "bee_nest") && !(survival && enchantmentLevel(inventory_.selectedItem(), "silk_touch") > 0))
         mobSim_->angerBees(x, y, z, true);
-    if (mobSim_ && !remote_ && blockTags_ && blockTags_->contains("guarded_by_piglins", registry_->state(broken).block)) mobSim_->angerPiglins(player_.x, player_.y, player_.z);
+    if (byHand && mobSim_ && !remote_ && blockTags_ && blockTags_->contains("guarded_by_piglins", registry_->state(broken).block)) mobSim_->angerPiglins(player_.x, player_.y, player_.z);
     particles_.blockBroken(broken, x, y, z, services_.options.particles);
-    ++stats_["mined/" + registry_->type(broken).name];
+    if (byHand) ++stats_["mined/" + registry_->type(broken).name];
     if (physics_ && !remote_ && isBlockNamed(broken, "frosted_ice")) physics_->frostedIceGone(x, y, z);
     if (survival) causeExhaustion(0.005f);  // (Player.destroyBlock's food exhaustion)
     {  // the break sound of the block, heard where it was (a fire put out hisses instead)
@@ -368,6 +369,7 @@ void GameSession::breakBlockAt(int x, int y, int z, bool survival) {
     }
     // (ShulkerBoxBlock.playerWillDestroy: in creative too, one with something in it comes out as an item)
     if (!survival && !remote_ && brokenStorage_ && brokenStorage_->at == std::array<int, 3>{x, y, z} && !brokenStorage_->contents.empty()) collectDrop(broken, x, y, z, ItemStack(), true);
+    if (!byHand && !remote_ && gameRuleOn("block_drops")) collectDrop(broken, x, y, z, ItemStack(), true);  // (Level.destroyBlock with its drops, by no tool)
     if (!survival || remote_ || !gameRuleOn("block_drops")) return;  // (on a server the loot is the server's)
     const ItemStack tool = inventory_.selectedItem();
     if (!dropsFirst) collectDrop(broken, x, y, z, tool, !mining_ || mining_->correctForDrops(tool, broken));
@@ -380,6 +382,7 @@ void GameSession::breakBlockAt(int x, int y, int z, bool survival) {
     // ponytail: the silverfish has no spawn animation (Horizon's spawnInfestation has one). A blast and a wither spawn theirs too (infestedBreak, witherBreak).
     if (mobSim_ && registry_->type(broken).name.starts_with("infested_") && enchantmentLevel(tool, "silk_touch") == 0) mobSim_->spawn("silverfish", x + 0.5, y, z + 0.5, false);
     // Item.mineBlock: a tool wears by one use (more for some) from a block that was not instant to dig.
+    if (!tool.isEmpty() && tool.type().isTool) addStat("used/" + tool.type().name);
     if (!tool.isEmpty() && tool.type().isTool && registry_->state(broken).hardness() != 0.0f) damageHeldTool(tool.type().toolDamagePerBlock);
 }
 
@@ -751,7 +754,28 @@ void GameSession::interact(double dt, bool active) {
     const bool click = active && ready && !remote_ && isDown("key.use") && advancementWaits("item_used_on_block");
     std::string used = click && !inventory_.selectedItem().isEmpty() ? inventory_.selectedItem().type().name : std::string();
     useAnswered_ = false;
+    // Stats.ITEM_USED, which data packs listen to (minecraft.used:...): what was held went down by one or wore while something was done with it.
+    // ponytail: what is not used up is not seen in creative, but for blocks.
+    struct Hand {
+        const ItemType* type = nullptr;
+        int count = 0, damage = 0;
+    };
+    const auto hold = [&]() -> Hand {
+        const ItemStack& h = inventory_.selectedItem();
+        return !active || !ready || remote_ || h.isEmpty() || !isDown("key.use") ? Hand{} : Hand{&h.type(), h.count, h.damage};
+    };
+    const auto countUse = [&](const Hand& was) {
+        const ItemStack& h = inventory_.selectedItem();
+        if (was.type != nullptr && useActs_ != acts && (h.isEmpty() || &h.type() != was.type || h.count < was.count || h.damage > was.damage)) addStat("used/" + was.type->name);
+    };
+    Hand was = hold();
+    if (was.type != nullptr && was.type->name.ends_with("_on_a_stick") && gameTime_ >= stickUsedAt_) {  // (FoodOnAStickItem.use counts whatever comes of it: how many packs know a right click)
+        stickUsedAt_ = gameTime_ + 4;
+        addStat("used/" + was.type->name);
+        was.type = nullptr;
+    }
     interactPass(dt, active);
+    countUse(was);
     if (click && useActs_ != acts && target_) usedOnBlock(used, target_->x, target_->y, target_->z);
     if (useAnswered_) return;
     if (!active || !ready || usingRemote_ || !useHeld_ || useActs_ != acts || usingItem_ || bowTicks_ >= 0 || crossbowTicks_ >= 0 || tridentTicks_ >= 0 || shieldTicks_ >= 0 || usingSpyglass_ || inventory_.offhand().isEmpty()) return;
@@ -759,7 +783,9 @@ void GameSession::interact(double dt, bool active) {
     offhandPass_ = true;
     placeCooldown_ = 0.0;
     used = inventory_.selectedItem().type().name;
+    was = hold();
     interactPass(dt, active);
+    countUse(was);
     if (click && useActs_ != acts && target_) usedOnBlock(used, target_->x, target_->y, target_->z);
     offhandPass_ = false;
     std::swap(inventory_.selectedItem(), inventory_.offhand());
@@ -1255,7 +1281,7 @@ void GameSession::interactPass(double dt, bool active) {
             swingArm();
             return;
         }
-        const int done = mob >= 0 && mob != mount_ ? mobSim_->interact(mob, held, player_.sneaking) : 0;
+        const int done = mob >= 0 && mob != mount_ && mob != otherMount() ? mobSim_->interact(mob, held, player_.sneaking) : 0;
         if (done != 0) {
             placeCooldown_ = kRepeatDelay;
             swingArm();
@@ -1456,7 +1482,7 @@ void GameSession::interactPass(double dt, bool active) {
             bool blocked = false;  // (the player, a mob, a boat or cart, falling sand)
             for (const Aabb& box : collisionShapes().boxes(placed)) {
                 const Aabb room = box.moved(place[0], place[1], place[2]);
-                blocked = blocked || room.intersects(player_.boundingBox()) || (mobSim_ && mobSim_->occupied(room)) || (physics_ && physics_->occupied(room));
+                blocked = blocked || inPlayers(room) || (mobSim_ && mobSim_->occupied(room)) || (physics_ && physics_->occupied(room));
             }
             if (blocked || (added && *added == there)) return;  // (blocked, or already full)
             // BlockItem.canPlace: a plant needs its soil, and a tall one (DoubleHighBlockItem) the cell above free as well.
@@ -1478,7 +1504,7 @@ void GameSession::interactPass(double dt, bool active) {
                 const Block headThere = at((*bedHeadAt)[0], (*bedHeadAt)[1], (*bedHeadAt)[2]);
                 if (!registry_->state(headThere).has(kStateReplaceable)) return;
                 for (const Aabb& box : collisionShapes().boxes(placed)) {
-                    if (box.moved((*bedHeadAt)[0], (*bedHeadAt)[1], (*bedHeadAt)[2]).intersects(player_.boundingBox())) return;
+                    if (inPlayers(box.moved((*bedHeadAt)[0], (*bedHeadAt)[1], (*bedHeadAt)[2]))) return;
                 }
             }
             const bool stands = !support_ || support_->stands(placed, place[0], place[1], place[2], at);
@@ -1506,6 +1532,7 @@ void GameSession::interactPass(double dt, bool active) {
                         advancementEvent("placed_block", std::move(c));
                     }
                 }
+                if (creative()) addStat("used/" + heldStack.type().name);  // (interact() sees the others go)
                 if (!creative() && !remote_) {
                     heldStack.shrink(1);
                     if (heldStack.isEmpty()) heldStack = ItemStack();

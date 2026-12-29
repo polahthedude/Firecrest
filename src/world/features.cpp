@@ -190,14 +190,48 @@ std::array<int, 3> offsetOf(const JsonValue* v) {
 }
 
 // IntProvider.
+// A part few of its owners have: a pointer until it is written, the default until then. A data pack has thousands of the structs below and most of
+// their fields stand empty: Terralith's placements and trees took 2 MB more on the consoles with everything in place.
+template <class T>
+class Rare {
+public:
+    Rare() = default;
+    Rare(const Rare& other) : own_(other.own_ ? std::make_unique<T>(*other.own_) : nullptr) {}
+    Rare(Rare&&) noexcept = default;
+    Rare& operator=(Rare other) noexcept {
+        own_ = std::move(other.own_);
+        return *this;
+    }
+    Rare& operator=(T value) {
+        own_ = std::make_unique<T>(std::move(value));
+        return *this;
+    }
+    [[nodiscard]] const T& operator*() const {
+        static const T kNone{};
+        return own_ ? *own_ : kNone;
+    }
+    [[nodiscard]] const T* operator->() const { return &**this; }
+    operator const T&() const { return **this; }
+    [[nodiscard]] T& edit() {
+        if (!own_) own_ = std::make_unique<T>();
+        return *own_;
+    }
+
+private:
+    std::unique_ptr<T> own_;
+};
+
 struct IntProvider {
     enum class Kind { Constant, Uniform, BiasedToBottom, VeryBiasedToBottom, Clamped, Trapezoid, Weighted, ClampedNormal } kind = Kind::Constant;
-    int a = 0, b = 0, plateau = 0;
-    float mean = 0, deviation = 0;
-    std::vector<IntProvider> children;  // Clamped: [source]; Weighted: the entries
-    std::vector<int> weights;
-    int totalWeight = 0;
     bool ok = true;
+    int a = 0, b = 0, plateau = 0;
+    struct More {
+        float mean = 0, deviation = 0;
+        std::vector<IntProvider> children;  // Clamped: [source]; Weighted: the entries
+        std::vector<int> weights;
+        int totalWeight = 0;
+    };
+    Rare<More> more;
 
     [[nodiscard]] int sample(WorldgenRandom& r) const {
         switch (kind) {
@@ -205,7 +239,7 @@ struct IntProvider {
             case Kind::Uniform: return r.nextIntBetweenInclusive(a, b);
             case Kind::BiasedToBottom: return a + r.nextInt(r.nextInt(b - a + 1) + 1);
             case Kind::VeryBiasedToBottom: return a + r.nextInt(r.nextInt(r.nextInt(b - a + 1) + 1) + 1);
-            case Kind::Clamped: return std::clamp(children[0].sample(r), a, b);
+            case Kind::Clamped: return std::clamp(more->children[0].sample(r), a, b);
             case Kind::Trapezoid: {
                 // (TrapezoidInt: a symmetric one with no plateau is the difference of two rolls; a plateau over the whole range is one roll)
                 if (plateau == 0 && b == -a) {
@@ -218,15 +252,15 @@ struct IntProvider {
                 return a + first + r.nextIntBetweenInclusive(0, j);
             }
             case Kind::Weighted: {
-                int i = r.nextInt(totalWeight);
-                for (std::size_t e = 0; e < children.size(); ++e) {
-                    i -= weights[e];
-                    if (i < 0) return children[e].sample(r);
+                int i = r.nextInt(more->totalWeight);
+                for (std::size_t e = 0; e < more->children.size(); ++e) {
+                    i -= more->weights[e];
+                    if (i < 0) return more->children[e].sample(r);
                 }
                 return 0;
             }
             case Kind::ClampedNormal: {
-                const float v = mean + static_cast<float>(r.nextGaussian()) * deviation;
+                const float v = more->mean + static_cast<float>(r.nextGaussian()) * more->deviation;
                 return static_cast<int>(std::clamp(v, static_cast<float>(a), static_cast<float>(b)));
             }
         }
@@ -254,8 +288,8 @@ IntProvider intProvider(const JsonValue* v) {
         p.kind = IntProvider::Kind::Clamped;
         p.a = intOf(v->find("min_inclusive"));
         p.b = intOf(v->find("max_inclusive"));
-        p.children.push_back(intProvider(v->find("source")));
-        p.ok = p.children[0].ok;
+        p.more.edit().children.push_back(intProvider(v->find("source")));
+        p.ok = p.more->children[0].ok;
     } else if (t == "trapezoid") {
         p.kind = IntProvider::Kind::Trapezoid;
         p.a = intOf(v->find("min"));
@@ -265,17 +299,18 @@ IntProvider intProvider(const JsonValue* v) {
         p.kind = IntProvider::Kind::Weighted;
         if (const JsonValue* d = v->find("distribution"); d && d->isArray()) {
             for (const JsonValue& e : d->items) {
-                p.children.push_back(intProvider(e.find("data")));
-                p.weights.push_back(intOf(e.find("weight"), 1));
-                p.totalWeight += p.weights.back();
-                p.ok = p.ok && p.children.back().ok;
+                IntProvider::More& more = p.more.edit();
+                more.children.push_back(intProvider(e.find("data")));
+                more.weights.push_back(intOf(e.find("weight"), 1));
+                more.totalWeight += more.weights.back();
+                p.ok = p.ok && more.children.back().ok;
             }
         }
-        p.ok = p.ok && p.totalWeight > 0;
+        p.ok = p.ok && p.more->totalWeight > 0;
     } else if (t == "clamped_normal") {
         p.kind = IntProvider::Kind::ClampedNormal;
-        p.mean = floatOf(v->find("mean"));
-        p.deviation = floatOf(v->find("deviation"));
+        p.more.edit().mean = floatOf(v->find("mean"));
+        p.more.edit().deviation = floatOf(v->find("deviation"));
         p.a = intOf(v->find("min_inclusive"));
         p.b = intOf(v->find("max_inclusive"));
     } else {
@@ -394,7 +429,10 @@ HeightProvider heightProvider(const JsonValue* v) {
 struct Predicate {
     enum class Kind { True, Blocks, Fluids, Solid, Replaceable, WouldSurvive, InsideWorld, SturdyFace, AnyOf, AllOf, Not, Volume, Height, BelowHeightmap } kind = Kind::True;
     std::array<int, 3> offset{};
-    std::array<int, 3> volumeMin{}, volumeMax{};  // Volume: children[0] must hold at every offset in the box; Height: y from [0] to [0]
+    struct Box {
+        std::array<int, 3> min{}, max{};
+    };
+    Rare<Box> volume;  // Volume: children[0] must hold at every offset in the box; Height: y from [0] to [0]
     const std::vector<bool>* blocks = nullptr;  // by block index (owned by the set's tables)
     bool water = false, lava = false, dry = false, sourceOnly = false;  // (dry: no fluid at all)
     int face = 1;                                                       // SturdyFace: an index into kDirs
@@ -403,6 +441,31 @@ struct Predicate {
     std::vector<Predicate> children;
     bool ok = true;
 };
+
+// What a predicate says of plain air, where that hangs on nothing but the block at the place itself.
+std::optional<bool> atAir(const Predicate& p) {
+    if (p.offset != std::array<int, 3>{}) return std::nullopt;
+    switch (p.kind) {
+        case Predicate::Kind::True: return true;
+        case Predicate::Kind::Blocks: return p.blocks != nullptr && !p.blocks->empty() && (*p.blocks)[0];
+        case Predicate::Kind::Solid: return false;
+        case Predicate::Kind::Not:
+            if (const std::optional<bool> is = atAir(p.children[0])) return !*is;
+            return std::nullopt;
+        case Predicate::Kind::AnyOf:
+        case Predicate::Kind::AllOf: {
+            const bool any = p.kind == Predicate::Kind::AnyOf;
+            bool is = !any;
+            for (const Predicate& c : p.children) {
+                const std::optional<bool> one = atAir(c);
+                if (!one) return std::nullopt;
+                is = any ? is || *one : is && *one;
+            }
+            return is;
+        }
+        default: return std::nullopt;
+    }
+}
 
 // RuleTest (the ores' targets, with this version's composites and height_match).
 struct Rule {
@@ -419,19 +482,22 @@ struct Rule {
 struct Provider {
     enum class Kind { Simple, Weighted, RandomizedInt, Rotated, RandomBlock, RuleBased, Noise, NoiseThreshold, DualNoise, CopyProperties } kind = Kind::Simple;
     Block state = Block::Air;  // (NoiseThreshold: the default state)
-    // the noise providers: the noise (and the dual one's slow noise) from their fixed seed, the states to choose from
-    std::shared_ptr<const worldgen::NormalNoise> noise, slow;
-    float scale = 1.0f, slowScale = 1.0f, threshold = 0.0f, highChance = 0.0f;
-    std::vector<Block> states, low, high;  // (Noise, DualNoise, RandomBlock: states; NoiseThreshold: low, high)
-    int varietyLo = 1, varietyHi = 1;
-    std::vector<Provider> children;  // Weighted: entries; RandomizedInt, Rotated, CopyProperties: [source]; RuleBased: the rules' "then", then the fallback
-    std::vector<int> weights;
-    int totalWeight = 0;
-    std::string property;  // RandomizedInt; Rotated: the direction, empty for a random one
-    IntProvider values;
-    std::vector<Predicate> conditions;  // RuleBased: the rules' "if_true"
-    bool hasFallback = true;            // RuleBased: false when none of the rules may give nothing (kNoBlock)
+    bool hasFallback = true;   // RuleBased: false when none of the rules may give nothing (kNoBlock)
     bool ok = true;
+    std::vector<Provider> children;  // Weighted: entries; RandomizedInt, Rotated, CopyProperties: [source]; RuleBased: the rules' "then", then the fallback
+    struct More {
+        // the noise providers: the noise (and the dual one's slow noise) from their fixed seed, the states to choose from
+        std::shared_ptr<const worldgen::NormalNoise> noise, slow;
+        float scale = 1.0f, slowScale = 1.0f, threshold = 0.0f, highChance = 0.0f;
+        std::vector<Block> states, low, high;  // (Noise, DualNoise, RandomBlock: states; NoiseThreshold: low, high)
+        int varietyLo = 1, varietyHi = 1;
+        std::vector<int> weights;
+        int totalWeight = 0;
+        std::string property;  // RandomizedInt; Rotated: the direction, empty for a random one
+        IntProvider values;
+        std::vector<Predicate> conditions;  // RuleBased: the rules' "if_true"
+    };
+    Rare<More> more;
 };
 constexpr Block kNoBlock = static_cast<Block>(0xFFFF);  // what a rule-based provider with no fallback gives when no rule holds
 
@@ -545,7 +611,7 @@ std::pair<int, int> boundsOf(const IntProvider& p) {
     switch (p.kind) {
         case IntProvider::Kind::Constant: return {p.a, p.a};
         case IntProvider::Kind::Clamped: {
-            const auto [lo, hi] = boundsOf(p.children[0]);
+            const auto [lo, hi] = boundsOf(p.more->children[0]);
             return {std::max(p.a, lo), std::min(p.b, hi)};
         }
         default: return {p.a, p.b};
@@ -650,7 +716,7 @@ struct Feature {
     // simple_block, disk (the provider), block_column (one per layer)
     std::vector<Provider> providers;
     std::vector<IntProvider> heights;  // block_column layers; disk: [radius]
-    Predicate predicate;               // block_column: allowed_placement; disk: target
+    Rare<Predicate> predicate;         // block_column: allowed_placement; disk: target
     int direction = 1;                 // block_column: +1 up, -1 down
     bool prioritizeTip = false;
     int halfHeight = 0;
@@ -673,7 +739,7 @@ struct Feature {
     // multiface_growth: state (the block), replaceableSet (can_be_placed_on), directions (kDirs indices), probability (chance of
     // spreading), searchRange, sculk (sculk vein's own spreading rules)
     Block state = Block::Air;
-    Predicate predicate2, predicate3;
+    Rare<Predicate> predicate2, predicate3;
     std::vector<int> directions;
     bool sculk = false;
     int rocks = 4, holes = 1, searchRange = 0, radius = 0;
@@ -686,17 +752,21 @@ struct Modifier {
         Count, Rarity, InSquare, HeightRange, Biome, HeightmapAt, Offset, RandomOffset, Filter, SurfaceWaterDepth, SurfaceRelative, EnvironmentScan, NoiseThreshold, NoiseBased,
         RandomChance, RandomlySelected, CountOnEveryLayer, Fixed, Cuboid
     } type = Type::Count;
-    std::vector<std::array<int, 3>> positions;  // Fixed
+    Rare<std::vector<std::array<int, 3>>> positions;  // Fixed
     float probability = 1.0f;        // RandomChance
-    std::vector<Modifier> options;   // RandomlySelected
+    Rare<std::vector<Modifier>> options;   // RandomlySelected
     IntProvider count;  // Count; Offset/RandomOffset x (and z for random_offset)
-    IntProvider y, z;   // Offset/RandomOffset
+    Rare<IntProvider> y, z;   // Offset/RandomOffset
     int chance = 1;
-    HeightProvider height;
+    Rare<HeightProvider> height;
     Heightmap heightmap = Heightmap::MotionBlocking;
-    Predicate predicate, allowed;  // Filter / EnvironmentScan target, EnvironmentScan allowed
+    Rare<Predicate> predicate, allowed;  // Filter / EnvironmentScan target, EnvironmentScan allowed
     int a = 0, b = 0;              // SurfaceWaterDepth: max; SurfaceRelative: min, max; EnvironmentScan: direction (+1 / -1), max steps; NoiseThreshold: below, above
-    double noiseLevel = 0, factor = 1, offset = 0;
+    bool throughAir = false;       // EnvironmentScan: air is searched through and is no target, wherever it is (an End pack scans 32 blocks of it thousands of times a chunk)
+    struct Noise {
+        double level = 0, factor = 1, offset = 0;
+    };
+    Rare<Noise> noise;
 };
 
 struct Placed {
@@ -857,7 +927,7 @@ struct FeatureSet::Impl {
             case Predicate::Kind::WouldSurvive: return canSurvive(p.state, px, py, pz, region);
             case Predicate::Kind::InsideWorld: return py >= dim.levelMinY && py < dim.levelMinY + dim.levelHeight;
             case Predicate::Kind::BelowHeightmap: return py < height(region, p.heightmap, px, pz);
-            case Predicate::Kind::Height: return py >= p.volumeMin[0] && py <= p.volumeMax[0];
+            case Predicate::Kind::Height: return py >= p.volume->min[0] && py <= p.volume->max[0];
             case Predicate::Kind::SturdyFace: return sturdy(region.get(px, py, pz), p.face);
             case Predicate::Kind::AnyOf:
                 for (const Predicate& c : p.children) {
@@ -871,9 +941,9 @@ struct FeatureSet::Impl {
                 return true;
             case Predicate::Kind::Not: return !test(p.children[0], region, x, y, z);
             case Predicate::Kind::Volume:
-                for (int dx = p.volumeMin[0]; dx <= p.volumeMax[0]; ++dx) {  // (x, z, y)
-                    for (int dz = p.volumeMin[2]; dz <= p.volumeMax[2]; ++dz) {
-                        for (int dy = p.volumeMin[1]; dy <= p.volumeMax[1]; ++dy) {
+                for (int dx = p.volume->min[0]; dx <= p.volume->max[0]; ++dx) {  // (x, z, y)
+                    for (int dz = p.volume->min[2]; dz <= p.volume->max[2]; ++dz) {
+                        for (int dy = p.volume->min[1]; dy <= p.volume->max[1]; ++dy) {
                             if (!test(p.children[0], region, x + dx, y + dy, z + dz)) return false;
                         }
                     }
@@ -910,20 +980,20 @@ struct FeatureSet::Impl {
         switch (p.kind) {
             case Provider::Kind::Simple: return p.state;
             case Provider::Kind::Weighted: {
-                int i = r.nextInt(p.totalWeight);
+                int i = r.nextInt(p.more->totalWeight);
                 for (std::size_t e = 0; e < p.children.size(); ++e) {
-                    i -= p.weights[e];
+                    i -= p.more->weights[e];
                     if (i < 0) return stateFrom(p.children[e], r, region, x, y, z);
                 }
                 return Block::Air;
             }
             case Provider::Kind::RandomizedInt: {
                 const Block s = stateFrom(p.children[0], r, region, x, y, z);
-                return registry->with(s, p.property, std::to_string(p.values.sample(r)));
+                return registry->with(s, p.more->property, std::to_string(p.more->values.sample(r)));
             }
             case Provider::Kind::Rotated: {
                 static const char* const kNames[6] = {"down", "up", "north", "south", "west", "east"};
-                const std::string facing = p.property.empty() ? kNames[r.nextInt(6)] : p.property;
+                const std::string facing = p.more->property.empty() ? kNames[r.nextInt(6)] : p.more->property;
                 Block s = stateFrom(p.children[0], r, region, x, y, z);
                 const bool upright = facing == "down" || facing == "up";
                 for (const BlockProperty& prop : registry->type(s).properties) {
@@ -944,10 +1014,10 @@ struct FeatureSet::Impl {
                 }
                 return s;
             }
-            case Provider::Kind::RandomBlock: return p.states.empty() ? kNoBlock : p.states[static_cast<std::size_t>(r.nextInt(static_cast<int>(p.states.size())))];
+            case Provider::Kind::RandomBlock: return p.more->states.empty() ? kNoBlock : p.more->states[static_cast<std::size_t>(r.nextInt(static_cast<int>(p.more->states.size())))];
             case Provider::Kind::RuleBased:
-                for (std::size_t i = 0; i < p.conditions.size(); ++i) {
-                    if (test(p.conditions[i], region, x, y, z)) return stateFrom(p.children[i], r, region, x, y, z);
+                for (std::size_t i = 0; i < p.more->conditions.size(); ++i) {
+                    if (test(p.more->conditions[i], region, x, y, z)) return stateFrom(p.children[i], r, region, x, y, z);
                 }
                 return p.hasFallback ? stateFrom(p.children.back(), r, region, x, y, z) : kNoBlock;
             case Provider::Kind::Noise:
@@ -957,25 +1027,25 @@ struct FeatureSet::Impl {
                     return static_cast<std::size_t>(std::clamp((1.0f + n) / 2.0f, 0.0f, 0.9999f) * static_cast<float>(count));
                 };
                 const auto fast = [&] {
-                    const double s = p.scale;
-                    return p.noise->get(x * s, y * s, z * s);
+                    const double s = p.more->scale;
+                    return p.more->noise->get(x * s, y * s, z * s);
                 };
-                if (p.kind == Provider::Kind::Noise) return p.states[index(fast(), p.states.size())];
+                if (p.kind == Provider::Kind::Noise) return p.more->states[index(fast(), p.more->states.size())];
                 if (p.kind == Provider::Kind::NoiseThreshold) {
-                    if (fast() < p.threshold) return p.low[static_cast<std::size_t>(r.nextInt(static_cast<int>(p.low.size())))];
-                    if (r.nextFloat() < p.highChance) return p.high[static_cast<std::size_t>(r.nextInt(static_cast<int>(p.high.size())))];
+                    if (fast() < p.more->threshold) return p.more->low[static_cast<std::size_t>(r.nextInt(static_cast<int>(p.more->low.size())))];
+                    if (r.nextFloat() < p.more->highChance) return p.more->high[static_cast<std::size_t>(r.nextInt(static_cast<int>(p.more->high.size())))];
                     return p.state;
                 }
                 const auto slowAt = [&](int sx, int sy, int sz) {
-                    return p.slow->get(static_cast<double>(static_cast<float>(sx) * p.slowScale), static_cast<double>(static_cast<float>(sy) * p.slowScale),
-                                       static_cast<double>(static_cast<float>(sz) * p.slowScale));
+                    return p.more->slow->get(static_cast<double>(static_cast<float>(sx) * p.more->slowScale), static_cast<double>(static_cast<float>(sy) * p.more->slowScale),
+                                       static_cast<double>(static_cast<float>(sz) * p.more->slowScale));
                 };
                 const double fraction = (static_cast<double>(slowAt(x, y, z)) + 1.0) / 2.0;
-                const double lo = p.varietyLo, hi = p.varietyHi + 1;
+                const double lo = p.more->varietyLo, hi = p.more->varietyHi + 1;
                 const int count = static_cast<int>(fraction < 0.0 ? lo : fraction > 1.0 ? hi : lo + fraction * (hi - lo));
                 if (count <= 0) return Block::Air;
                 const int selected = static_cast<int>(index(fast(), static_cast<std::size_t>(count)));
-                return p.states[index(slowAt(x + selected * 54545, y, z + selected * 34234), p.states.size())];
+                return p.more->states[index(slowAt(x + selected * 54545, y, z + selected * 34234), p.more->states.size())];
             }
         }
         return Block::Air;
@@ -1462,8 +1532,8 @@ struct FeatureSet::Impl {
         switch (mod.type) {
             case Modifier::Type::RandomChance: return r.nextFloat() < mod.probability && next(x, y, z);
             case Modifier::Type::RandomlySelected: {
-                const int i = r.nextInt(static_cast<int>(mod.options.size()));
-                return apply(mod.options[static_cast<std::size_t>(i)], x, y, z, region, r, top, biomeAt, next);
+                const int i = r.nextInt(static_cast<int>(mod.options->size()));
+                return apply((*mod.options)[static_cast<std::size_t>(i)], x, y, z, region, r, top, biomeAt, next);
             }
             case Modifier::Type::Count: {
                 const int n = mod.count.sample(r);
@@ -1489,12 +1559,12 @@ struct FeatureSet::Impl {
                 return any;
             }
             case Modifier::Type::Fixed:  // FixedPlacement: the listed positions in this chunk
-                for (const auto& p : mod.positions) {
+                for (const auto& p : *mod.positions) {
                     if ((p[0] >> 4) == (x >> 4) && (p[2] >> 4) == (z >> 4)) any |= next(p[0], p[1], p[2]);
                 }
                 return any;
             case Modifier::Type::Cuboid: {  // CuboidPlacement: a box from here, with or without its edges and its inside
-                const int h = mod.y.sample(r), w = mod.count.sample(r), d = mod.count.sample(r);
+                const int h = mod.y->sample(r), w = mod.count.sample(r), d = mod.count.sample(r);
                 for (int i = 0; i < w; ++i) {
                     for (int j = 0; j < h; ++j) {
                         for (int k = 0; k < d; ++k) {
@@ -1511,7 +1581,7 @@ struct FeatureSet::Impl {
                 const int nz = r.nextInt(16) + z;
                 return next(nx, y, nz);
             }
-            case Modifier::Type::HeightRange: return next(x, mod.height.sample(r), z);
+            case Modifier::Type::HeightRange: return next(x, mod.height->sample(r), z);
             case Modifier::Type::Biome: {
                 // (BiomeFilter; ChunkAccess.getBiome: above the world the biome is that of its top block. Emeralds are tried up to y 480.)
                 const worldgen::BiomeId b = biomeAt(x, std::clamp(y, dim.levelMinY, dim.levelMinY + dim.levelHeight - 1), z);
@@ -1524,8 +1594,8 @@ struct FeatureSet::Impl {
             case Modifier::Type::Offset:
             case Modifier::Type::RandomOffset: {
                 const int nx = x + mod.count.sample(r);
-                const int ny = y + mod.y.sample(r);
-                const int nz = z + (mod.type == Modifier::Type::Offset ? mod.z : mod.count).sample(r);
+                const int ny = y + mod.y->sample(r);
+                const int nz = z + (mod.type == Modifier::Type::Offset ? *mod.z : mod.count).sample(r);
                 return next(nx, ny, nz);
             }
             case Modifier::Type::Filter: return test(mod.predicate, region, x, y, z) && next(x, y, z);
@@ -1539,6 +1609,12 @@ struct FeatureSet::Impl {
                 int sy = y;
                 if (!test(mod.allowed, region, x, sy, z)) return false;
                 for (int i = 0; i < mod.b; ++i) {
+                    if (mod.throughAir && region.get(x, sy, z) == Block::Air) {  // (nothing to stop at, and on it goes)
+                        sy += mod.a;
+                        if (sy < kMinY || sy >= kMaxY) return false;
+                        if (region.get(x, sy, z) != Block::Air && !test(mod.allowed, region, x, sy, z)) break;
+                        continue;
+                    }
                     if (test(mod.predicate, region, x, sy, z)) return next(x, sy, z);
                     sy += mod.a;
                     if (sy < kMinY || sy >= kMaxY) return false;
@@ -1551,10 +1627,10 @@ struct FeatureSet::Impl {
                 const worldgen::BiomeTemperatureNoise& noise = worldgen::BiomeTemperatureNoise::instance();
                 int n = 0;
                 if (mod.type == Modifier::Type::NoiseThreshold) {
-                    n = noise.biomeInfo(static_cast<double>(x) / 200.0, static_cast<double>(z) / 200.0) < mod.noiseLevel ? mod.a : mod.b;
+                    n = noise.biomeInfo(static_cast<double>(x) / 200.0, static_cast<double>(z) / 200.0) < mod.noise->level ? mod.a : mod.b;
                 } else {
-                    const double d = noise.biomeInfo(static_cast<double>(x) / mod.factor, static_cast<double>(z) / mod.factor);
-                    n = static_cast<int>(std::ceil((d + mod.offset) * static_cast<double>(mod.a)));
+                    const double d = noise.biomeInfo(static_cast<double>(x) / mod.noise->factor, static_cast<double>(z) / mod.noise->factor);
+                    n = static_cast<int>(std::ceil((d + mod.noise->offset) * static_cast<double>(mod.a)));
                 }
                 for (int i = 0; i < n; ++i) any |= next(x, y, z);
                 return any;
@@ -3933,8 +4009,11 @@ public:
         } else {
             ok = false;
         }
+        // (a pack's features name the same few blocks over and over: Terralith's 1,700 lists were 275 KB)
+        const std::vector<bool>*& kept = blockSets_[std::hash<std::vector<bool>>{}(set)];
+        if (kept != nullptr && *kept == set) return kept;
         impl_.sets.push_back(std::move(set));
-        return &impl_.sets.back();
+        return kept = &impl_.sets.back();
     }
 
     Block state(const JsonValue* v, bool& ok) const {
@@ -4026,13 +4105,13 @@ public:
         } else if (t == "height_range") {
             p.kind = Predicate::Kind::Height;
             const Anchor lo = anchor(v->find("min_inclusive")), hi = anchor(v->find("max_inclusive"));
-            p.volumeMin[0] = lo.y;
-            p.volumeMax[0] = hi.y;
+            p.volume.edit().min[0] = lo.y;
+            p.volume.edit().max[0] = hi.y;
             p.ok = lo.ok && hi.ok;
         } else if (t == "volume_match") {
             p.kind = Predicate::Kind::Volume;
-            p.volumeMin = offsetOf(v->find("min"));
-            p.volumeMax = offsetOf(v->find("max"));
+            p.volume.edit().min = offsetOf(v->find("min"));
+            p.volume.edit().max = offsetOf(v->find("max"));
             p.children.push_back(predicate(v->find("match")));
             p.ok = p.children[0].ok;
         } else {
@@ -4104,18 +4183,18 @@ public:
             if (const JsonValue* entries = v->find("entries"); entries && entries->isArray()) {
                 for (const JsonValue& e : entries->items) {
                     p.children.push_back(provider(e.find("data")));
-                    p.weights.push_back(intOf(e.find("weight"), 1));
-                    p.totalWeight += p.weights.back();
+                    p.more.edit().weights.push_back(intOf(e.find("weight"), 1));
+                    p.more.edit().totalWeight += p.more.edit().weights.back();
                     p.ok = p.ok && p.children.back().ok;
                 }
             }
-            p.ok = p.ok && p.totalWeight > 0;
+            p.ok = p.ok && p.more.edit().totalWeight > 0;
         } else if (t == "randomized_int") {
             p.kind = Provider::Kind::RandomizedInt;
             p.children.push_back(provider(v->find("source")));
-            p.property = v->find("property") ? v->find("property")->text : std::string();
-            p.values = intProvider(v->find("values"));
-            p.ok = p.children[0].ok && p.values.ok;
+            p.more.edit().property = v->find("property") ? v->find("property")->text : std::string();
+            p.more.edit().values = intProvider(v->find("values"));
+            p.ok = p.children[0].ok && p.more.edit().values.ok;
         } else if (t == "copy_properties") {
             p.kind = Provider::Kind::CopyProperties;
             p.children.push_back(provider(v->find("source")));
@@ -4123,17 +4202,17 @@ public:
         } else if (t == "rotated") {
             p.kind = Provider::Kind::Rotated;
             p.children.push_back(provider(v->find("state")));
-            if (const JsonValue* d = v->find("direction")) p.property = d->text;
+            if (const JsonValue* d = v->find("direction")) p.more.edit().property = d->text;
             p.ok = p.children[0].ok;
         } else if (t == "random_block") {
             p.kind = Provider::Kind::RandomBlock;
             const JsonValue* blocks = v->find("blocks");
             if (blocks != nullptr && blocks->isString() && !blocks->text.empty() && blocks->text[0] == '#') {
-                for (const std::size_t b : tags_.inOrder(blocks->text)) p.states.push_back(registry_.defaultState(static_cast<int>(b)));
+                for (const std::size_t b : tags_.inOrder(blocks->text)) p.more.edit().states.push_back(registry_.defaultState(static_cast<int>(b)));
             } else if (blocks != nullptr && blocks->isArray()) {  // (an empty list: no block, Terralith's "passthrough")
-                for (const JsonValue& e : blocks->items) p.states.push_back(state(&e, p.ok));
+                for (const JsonValue& e : blocks->items) p.more.edit().states.push_back(state(&e, p.ok));
             } else {
-                p.states.push_back(state(blocks, p.ok));
+                p.more.edit().states.push_back(state(blocks, p.ok));
             }
         } else if (t == "noise" || t == "noise_threshold" || t == "dual_noise") {
             p.kind = t == "noise" ? Provider::Kind::Noise : t == "noise_threshold" ? Provider::Kind::NoiseThreshold : Provider::Kind::DualNoise;
@@ -4151,40 +4230,40 @@ public:
                 }
                 if (out.empty()) p.ok = false;
             };
-            p.noise = makeNoise(v->find("noise"));
-            p.scale = floatOf(v->find("scale"), 1.0f);
+            p.more.edit().noise = makeNoise(v->find("noise"));
+            p.more.edit().scale = floatOf(v->find("scale"), 1.0f);
             if (p.kind == Provider::Kind::NoiseThreshold) {
-                p.threshold = floatOf(v->find("threshold"));
-                p.highChance = floatOf(v->find("high_chance"));
+                p.more.edit().threshold = floatOf(v->find("threshold"));
+                p.more.edit().highChance = floatOf(v->find("high_chance"));
                 p.state = state(v->find("default_state"), p.ok);
-                list("low_states", p.low);
-                list("high_states", p.high);
+                list("low_states", p.more.edit().low);
+                list("high_states", p.more.edit().high);
             } else {
-                list("states", p.states);
+                list("states", p.more.edit().states);
             }
             if (p.kind == Provider::Kind::DualNoise) {
-                p.slow = makeNoise(v->find("slow_noise"));
-                p.slowScale = floatOf(v->find("slow_scale"), 1.0f);
+                p.more.edit().slow = makeNoise(v->find("slow_noise"));
+                p.more.edit().slowScale = floatOf(v->find("slow_scale"), 1.0f);
                 const JsonValue* variety = v->find("variety");
                 if (variety != nullptr && variety->isArray() && variety->items.size() == 2) {
-                    p.varietyLo = intOf(&variety->items[0], 1);
-                    p.varietyHi = intOf(&variety->items[1], 1);
+                    p.more.edit().varietyLo = intOf(&variety->items[0], 1);
+                    p.more.edit().varietyHi = intOf(&variety->items[1], 1);
                 } else if (variety != nullptr && variety->isNumber()) {
-                    p.varietyLo = p.varietyHi = intOf(variety, 1);
+                    p.more.edit().varietyLo = p.more.edit().varietyHi = intOf(variety, 1);
                 } else if (variety != nullptr) {
-                    p.varietyLo = intOf(variety->find("min_inclusive"), 1);
-                    p.varietyHi = intOf(variety->find("max_inclusive"), 1);
+                    p.more.edit().varietyLo = intOf(variety->find("min_inclusive"), 1);
+                    p.more.edit().varietyHi = intOf(variety->find("max_inclusive"), 1);
                 }
-                if (!p.slow) p.ok = false;
+                if (!p.more.edit().slow) p.ok = false;
             }
-            if (!p.noise) p.ok = false;
+            if (!p.more.edit().noise) p.ok = false;
         } else if (t == "rule_based") {
             p.kind = Provider::Kind::RuleBased;
             if (const JsonValue* rules = v->find("rules"); rules && rules->isArray()) {
                 for (const JsonValue& r : rules->items) {
-                    p.conditions.push_back(predicate(r.find("if_true")));
+                    p.more.edit().conditions.push_back(predicate(r.find("if_true")));
                     p.children.push_back(provider(r.find("then")));
-                    p.ok = p.ok && p.conditions.back().ok && p.children.back().ok;
+                    p.ok = p.ok && p.more.edit().conditions.back().ok && p.children.back().ok;
                 }
             }
             if (v->find("fallback") != nullptr) {
@@ -4326,7 +4405,7 @@ public:
         if (type == "height_range") {
             mod.type = Modifier::Type::HeightRange;
             mod.height = heightProvider(m.find("height"));
-            return mod.height.ok;
+            return mod.height->ok;
         }
         if (type == "biome") {
             mod.type = Modifier::Type::Biome;
@@ -4341,13 +4420,13 @@ public:
             mod.count = intProvider(m.find("x"));
             mod.y = intProvider(m.find("y"));
             mod.z = intProvider(m.find("z"));
-            return mod.count.ok && mod.y.ok && mod.z.ok;
+            return mod.count.ok && mod.y->ok && mod.z->ok;
         }
         if (type == "random_offset") {
             mod.type = Modifier::Type::RandomOffset;
             mod.count = intProvider(m.find("xz_spread"));
             mod.y = intProvider(m.find("y_spread"));
-            return mod.count.ok && mod.y.ok;
+            return mod.count.ok && mod.y->ok;
         }
         if (type == "cuboid") {
             mod.type = Modifier::Type::Cuboid;
@@ -4359,12 +4438,12 @@ public:
             };
             mod.a = flag("include_edges");
             mod.b = flag("include_interior");
-            return mod.count.ok && mod.y.ok;
+            return mod.count.ok && mod.y->ok;
         }
         if (type == "block_predicate_filter") {
             mod.type = Modifier::Type::Filter;
             mod.predicate = predicate(m.find("predicate"));
-            return mod.predicate.ok;
+            return mod.predicate->ok;
         }
         if (type == "surface_water_depth_filter") {
             mod.type = Modifier::Type::SurfaceWaterDepth;
@@ -4384,11 +4463,13 @@ public:
             mod.b = intOf(m.find("max_steps"));
             mod.predicate = predicate(m.find("target_condition"));
             if (m.find("allowed_search_condition") != nullptr) mod.allowed = predicate(m.find("allowed_search_condition"));
-            return (dir == "up" || dir == "down") && mod.predicate.ok && mod.allowed.ok;
+            const std::optional<bool> target = atAir(mod.predicate), allowed = atAir(mod.allowed);
+            mod.throughAir = target && !*target && allowed && *allowed;
+            return (dir == "up" || dir == "down") && mod.predicate->ok && mod.allowed->ok;
         }
         if (type == "noise_threshold_count") {
             mod.type = Modifier::Type::NoiseThreshold;
-            mod.noiseLevel = doubleOf(m.find("noise_level"));
+            mod.noise.edit().level = doubleOf(m.find("noise_level"));
             mod.a = intOf(m.find("below_noise"));
             mod.b = intOf(m.find("above_noise"));
             return true;
@@ -4405,10 +4486,10 @@ public:
                 for (const JsonValue& e : list->items) {
                     Modifier option;
                     ok = modifier(e, option) && ok;
-                    mod.options.push_back(std::move(option));
+                    mod.options.edit().push_back(std::move(option));
                 }
             }
-            return ok && !mod.options.empty();
+            return ok && !mod.options->empty();
         }
         if (type == "count_on_every_layer") {
             mod.type = Modifier::Type::CountOnEveryLayer;
@@ -4419,7 +4500,7 @@ public:
             mod.type = Modifier::Type::Fixed;
             if (const JsonValue* list = m.find("positions"); list && list->isArray()) {
                 for (const JsonValue& e : list->items) {
-                    if (e.isArray() && e.items.size() == 3) mod.positions.push_back({intOf(&e.items[0]), intOf(&e.items[1]), intOf(&e.items[2])});
+                    if (e.isArray() && e.items.size() == 3) mod.positions.edit().push_back({intOf(&e.items[0]), intOf(&e.items[1]), intOf(&e.items[2])});
                 }
             }
             return true;
@@ -4427,8 +4508,8 @@ public:
         if (type == "noise_based_count") {
             mod.type = Modifier::Type::NoiseBased;
             mod.a = intOf(m.find("noise_to_count_ratio"));
-            mod.factor = doubleOf(m.find("noise_factor"), 1.0);
-            mod.offset = doubleOf(m.find("noise_offset"));
+            mod.noise.edit().factor = doubleOf(m.find("noise_factor"), 1.0);
+            mod.noise.edit().offset = doubleOf(m.find("noise_offset"));
             return true;
         }
         return false;  // (not done yet)
@@ -4550,13 +4631,13 @@ public:
             f->direction = dir == "down" ? -1 : 1;
             f->predicate = predicate(v.find("allowed_placement"));
             f->prioritizeTip = v.find("prioritize_tip") != nullptr && v.find("prioritize_tip")->boolean;
-            if (ok && f->predicate.ok && (dir == "up" || dir == "down")) f->type = Feature::Type::BlockColumn;
+            if (ok && f->predicate->ok && (dir == "up" || dir == "down")) f->type = Feature::Type::BlockColumn;
         } else if (t == "disk") {
             f->providers.push_back(provider(v.find("state_provider")));
             f->predicate = predicate(v.find("target"));
             f->heights.push_back(intProvider(v.find("radius")));
             f->halfHeight = intOf(v.find("half_height"));
-            if (f->providers[0].ok && f->predicate.ok && f->heights[0].ok) f->type = Feature::Type::Disk;
+            if (f->providers[0].ok && f->predicate->ok && f->heights[0].ok) f->type = Feature::Type::Disk;
         } else if (t == "random_selector") {
             if (const JsonValue* list = v.find("features"); list && list->isArray()) {
                 for (const JsonValue& e : list->items) {
@@ -4718,7 +4799,7 @@ public:
             f->providers.push_back(provider(v.find("stem_provider")));
             f->predicate = predicate(v.find("can_place_on"));
             f->size = intOf(v.find("foliage_radius"), 2);
-            if (f->providers[0].ok && f->providers[1].ok && f->predicate.ok) f->type = Feature::Type::HugeMushroom;
+            if (f->providers[0].ok && f->providers[1].ok && f->predicate->ok) f->type = Feature::Type::HugeMushroom;
         } else if (t == "bamboo") {
             f->discardOnAir = floatOf(v.find("probability"));
             f->type = Feature::Type::Bamboo;
@@ -4746,7 +4827,7 @@ public:
             f->state = state(v.find("state"), ok);
             f->predicate = predicate(v.find("can_place_on"));
             if (t == "spike") f->predicate2 = predicate(v.find("can_replace"));
-            if (ok && f->predicate.ok && f->predicate2.ok) f->type = t == "spike" ? Feature::Type::Spike : Feature::Type::BlockBlob;
+            if (ok && f->predicate->ok && f->predicate2->ok) f->type = t == "spike" ? Feature::Type::Spike : Feature::Type::BlockBlob;
         } else if (t == "underwater_magma") {
             f->searchRange = intOf(v.find("floor_search_range"));
             f->radius = intOf(v.find("placement_radius_around_floor"));
@@ -4758,7 +4839,7 @@ public:
             f->predicate = predicate(v.find("can_place_feature"));
             f->predicate2 = predicate(v.find("can_replace_with_air_or_fluid"));
             f->predicate3 = predicate(v.find("can_replace_with_barrier"));
-            if (f->providers[0].ok && f->providers[1].ok && f->predicate.ok && f->predicate2.ok && f->predicate3.ok) f->type = Feature::Type::Lake;
+            if (f->providers[0].ok && f->providers[1].ok && f->predicate->ok && f->predicate2->ok && f->predicate3->ok) f->type = Feature::Type::Lake;
         } else if (t == "crevasse") {
             auto c = std::make_shared<CrevasseConfig>();
             c->maxWidth = intOf(v.find("max_width"));
@@ -4970,7 +5051,7 @@ public:
             f->state3 = state(v.find("decor_state"), ok);
             f->baseBlock = static_cast<int>(registry_.state(state(v.find("valid_base_block"), ok)).block);
             f->predicate = predicate(v.find("replaceable_blocks"));
-            if (ok && f->predicate.ok && !(v.find("planted") && v.find("planted")->boolean)) f->type = Feature::Type::HugeFungus;
+            if (ok && f->predicate->ok && !(v.find("planted") && v.find("planted")->boolean)) f->type = Feature::Type::HugeFungus;
         } else if (t == "delta_feature") {
             f->state = state(v.find("contents"), ok);
             f->state2 = state(v.find("rim"), ok);
@@ -4998,7 +5079,7 @@ public:
             f->predicate = predicate(v.find("can_replace"));
             f->heights = {intProvider(v.find("attempts")), intProvider(v.find("xz_offset")), intProvider(v.find("y_offset"))};
             for (const IntProvider& h : f->heights) ok = ok && h.ok;
-            if (ok && f->providers[0].ok && f->predicate.ok) f->type = Feature::Type::NeighborSpread;
+            if (ok && f->providers[0].ok && f->predicate->ok) f->type = Feature::Type::NeighborSpread;
         } else if (t == "single_block_pillar") {
             f->providers.push_back(provider(v.find("block")));
             if (v.find("can_replace") != nullptr) f->predicate = predicate(v.find("can_replace"));
@@ -5009,13 +5090,13 @@ public:
                 f->choices.push_back(placedOf(cap));
                 ok = ok && f->choices.back() != nullptr && f->choices.back()->runnable && f->choices.back()->feature->type != Feature::Type::Unsupported;
             }
-            if (ok && f->providers[0].ok && f->predicate.ok && (dir == "up" || dir == "down")) f->type = Feature::Type::Pillar;
+            if (ok && f->providers[0].ok && f->predicate->ok && (dir == "up" || dir == "down")) f->type = Feature::Type::Pillar;
         } else if (t == "projected_random_patchy_square") {
             f->providers.push_back(provider(v.find("block")));
             f->predicate = predicate(v.find("project_through"));
             f->heights = {intProvider(v.find("size"))};
             f->size = intOf(v.find("max_projection_height"));
-            if (f->providers[0].ok && f->predicate.ok && f->heights[0].ok) f->type = Feature::Type::PatchySquare;
+            if (f->providers[0].ok && f->predicate->ok && f->heights[0].ok) f->type = Feature::Type::PatchySquare;
         } else if (t == "stepped_column_cluster") {
             f->providers.push_back(provider(v.find("block")));
             f->predicate = predicate(v.find("continue_through"));
@@ -5024,7 +5105,7 @@ public:
             f->heights = {intProvider(v.find("cluster_reach")), intProvider(v.find("column_count")), intProvider(v.find("column_reach")),
                           intProvider(v.find("height"))};
             for (const IntProvider& h : f->heights) ok = ok && h.ok;
-            if (ok && f->providers[0].ok && f->predicate.ok && f->predicate2.ok) f->type = Feature::Type::SteppedColumns;
+            if (ok && f->providers[0].ok && f->predicate->ok && f->predicate2->ok) f->type = Feature::Type::SteppedColumns;
         } else if (t == "end_spike") {
             // (the data's spikes list is empty: they come from the world seed; a custom list is not read)
             const JsonValue* spikes = v.find("spikes");
@@ -5077,6 +5158,7 @@ private:
     const BlockRegistry& registry_;
     const BlockTags& tags_;
     std::map<std::string, const std::vector<bool>*> tagSets_;
+    std::unordered_map<std::size_t, const std::vector<bool>*> blockSets_;  // by hash (two lists of one hash: the later is not looked for)
     std::unordered_map<std::string, std::shared_ptr<const Feature>> features_;
 };
 

@@ -28,8 +28,9 @@ void InGameScreen::render(GuiGraphics& graphics, int, int, const FrameTime& time
     if (services_.session == nullptr) {  // the world is still being read (GameSession::prepare): the loading screen, with nothing on it yet
         renderMenuBackground(graphics, services_.panorama, services_.options, width_, height_, time.deltaTicks);
         if (consoleStyle) {
+            const auto at = GameSession::prepareProgress();
             drawConsoleLoading(graphics, width_, height_, "Initializing world",
-                               services_.language.get("multiplayer.downloadingTerrain"), 0.0f);
+                               at.second, at.first);
             return;
         }
         const std::string text = services_.language.get("multiplayer.downloadingTerrain");

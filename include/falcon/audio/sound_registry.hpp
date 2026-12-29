@@ -5,6 +5,7 @@
 #include <optional>
 #include <random>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -43,7 +44,7 @@ public:
     // missing sounds.json gives an empty registry (everything stays silent).
     static SoundRegistry load(const ResourceManager& resources);
     // Parses one sounds.json text (used by tests).
-    static SoundRegistry parse(const std::string& jsonText);
+    static SoundRegistry parse(std::string_view jsonText);
     // Applies `later` on top of this registry the way a resource pack's sounds.json is applied.
     void merge(SoundRegistry later);
 

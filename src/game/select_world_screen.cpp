@@ -9,6 +9,7 @@
 #include "falcon/ui/confirm_screen.hpp"
 #include "falcon/game/menu_background.hpp"
 #include "falcon/util/text_util.hpp"
+#include "falcon/world/level_summary.hpp"
 #include "falcon/world/level_info.hpp"
 #include "falcon/world/new_world.hpp"
 
@@ -379,15 +380,21 @@ void SelectWorldScreen::joinSelected() {
         services_.startWorld(folder);
         return;
     }
-    // A world made by the reference game keeps its blocks in region files, which Falcon cannot read yet. Say so, and offer
-    // a generated world with the same seed instead (the folder itself is never touched).
-    navigator_.push(std::make_unique<ConfirmScreen>(
-        navigator_, "This world was made by another client",
-        "Firecrest cannot read its blocks yet. It can open a generated world with the same seed instead; "
-        "nothing in the world's folder is changed, and changes you make are not saved.",
-        "Play generated world", services_.language.get("gui.cancel"), [this, folder](bool yes) {
-            if (yes) services_.startWorld(folder);
-        }));
+    if (!info->oldVersion.empty()) {
+        navigator_.push(std::make_unique<ConfirmScreen>(
+            navigator_, "Upgrade this Minecraft world?",
+            "It was last played in Minecraft " + info->oldVersion + ". Opening it here makes it a world of " + std::string(kCurrentVersionName) + ": " + info->oldVersion + " cannot open it afterwards. Copy its folder first if you want to keep the old one.",
+            "Upgrade and Play", services_.language.get("gui.cancel"), [this, folder](bool yes) {
+                if (yes) services_.startWorld(folder);
+            }));
+        return;
+    }
+    if (!info->fromGame) {
+        navigator_.push(std::make_unique<ConfirmScreen>(navigator_, "This Minecraft world cannot be opened", info->unreadable + " Nothing in it was changed.", services_.language.get("gui.done"),
+                                                        services_.language.get("gui.cancel"), [](bool) {}));
+        return;
+    }
+    services_.startWorld(folder);
 }
 
 void SelectWorldScreen::deleteSelected() {

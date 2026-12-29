@@ -181,6 +181,7 @@ void GameSession::advancementEvent(const char* event, const std::string& subject
 }
 
 void GameSession::advancementEvent(const char* event, AdvancementContext context) {
+    if (seat_ != 0) return;  // (the advancements are the first player's)
     if (!advancementWaits(event)) return;
     context.dimension.clear();
     context.event = event;

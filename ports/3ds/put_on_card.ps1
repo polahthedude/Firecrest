@@ -18,7 +18,7 @@ foreach ($name in "data", "cache", "game\falcon_cache") {
     if ($LASTEXITCODE -ge 8) { throw "could not copy $name (robocopy $LASTEXITCODE)" }
 }
 Copy-Item "$From\icons.bin" $to
-if (-not (Test-Path "$to\game\falcon_options.txt")) { [IO.File]::WriteAllLines("$to\game\falcon_options.txt", @("renderDistance:6", "lodsEnabled:false")) }
+if (-not (Test-Path "$to\game\falcon_options.txt")) { [IO.File]::WriteAllLines("$to\game\falcon_options.txt", @("renderDistance:6")) }
 $lines = @("--assets", "sdmc:/3ds/falcon/data/assets", "--data", "sdmc:/3ds/falcon/data", "--game-dir", "sdmc:/3ds/falcon/game")
 if ($Report) { $lines = @("FALCON_REPORT=1") + $lines }
 [IO.File]::WriteAllLines("$to\args.txt", $lines)

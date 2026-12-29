@@ -152,6 +152,10 @@ public:
     void removeChunk(ChunkPos pos) { recent_.clear(), chunks_.erase(pos); }
     [[nodiscard]] Chunk* chunk(ChunkPos pos) { return find(pos); }
     [[nodiscard]] const Chunk* chunk(ChunkPos pos) const { return find(pos); }
+    [[nodiscard]] std::shared_ptr<const Chunk> chunkShared(ChunkPos pos) const {
+        const auto it = chunks_.find(pos);
+        return it != chunks_.end() ? it->second : nullptr;
+    }
     [[nodiscard]] bool isLoaded(int blockX, int blockZ) const { return find({blockX >> 4, blockZ >> 4}) != nullptr; }
     // Air above and below the world and where nothing is loaded.
     [[nodiscard]] Block block(int x, int y, int z) const {

@@ -88,11 +88,17 @@ if (Test-Path "build-wii\falcon_wii_game.dol") {
 "@ | Set-Content -Encoding utf8 "$sd\apps\falcon_game\meta.xml"
     robocopy $Data "$sd\falcon\data" /E /NFL /NDL /NJH /NJS /NP /XD classes client-classes /XF horizon-data.bin *.log | Out-Null
     Get-ChildItem "$sd\falcon\data\assets\minecraft\lang" -File | Where-Object Name -ne "en_us.json" | Remove-Item
+    # Its small files as one (docs/data-packs.md): the console finds and opens thousands of them before a world starts. And the built-in packs' item icons.
+    if (Test-Path "build\tests\falcon_pack_files.exe") { & build\tests\falcon_pack_files.exe "$sd\falcon\data" "$sd\falcon\data\files.fcb" }
+    if (Test-Path "build\tests\falcon_bake_icons.exe") {
+        $env:FALCON_ASSETS_DIR = (Resolve-Path "$sd\falcon\data\assets").Path
+        & build\tests\falcon_bake_icons.exe --each "$sd\falcon\data\pack_icons" "$sd\falcon\data\assets\minecraft\resourcepacks\programmer_art.zip" "$sd\falcon\data\assets\minecraft\resourcepacks\high_contrast.zip"
+    }
     if (Test-Path "build\cap\game4") { robocopy "build\cap\game4" "$sd\falcon\game" /E /NFL /NDL /NJH /NJS /NP | Out-Null }
     # The Wii's distances: 3 chunks drawn, 5 simulated (the game's least)
     $options = "$sd\falcon\game\falcon_options.txt"
     if (Test-Path $options) {
-        (Get-Content $options) -replace '^renderDistance:.*', 'renderDistance:3' -replace '^simulationDistance:.*', 'simulationDistance:5' | Set-Content -Encoding ascii $options
+        (Get-Content $options) -replace '^renderDistance:.*', 'renderDistance:3' | Set-Content -Encoding ascii $options
     }
 }
 $mb = (Get-ChildItem -Recurse $sd | Measure-Object Length -Sum).Sum / 1MB

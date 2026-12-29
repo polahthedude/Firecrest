@@ -45,8 +45,6 @@ struct ScreenServices {
     std::filesystem::path gameDir;
     // The largest GUI scale the current window can use (the GUI Scale button cycles 0 = Auto .. this).
     std::function<int()> maxGuiScale;
-    // The monitor's video modes as "1920x1080@144 (24bit)" (empty when there is no monitor).
-    std::function<std::vector<std::string>()> videoModes;
     // The languages the game ships (code, name, region), ordered by code.
     std::vector<LanguageInfo> languages;
     // The world being played, or null in the menus. Menus opened while it is set draw over the world.

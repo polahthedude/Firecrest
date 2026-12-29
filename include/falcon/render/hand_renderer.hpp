@@ -68,8 +68,25 @@ struct HandFrame {
 // The player's hand in first person: the bare arm (from the skin) or the held item at the bottom right (or left) of the
 // screen, with the game's equip, swing and sway animations. The numbers are those of the game's ItemInHandRenderer: the
 // arm and item are placed by a chain of translations and rotations that depends on the swing and equip progress.
-class HandRenderer {
+// How one player's hands move (HandRenderer has the one it draws).
+struct HandMotion {
+    ItemStack shown_;                 // the stack being drawn (the old one until it has been lowered)
+    float mainHandHeight_ = 0.0f, oMainHandHeight_ = 0.0f;
+    ItemStack offShown_;              // the same for the off hand
+    float offHandHeight_ = 0.0f, oOffHandHeight_ = 0.0f;
+    bool swinging_ = false;
+    bool swingOff_ = false;
+    int swingTime_ = 0;
+    float attackAnim_ = 0.0f, oAttackAnim_ = 0.0f;
+    float xBob_ = 0.0f, yBob_ = 0.0f, xBobO_ = 0.0f, yBobO_ = 0.0f;
+    int attackTicker_ = 100;
+    bool started_ = false;
+    ItemStack held_;
+};
+
+class HandRenderer : private HandMotion {
 public:
+    [[nodiscard]] HandMotion& motion() { return *this; }  // (splitscreen puts the other player's in its place)
     HandRenderer(const ResourceManager& resources, BlockModels& models, ItemIcons& icons);
     ~HandRenderer();
     HandRenderer(const HandRenderer&) = delete;
@@ -193,20 +210,6 @@ private:
     std::unordered_set<std::string> dialsRead_;
     std::unordered_map<std::string, std::string> lastDial_;  // item -> its last needle in dialModels_, shown until the next one is read
     std::unordered_map<std::string, HeldModel> dialModels_;  // the compass and clock pictures in use (see modelFor)
-
-    // The animation state, as the game's.
-    ItemStack shown_;                 // the stack being drawn (the old one until it has been lowered)
-    float mainHandHeight_ = 0.0f, oMainHandHeight_ = 0.0f;
-    ItemStack offShown_;              // the same for the off hand
-    float offHandHeight_ = 0.0f, oOffHandHeight_ = 0.0f;
-    bool swinging_ = false;
-    bool swingOff_ = false;
-    int swingTime_ = 0;
-    float attackAnim_ = 0.0f, oAttackAnim_ = 0.0f;
-    float xBob_ = 0.0f, yBob_ = 0.0f, xBobO_ = 0.0f, yBobO_ = 0.0f;
-    int attackTicker_ = 100;
-    bool started_ = false;
-    ItemStack held_;
 };
 
 }  // namespace falcon

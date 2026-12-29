@@ -1,7 +1,11 @@
 #include "app.hpp"
 
+#include "cards.hpp"
+#include "hbl.hpp"
 #include "legacy4j.hpp"
+#include "n3ds.hpp"
 #include "package.hpp"
+#include "pack_pictures.hpp"
 #include "packs.hpp"
 #include "tables.hpp"
 #include "util.hpp"
@@ -26,17 +30,8 @@ fs::path packsKnownFile() { return workFolder() / "packs" / "known.json"; }
 std::string textOf(const fs::path& p) { return narrow(p.wstring()); }
 fs::path pathOf(const json& j, const char* key) { return j.is_object() && j.contains(key) && j[key].is_string() ? fs::path(widen(j[key].get<std::string>())) : fs::path(); }
 
-std::vector<fs::path> removableDrives() {
-    std::vector<fs::path> drives;
-    const DWORD mask = GetLogicalDrives();
-    for (int i = 2; i < 26; ++i) {
-        const std::wstring root = {static_cast<wchar_t>(L'A' + i), L':', L'\\'};
-        if ((mask >> i & 1) != 0 && GetDriveTypeW(root.c_str()) == DRIVE_REMOVABLE) drives.emplace_back(root);
-    }
-    return drives;
-}
-
 PackKind kindOf(const std::string& kind) { return kind == "datapack" ? PackKind::Data : PackKind::Resource; }
+Console consoleOf(const json& state) { return state["console"] == "3ds" ? Console::N3ds : Console::Wii; }
 fs::path cardOf(const json& state) { return pathOf(state, "card"); }
 
 // For work that reports every few KB: the page needs to hear of it ten times a second at most.
@@ -47,30 +42,20 @@ ProgressFn sparing(ProgressFn say) {
     };
 }
 
-// BootMii's keys.bin, for the channel: on the card that is built onto, or another one in this PC.
-std::optional<WiiKey> findKey(const fs::path& card) {
-    std::vector<fs::path> places = removableDrives();
-    if (!card.empty()) places.insert(places.begin(), card);
-    std::error_code ec;
-    for (const fs::path& place : places) {
-        if (!fs::is_regular_file(place / "keys.bin", ec)) continue;
-        if (const auto key = commonKeyFrom(place / "keys.bin")) return *key;
-    }
-    return std::nullopt;
-}
-
 }  // namespace
 
 App::App(HttpClient& http, AppOptions options, AppHooks hooks) : http_(http), options_(std::move(options)), hooks_(std::move(hooks)) {
     state_ = {{"version", FALCON_LAUNCHER_VERSION},
               // The consoles there are; a new port goes here, and in build() with what its package needs.
-              {"consoles", json::array({{{"id", "wii"}, {"name", "Wii"}, {"ready", true}}, {{"id", "3ds"}, {"name", "Nintendo 3DS"}, {"ready", false}}})},
+              {"consoles", json::array({{{"id", "wii"}, {"name", "Wii"}, {"ready", true}}, {{"id", "3ds"}, {"name", "New Nintendo 3DS"}, {"ready", !options_.n3dsGame.empty()}}})},
               {"console", "wii"},
+              {"way", "card"}, {"address", ""}, {"music", true},                    // the 3DS's: onto its card, or "wifi"; its address there (empty: found); the data with the worlds' music
               {"busy", false},
               {"minecraftVersion", gameVersion().id},
               {"minecraft", {{"status", "working"}, {"text", ""}, {"error", ""}}},  // working, found, missing
               {"legacy4j", {{"path", ""}, {"status", "none"}, {"text", ""}}},       // none, ok, error
               {"output", {{"kind", "zip"}, {"path", ""}}},                          // zip, folder
+              {"cards", json::array()},                                             // the SD cards in this PC: path, name, about, usable
               {"build", {{"status", "idle"}, {"text", ""}, {"done", 0}, {"total", 0}, {"channel", false}}},  // idle, working, done, error
               {"play", {{"status", "idle"}, {"text", ""}, {"done", 0}, {"total", 0}}},  // idle, working, started, error
               {"note", ""}};
@@ -87,6 +72,12 @@ App::App(HttpClient& http, AppOptions options, AppHooks hooks) : http_(http), op
 
 App::~App() {
     cancel_ = true;
+    {
+        std::lock_guard<std::mutex> lock(watchMutex_);
+        closing_ = true;
+    }
+    watchWake_.notify_all();
+    if (watcher_.joinable()) watcher_.join();
     if (worker_.joinable()) worker_.join();
 }
 
@@ -137,7 +128,7 @@ void App::wait() {
 
 void App::save() const {
     const json s = state();
-    writeFileAtomic(settingsFile(), json{{"jar", instance_ && instance_->launcher.empty() ? textOf(instance_->jar) : ""}, {"legacy4j", s["legacy4j"]["path"]}, {"output", s["output"]}, {"card", s["card"]}}.dump(2, ' ', false, json::error_handler_t::replace));
+    writeFileAtomic(settingsFile(), json{{"jar", instance_ && instance_->launcher.empty() ? textOf(instance_->jar) : ""}, {"legacy4j", s["legacy4j"]["path"]}, {"output", s["output"]}, {"card", s["card"]}, {"console", s["console"]}, {"way", s["way"]}, {"address", s["address"]}, {"music", s["music"]}}.dump(2, ' ', false, json::error_handler_t::replace));
 }
 
 void App::start() {
@@ -150,11 +141,20 @@ void App::start() {
                 if (pack.is_object() && pack.contains("id") && pack.contains("name")) packsKnown_[id] = pack;
             }
         }
+        if (last.is_object()) set([&](json& s) {
+            if (last.value("console", "") == "3ds" && !options_.n3dsGame.empty()) s["console"] = "3ds";
+            if (last.value("way", "") == "wifi") s["way"] = "wifi";
+            if (const std::string address = last.value("address", ""); isAddress(address)) s["address"] = address;
+            s["music"] = last.value("music", true);
+        });
         if (const fs::path card = pathOf(last, "card"); !card.empty() && fs::exists(card, ec)) set([&](json& s) { s["card"] = textOf(card); });
         if (last.is_object() && last.contains("output") && last["output"].is_object()) {
             const fs::path to = pathOf(last["output"], "path");
             const bool folder = last["output"].value("kind", "") == "folder";
-            if (!to.empty() && fs::exists(folder ? to : to.parent_path(), ec)) {
+            // (a card that is in the PC goes before the .zip of last time; and a drive's letter may be another card's by now)
+            const auto cards = hooks_.cards ? hooks_.cards() : std::vector<Card>();
+            const bool other = folder ? std::any_of(cards.begin(), cards.end(), [&](const Card& c) { return c.root == to && c.likely(consoleOf(state())) == 0; }) : bestCard(cards, consoleOf(state())) >= 0;
+            if (!to.empty() && !other && fs::exists(folder ? to : to.parent_path(), ec)) {
                 set([&](json& s) {
                     s["output"] = {{"kind", folder ? "folder" : "zip"}, {"path", textOf(to)}};
                     if (folder && s["card"] == "") s["card"] = textOf(to);
@@ -165,10 +165,42 @@ void App::start() {
         if (const fs::path jar = pathOf(last, "jar"); !jar.empty() && fs::exists(jar, ec)) useJar(jar);
         if (!instance_) findMinecraft();
     });
+    if (hooks_.cards) watcher_ = std::thread([this] {
+        for (std::unique_lock<std::mutex> lock(watchMutex_); !closing_; watchWake_.wait_for(lock, std::chrono::seconds(2))) {
+            lock.unlock();
+            if (!busy_.load()) cardsAre(hooks_.cards());
+            lock.lock();
+        }
+    });
+}
+
+// The cards in this PC now. One that is surely meant is chosen, and one that was taken out is let go (not after a build: the player is told what to do with it).
+void App::cardsAre(const std::vector<Card>& cards) {
+    json list = json::array();
+    const json before = state();
+    const Console console = consoleOf(before);
+    for (const Card& c : cards) list.push_back({{"path", textOf(c.root)}, {"name", c.name()}, {"about", c.about(console)}, {"usable", c.likely(console) > 0}});
+    json output = before["output"], card = before["card"];
+    std::error_code ec;
+    const auto gone = [&](const fs::path& p) { return !p.empty() && !p.has_relative_path() && !fs::exists(p, ec); };
+    if (output["kind"] == "folder" && gone(pathOf(before["output"], "path")) && before["build"]["status"] != "done") output["path"] = "";
+    if (gone(cardOf(before))) card = "";
+    if (const int best = bestCard(cards, console); best >= 0) {
+        const std::string path = textOf(cards[static_cast<std::size_t>(best)].root);
+        if (output["path"] == "") output = {{"kind", "folder"}, {"path", path}};
+        if (card == "" && output["path"] == path) card = path;
+    }
+    if (list == before["cards"] && output == before["output"] && card == before["card"]) return;
+    set([&](json& s) {  // (what the player chose meanwhile stands)
+        if (s["console"] != before["console"]) return;
+        s["cards"] = list;
+        if (s["output"] == before["output"]) s["output"] = output;
+        if (s["card"] == before["card"]) s["card"] = card;
+    });
 }
 
 bool App::buildNow(const Choices& c) {
-    keys_ = c.keys;
+    set([&](json& s) { s["console"] = c.console, s["way"] = c.output.empty() ? "wifi" : "card", s["address"] = c.address, s["music"] = c.music; });
     if (c.jar.empty()) findMinecraft();
     else useJar(c.jar);
     if (!c.legacy4j.empty()) useLegacy4J(c.legacy4j);
@@ -198,11 +230,38 @@ void App::handle(const std::string& message, const fs::path& dropped) {
     } else if (what == "find") {
         begin([this] { findMinecraft(); });
     } else if (what == "zip" || what == "folder") {
-        const auto path = pick(what.c_str());
+        auto path = pick(what.c_str());
         if (!path) return;
+        if (what == "folder") path = cardRoot(*path);
         set([&](json& s) { s["output"] = {{"kind", what}, {"path", textOf(*path)}}, s["build"]["status"] = "idle"; });
         save();
         if (what == "folder") useCard(*path);
+    } else if (what == "console") {  // (its cards are other ones: the list is made again at once)
+        const json now = state();
+        for (const json& c : now["consoles"]) {
+            if (!m.contains("id") || c["id"] != m["id"] || c["ready"] != true || c["id"] == now["console"]) continue;
+            set([&](json& s) {
+                s["console"] = c["id"], s["cards"] = json::array(), s["card"] = "", s["build"]["status"] = "idle", s["build"]["text"] = "";
+                s["output"] = {{"kind", "zip"}, {"path", ""}};
+            });
+            save();
+            watchWake_.notify_all();
+        }
+    } else if (what == "way") {
+        const std::string address = m.contains("address") && m["address"].is_string() ? m["address"].get<std::string>() : std::string();
+        set([&](json& s) {
+            if (m.contains("way")) s["way"] = m["way"] == "wifi" ? "wifi" : "card";
+            if (m.contains("address")) s["address"] = address;
+            if (m.contains("music")) s["music"] = m["music"] == true;
+            s["build"]["status"] = "idle", s["build"]["text"] = "";
+        });
+        save();
+    } else if (what == "useCard") {  // (one of the list)
+        const json cards = state()["cards"];
+        const auto found = std::find_if(cards.begin(), cards.end(), [&](const json& c) { return m.contains("path") && c["path"] == m["path"] && c["usable"] == true; });
+        if (found == cards.end()) return;
+        set([&](json& s) { s["output"] = {{"kind", "folder"}, {"path", (*found)["path"]}}, s["build"]["status"] = "idle"; });
+        useCard(pathOf(*found, "path"));
     } else if (what == "card") {
         if (const auto path = pick("card")) useCard(*path);
     } else if (what == "packs" || what == "search" || what == "pack" || what == "addPack" || what == "addPackFile" || what == "removePack" || what == "world") {
@@ -317,7 +376,8 @@ void App::showPack(const std::string& kind, const std::string& id) {
     });
 }
 
-void App::useCard(const fs::path& card) {
+void App::useCard(const fs::path& chosen) {
+    const fs::path card = cardRoot(chosen);
     set([&](json& s) {
         s["card"] = textOf(card);
         if (s["output"]["path"] == "") s["output"] = {{"kind", "folder"}, {"path", textOf(card)}};
@@ -346,7 +406,8 @@ void App::addPack(const std::string& kind, const std::string& id, const fs::path
         return end(written.error.code == "cancelled" ? "idle" : "error", written.error.message);
     }
     logLine("pack " + pack->name + " put on " + textOf(card));
-    const std::string more = pack->note.empty() ? "" : " " + pack->note;
+    const std::string icons = drawPackIcons(card, progress);
+    const std::string more = (pack->note.empty() ? "" : " " + pack->note) + icons;
     if (!file.empty()) {  // (one of that name from Modrinth is written over: its page is no longer this one's)
         std::erase_if(packsKnown_, [&](const auto& one) { return one.first.starts_with(kind) && one.second["name"] == pack->name; });
         writeFileAtomic(packsKnownFile(), json(packsKnown_).dump(-1, ' ', false, json::error_handler_t::replace));
@@ -365,17 +426,39 @@ void App::addPack(const std::string& kind, const std::string& id, const fs::path
     end("done", known["title"].get<std::string>() + " is on the card." + (pack->needsMore ? " It asks for something else as well, often a mod, so it may change little in Firecrest." : "") + more);
 }
 
+std::string App::drawPackIcons(const fs::path& card, const ProgressFn& progress) {
+    fs::path root = workFolder() / gameVersion().id;
+    std::error_code ec;
+    if (packsOnCard(card, PackKind::Resource, "").empty()) return {};
+    if (!fs::exists(root / "unpacked.json", ec) || !fs::exists(root / "registries.json", ec)) {  // (nothing was built on this PC yet)
+        const auto content = !instance_ ? Result<GameContent>::fail("no_game", "Minecraft was not found") : GameFiles(http_, workFolder(), tableMaker(http_, workFolder() / "tables", options_.tables)).prepare(&*instance_, progress, cancel_);
+        if (!content) {
+            logLine("no item icons for the packs: " + content.error.message);
+            return " Build the game onto the card once more to have the pack's item icons ready on the console.";
+        }
+        root = content->root;
+    }
+    const auto files = PackPictures(root, workFolder()).ofCard(card, progress, cancel_);
+    if (!files.empty()) {
+        if (const auto written = writeFolder(files, card, progress, cancel_); !written) logLine("no item icons for the packs: " + written.error.message);
+    }
+    return {};
+}
+
 void App::removePack(const std::string& kind, const std::string& name) {
     const json s = state();
+    const fs::path icons = kindOf(kind) != PackKind::Resource ? fs::path() : fs::path(widen(packPictureFile(cardOf(s), cardOf(s) / fs::path(widen(gameFolder(cardOf(s)) + "/resourcepacks/" + name)))));
     const bool gone = launcher::removePack(cardOf(s), kindOf(kind), s["world"], name);
+    if (std::error_code ec; gone && !icons.empty()) fs::remove(cardOf(s) / icons, ec);
     set([&](json& j) { j["packs"][kind]["status"] = gone ? "done" : "error", j["packs"][kind]["text"] = name + (gone ? " was removed from the card." : " could not be removed (is the card locked, or was it taken out?)."); });
 }
 
 std::shared_ptr<falcon::net::Accounts> App::accountsOnCard() {
     const fs::path card = cardOf(state());
     std::error_code ec;
-    const bool there = !card.empty() && fs::is_directory(card / "falcon", ec);
-    auto accounts = !there ? nullptr : std::make_shared<falcon::net::Accounts>(card / "falcon" / "game" / "accounts", falcon::net::signInClientId(),
+    const fs::path game = card / gameFolder(card);
+    const bool there = !card.empty() && fs::is_directory(game.parent_path(), ec);
+    auto accounts = !there ? nullptr : std::make_shared<falcon::net::Accounts>(game / "accounts", falcon::net::signInClientId(),
         [&http = http_](const std::string& method, const std::string& url, const std::string& bearer, const std::string& body, bool form) {
             HttpHeaders headers = {{"Accept", "application/json"}};
             if (!bearer.empty()) headers.emplace_back("Authorization", "Bearer " + bearer);
@@ -458,38 +541,59 @@ void App::build() {
         set([&](json& j) { j["build"]["text"] = p.label, j["build"]["done"] = p.done, j["build"]["total"] = p.total; });
     };
     set([&](json& j) { j["build"] = {{"status", "working"}, {"text", "Starting"}, {"done", 0}, {"total", 0}, {"channel", false}}; });
-    if (output.empty()) return stop({"output", "Choose where to save it first."});
+    const bool n3ds = consoleOf(s) == Console::N3ds, wifi = n3ds && s["way"] == "wifi";
+    if (n3ds && options_.n3dsGame.empty()) return stop({"game", "The 3DS's program is missing from this builder."});
+    if (wifi && s["address"] != "" && !isAddress(s["address"])) return stop({"address", "That is not an address. The Homebrew Launcher shows it when you press Y, like 192.168.1.20. Leave it empty to have the 3DS found."});
+    if (!wifi && output.empty()) return stop({"output", "Choose where to save it first."});
     if (!instance_) {
         const std::string why = s["minecraft"]["error"];
         return stop({"no_game", why.empty() ? "Minecraft " + gameVersion().id + " was not found on this PC." : why});
     }
 
-    WiiInput input;
-    input.game = options_.wiiGame;
-    input.channel = options_.wiiChannel;
-    if (!keys_.empty()) {
-        const auto key = commonKeyFrom(keys_);
-        if (!key) return stop(key.error);
-        input.key = *key;
-    } else {
-        input.key = findKey(s["output"]["kind"] == "folder" ? output : fs::path());
-    }
-    set([&](json& j) { j["build"]["channel"] = input.key.has_value(); });
+    MenuLook look;
     if (!mod.empty()) {
         auto found = readLegacy4J(mod);
         if (!found) return stop(found.error);
-        input.pictures = std::move(found->pictures);
-        input.sounds = std::move(found->sounds);
+        look.pictures = std::move(found->pictures);
+        look.sounds = std::move(found->sounds);
     }
     GameFiles games(http_, workFolder(), tableMaker(http_, workFolder() / "tables", options_.tables));
     const auto content = games.prepare(&*instance_, progress, cancel_);
     if (!content) return stop(content.error);
-    const auto files = wiiPackage(input, *content, workFolder(), http_, progress, cancel_);
+    if (wifi) return sendOverWifi(look, *content, sparing(progress), stop);
+    auto files = Result<std::vector<PackageFile>>::success({});
+    if (n3ds) {
+        const auto data = n3dsData(look, true, *content, workFolder(), sparing(progress), cancel_);
+        if (!data) return stop(data.error);
+        *files = n3dsPackage(options_.n3dsGame, *data);
+    } else {
+        files = wiiPackage({options_.wiiGame, options_.wiiChannel, std::move(look)}, *content, workFolder(), http_, progress, cancel_);
+    }
     if (!files) return stop(files.error);
+    if (s["output"]["kind"] != "zip") {  // (the packs that are on the card already)
+        for (PackageFile& f : PackPictures(content->root, workFolder()).ofCard(output, sparing(progress), cancel_)) files->push_back(std::move(f));
+    }
+    const bool channel = std::any_of(files->begin(), files->end(), [](const PackageFile& f) { return f.name == kChannelFile; });
+    set([&](json& j) { j["build"]["channel"] = channel; });
     logLine("writing " + std::to_string(files->size()) + " files");
     const auto written = s["output"]["kind"] == "zip" ? writeZip(*files, output, sparing(progress), cancel_) : writeFolder(*files, output, sparing(progress), cancel_);
     if (!written) return stop(written.error);
     logLine("built: " + textOf(output));
+    set([](json& j) { j["build"]["status"] = "done", j["build"]["text"] = ""; });
+}
+
+void App::sendOverWifi(const MenuLook& look, const GameContent& content, const ProgressFn& progress, const std::function<void(const Error&)>& stop) {
+    const json s = state();
+    const auto data = n3dsData(look, s["music"] == true, content, workFolder(), progress, cancel_);
+    if (!data) return stop(data.error);
+    N3dsLink link;
+    link.address = s["address"];
+    const auto console = sendToLauncher(options_.n3dsGame, kN3dsProgram, {"take-data"}, link, progress, cancel_);
+    if (!console) return stop(console.error);
+    logLine("the game is on the 3DS; its data follows");
+    link.address = *console;
+    if (const auto sent = sendGameData(data->file, data->id, link, progress, cancel_); !sent) return stop(sent.error);
+    logLine("the 3DS has the game and its data");
     set([](json& j) { j["build"]["status"] = "done", j["build"]["text"] = ""; });
 }
 

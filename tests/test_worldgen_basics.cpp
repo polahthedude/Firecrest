@@ -294,6 +294,21 @@ void testNoiseRows() {
         }
     }
     checkInt("noise by rows (bit mismatches)", wrong, 0);
+    // range(): nothing in the box is outside it, and small boxes tell something.
+    int outside = 0;
+    double width = 0.0;
+    for (int n = 0; n < 400; ++n) {
+        const double size = n % 4 == 0 ? 2.5 : 0.1 * (n % 4), x[2] = {n * 3.17 - 500.0, n * 3.17 - 500.0 + size}, y[2] = {n * -0.73, n * -0.73 + size * 0.5}, z[2] = {n * 1.91, n * 1.91 + size};
+        float lo = 0.0f, hi = 0.0f;
+        p.range(x, y, z, lo, hi);
+        if (n % 4 == 1) width += static_cast<double>(hi - lo) / 100.0;
+        for (int k = 0; k < 343; ++k) {
+            const float v = p.get(x[0] + size * (k % 7) / 6.0, y[0] + size * 0.5 * (k / 7 % 7) / 6.0, z[0] + size * (k / 49) / 6.0);
+            outside += v < lo || v > hi ? 1 : 0;
+        }
+    }
+    checkInt("noise bounds of a box (samples outside)", outside, 0);
+    CHECK(width < 0.6);
 }
 
 void testJsonAndParameters() {

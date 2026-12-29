@@ -98,6 +98,19 @@ bool isCreature(std::string_view id) {
 }
 
 // Room for a mob that floats: a cube of air round it.
+// One wider than its block needs room beside it as well (NaturalSpawner: noCollision of its box): without this narrow caves were full of spiders.
+bool sidesFree(const Level& level, int x, int y, int z, float width, int rows) {
+    const int side = static_cast<int>(std::ceil((static_cast<double>(width) - 1.0) / 2.0 - 1.0e-6));
+    for (int dx = -side; dx <= side; ++dx) {
+        for (int dz = -side; dz <= side; ++dz) {
+            for (int dy = 0; (dx != 0 || dz != 0) && dy < rows; ++dy) {
+                if (mobBlocks(level.block(x + dx, y + dy, z + dz))) return false;
+            }
+        }
+    }
+    return true;
+}
+
 bool airAround(const Level& level, int x, int y, int z, int halfWidth, int rows) {
     for (int dx = -halfWidth; dx <= halfWidth; ++dx) {
         for (int dz = -halfWidth; dz <= halfWidth; ++dz) {
@@ -159,7 +172,7 @@ int Mobs::spawnGroup(const std::string& id, int count, int x, int y, int z, cons
             if (!lava(gy)) continue;
             while (lava(gy + 1)) ++gy;
             if (!blockRegistry().isAir(level.block(gx, ++gy, gz))) continue;
-        } else if (!findFloor(level, gx, gy, gz, rows) || (exact && gy != y)) {
+        } else if (!findFloor(level, gx, gy, gz, rows) || (exact && gy != y) || !sidesFree(level, gx, gy, gz, w, rows)) {
             continue;
         }
         const double dx = gx + 0.5 - in.player[0], dy = gy - in.player[1], dz = gz + 0.5 - in.player[2];
@@ -265,7 +278,11 @@ void Mobs::despawn(const MobTick& in) {
                            ((sid == "nautilus" || sid == "zombie_nautilus") && !m.tamed);  // (water and ambient categories are not persistent)
         if (m.persistent || (sid == "enderman" && !m.carried.isEmpty()) || isCreature(sid) || (m.species->kind == MobKind::Passive && !water)) continue;
         const double dx = m.x - in.player[0], dy = m.y - in.player[1], dz = m.z - in.player[2];
-        const double distSq = dx * dx + dy * dy + dz * dz;
+        double distSq = dx * dx + dy * dy + dz * dz;
+        if (second_ != nullptr) {
+            const double ex = m.x - second_->player[0], ey = m.y - second_->player[1], ez = m.z - second_->player[2];
+            distSq = std::min(distSq, ex * ex + ey * ey + ez * ez);
+        }
         const double maxDist = std::min(ambient ? 64.0 : 128.0, in.renderDistance > 0 ? static_cast<double>(in.renderDistance) * 16.0 : 128.0);
         // Mob.checkDespawn: beyond render distance / 128 blocks at once; beyond 32, after half a minute, one tick in 800.
         if (distSq > maxDist * maxDist || distSq > 128.0 * 128.0 || (distSq > 32.0 * 32.0 && m.age > 600 && m.target == 0 && randomInt(800) == 0)) {
@@ -345,7 +362,7 @@ void Mobs::naturalSpawning(const MobTick& in) {
         const int n = (first + k * 101) % chunks, cx = pcx - r + n % side, cz = pcz - r + n / side;
         if (in.isChunkRendered && !in.isChunkRendered(cx, cz)) continue;
         for (std::size_t c = 0; c < kCategoryCount; ++c) {
-            if (!open[c] || (c == 0 && in.isChunkVisible && !in.isChunkVisible(cx, cz))) continue;
+            if (!open[c]) continue;
             const int x = cx * 16 + randomInt(16);
             const int z = cz * 16 + randomInt(16);
             if (!level.isLoaded(x, z)) break;
@@ -362,7 +379,7 @@ void Mobs::naturalSpawning(const MobTick& in) {
                 const double dx = x + 0.5 - p[0], dy = y - p[1], dz = z + 0.5 - p[2];
                 return dx * dx + dy * dy + dz * dz >= 24.0 * 24.0;  // (isRightDistanceToPlayerAndSpawnPoint)
             };
-            if (!far(in.player) || (in.worldSpawn && !far(*in.worldSpawn))) continue;
+            if (!far(in.player) || (second_ != nullptr && !(far(first_->player) && far(second_->player))) || (in.worldSpawn && !far(*in.worldSpawn))) continue;
             int cluster = 0;
             for (int pack = 0; pack < 3; ++pack) {
                 std::string id;
@@ -397,7 +414,6 @@ void Mobs::populateChunks(const MobTick& in) {
     for (int cx = pcx - r; cx <= pcx + r; ++cx) {
         for (int cz = pcz - r; cz <= pcz + r; ++cz) {
             if (in.isChunkRendered && !in.isChunkRendered(cx, cz)) continue;
-            if (in.isChunkVisible && !in.isChunkVisible(cx, cz)) continue;
             if (populated_.count({cx, cz}) != 0) continue;
             // (every neighbour has to be there too, so the herd's ground and the light are final)
             bool ready = true;

@@ -1,5 +1,7 @@
 #include "falcon/ui/gui_graphics.hpp"
 
+#include "falcon/ui/menu_colors.hpp"
+
 #include "falcon/ui/widgets.hpp"
 #include "falcon/gfx/gl.hpp"
 
@@ -362,7 +364,7 @@ void GuiGraphics::setItemTooltip(std::vector<TooltipLine> lines, int mouseX, int
 }
 
 void GuiGraphics::tooltipBox(int x, int y, int width, int height) {
-    if (consoleStyle) return consoleTip(*this, x - 4, y - 4, width + 8, height + 8);
+    if (consoleStyle && !menuColors.tooltip) return consoleTip(*this, x - 4, y - 4, width + 8, height + 8);
     renderer_.flush();
     blitSprite("tooltip/background", x - 12, y - 12, width + 24, height + 24);
     blitSprite("tooltip/frame", x - 12, y - 12, width + 24, height + 24);
@@ -486,6 +488,7 @@ bool GuiGraphics::containsPointInScissor(int x, int y) const {
 
 void GuiGraphics::text(std::string_view text, float x, float y, std::uint32_t argb, bool shadow,
                        bool underline, bool bold) {
+    if ((argb & 0xFFFFFFu) == 0x404040u) argb = withAlphaOf(argb, menuColors.ink);  // (every label on a panel, ours and the game's)
     if ((argb & 0xFC000000u) == 0) return;  // effectively transparent: the game skips it too
     renderer_.setTextMode(true);
     const float across = renderer_.pose().a * static_cast<float>(renderer_.guiScale());  // (a font pixel on the screen)

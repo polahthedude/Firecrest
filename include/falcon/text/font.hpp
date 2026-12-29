@@ -70,6 +70,7 @@ public:
     // Throws std::runtime_error if the definition or a font texture is missing.
     static Font load(const ResourceManager& resources, const std::string& name);
     // The same in two steps: parse and decode anywhere (thread-safe), then upload on the GL thread.
+    static bool changed(const ResourceManager& before, const ResourceManager& after, const std::string& name);  // whether other packs make another font of it
     static FontData prepare(const ResourceManager& resources, const std::string& name);
     static Font fromData(FontData data);
 

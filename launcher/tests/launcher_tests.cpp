@@ -1,5 +1,7 @@
 // Tests of the builder's logic: no window, no network (a fake HTTP client answers), nothing outside a temporary folder.
 #include "animation_reader.hpp"
+#include "cards.hpp"
+#include "romfs.hpp"
 #include "game_files.hpp"
 #include "http.hpp"
 #include "legacy4j.hpp"
@@ -10,6 +12,7 @@
 #include "util.hpp"
 #ifdef _WIN32
 #include "app.hpp"
+#include "hbl.hpp"
 #include "wad.hpp"
 #endif
 
@@ -17,9 +20,11 @@
 #include "falcon/render/keyframe_animation.hpp"
 
 #include <nlohmann/json.hpp>
+#include <stb_image.h>
 #include <stb_image_write.h>
 
 #ifdef _WIN32
+#include <winsock2.h>
 #include <windows.h>
 #else
 #include <stdlib.h>
@@ -380,6 +385,78 @@ void test_package() {
     const auto then = fs::file_time_type::clock::now() - std::chrono::hours(5);
     fs::last_write_time(card / "falcon" / "a.json", then);
     CHECK(writeFolder(files, card, nullptr, cancel).ok() && fs::last_write_time(card / "falcon" / "a.json") == then);
+
+    // What is one file now is taken off a card of before, its empty folders too; what the player put beside it stays.
+    writeFileAtomic(card / "falcon" / "data" / "x" / "one.json", "1"), writeFileAtomic(card / "falcon" / "data" / "y" / "two.json", "2"), writeFileAtomic(card / "falcon" / "data" / "y" / "mine.txt", "3");
+    const std::vector<PackageFile> newer = {{"falcon/data/files.fcb", bytes("all"), {}, false}, {"falcon/data/x/one.json", {}, {}, false, true}, {"falcon/data/y/two.json", {}, {}, false, true}, {"falcon/data/z/none.json", {}, {}, false, true}};
+    CHECK(writeFolder(newer, card, nullptr, cancel).ok() && fs::exists(card / "falcon" / "data" / "files.fcb") && !fs::exists(card / "falcon" / "data" / "x"));
+    CHECK(!fs::exists(card / "falcon" / "data" / "y" / "two.json") && fs::exists(card / "falcon" / "data" / "y" / "mine.txt") && !fs::exists(card / "falcon" / "data" / "z"));
+    CHECK(writeZip(newer, dir / "newer.zip", nullptr, cancel).ok() && falcon::ZipArchive::open(dir / "newer.zip")->entryCount() == 1);
+}
+
+void test_cards() {
+    const fs::path dir = freshFolder("cards");
+    writeFileAtomic(dir / "ours" / "apps" / "falcon_game" / "boot.dol", "x");
+    writeFileAtomic(dir / "ours" / "apps" / "falcon_game" / "meta.xml", "<app><version>0.27.0</version></app>");
+    fs::create_directories(dir / "homebrew" / "apps"), fs::create_directories(dir / "3ds" / "Nintendo 3DS"), fs::create_directories(dir / "blank");
+    const auto at = [&](const char* name, const char* format = "FAT32") { Card c = lookAtFolders(dir / name); c.format = format; return c; };
+    const Card ours = at("ours"), homebrew = at("homebrew"), n3ds = at("3ds"), blank = at("blank"), exfat = at("ours", "exFAT");
+    CHECK(ours.firecrest && ours.version == "0.27.0" && ours.about(Console::Wii).find("0.27.0") != std::string::npos && homebrew.homebrew && !homebrew.firecrest && n3ds.n3ds && !blank.homebrew);
+    CHECK(bestCard({}, Console::Wii) == -1 && bestCard({blank}, Console::Wii) == 0 && bestCard({blank, homebrew, ours}, Console::Wii) == 2 && bestCard({homebrew, blank}, Console::Wii) == 0);
+    CHECK(bestCard({blank, blank}, Console::Wii) == -1 && bestCard({ours, ours, blank}, Console::Wii) == -1);           // (two as likely: the player chooses)
+    CHECK(bestCard({exfat}, Console::Wii) == -1 && bestCard({n3ds}, Console::Wii) == -1 && bestCard({exfat, blank}, Console::Wii) == 1);  // (one the Wii cannot read, or another console's)
+    CHECK(bestCard({ours, n3ds, blank}, Console::N3ds) == 1 && bestCard({ours}, Console::N3ds) == -1 && bestCard({blank}, Console::N3ds) == 0);
+    writeFileAtomic(dir / "played" / "3ds" / "Firecrest.3dsx", "x");
+    CHECK(bestCard({n3ds, at("played")}, Console::N3ds) == 1);
+    CHECK(exfat.about(Console::Wii).find("FAT32") != std::string::npos);
+}
+
+// The one file of the 3DS's data, read back the way the console does: by the tables of names.
+void test_romfs() {
+    const fs::path dir = freshFolder("romfs");
+    const std::atomic<bool> cancel{false};
+    std::vector<PackageFile> files;
+    for (int i = 0; i < 300; ++i) {
+        const std::string text(static_cast<std::size_t>(i * 7), static_cast<char>('a' + i % 26));
+        files.push_back({(i % 3 == 0 ? "" : i % 3 == 1 ? "data/" : "data/deep/er/") + std::string("f") + std::to_string(i), std::vector<unsigned char>(text.begin(), text.end()), {}, false});
+    }
+    writeFileAtomic(dir / "from", "from a file"), files.push_back({"data/x", {}, dir / "from", false});
+    CHECK(writeRomfs(files, dir / "out.romfs", nullptr, cancel).ok());
+    std::string b;
+    CHECK(readFile(dir / "out.romfs", b));
+    const auto u32 = [&](std::size_t at) { std::uint32_t v = 0; std::memcpy(&v, b.data() + at, 4); return v; };
+    const auto find = [&](std::uint32_t parent, const std::string& name, bool folder) -> std::uint32_t {
+        std::uint32_t hash = parent ^ 123456789;
+        for (const char c : name) hash = (hash >> 5 | hash << 27) ^ static_cast<unsigned char>(c);
+        const std::size_t table = folder ? 4 : 20, link = folder ? 16 : 24;
+        for (std::uint32_t at = u32(u32(table) + 4 * (hash % (u32(table + 4) / 4))); at != 0xFFFFFFFF; at = u32(u32(table + 8) + at + link)) {
+            const std::size_t entry = u32(table + 8) + at;
+            std::string there;
+            for (std::size_t i = 0; i < u32(entry + link + 4); i += 2) there += b[entry + link + 8 + i];
+            if (u32(entry) == parent && there == name) return at;
+        }
+        return 0xFFFFFFFF;
+    };
+    int right = 0;
+    for (const PackageFile& f : files) {
+        std::uint32_t folder = 0;
+        std::string name = f.name;
+        for (std::size_t slash; (slash = name.find('/')) != std::string::npos; name.erase(0, slash + 1)) folder = find(folder, name.substr(0, slash), true);
+        const std::uint32_t at = find(folder, name, false);
+        if (at == 0xFFFFFFFF) continue;
+        const std::string want = f.from.empty() ? std::string(f.bytes.begin(), f.bytes.end()) : "from a file";
+        const std::size_t entry = u32(32 - 4) + at;
+        right += u32(entry + 16) == want.size() && b.substr(u32(36) + u32(entry + 8), want.size()) == want;
+    }
+    CHECK(right == 301);
+    // A large file goes onto a card a piece at a time, and not again when it is there.
+    writeFileAtomic(dir / "large", std::string(40'000'000, 'l'));
+    const std::vector<PackageFile> large = {{"3ds/large", {}, dir / "large", false}};
+    CHECK(writeFolder(large, dir / "card", nullptr, cancel).ok() && sha1FileHex(dir / "card" / "3ds" / "large") == sha1FileHex(dir / "large") && !fs::exists(dir / "card" / "3ds" / "large.part"));
+    const auto then = fs::file_time_type::clock::now() - std::chrono::hours(5);
+    fs::last_write_time(dir / "card" / "3ds" / "large", then);
+    CHECK(writeFolder(large, dir / "card", nullptr, cancel).ok() && fs::last_write_time(dir / "card" / "3ds" / "large") == then);
+    fs::remove_all(dir);
 }
 
 void test_packs() {
@@ -537,7 +614,7 @@ void test_channel() {
     const std::string one(1000, '1'), two(70000, '2');
     const std::string packed = number(2, 4, true) + number(one.size(), 4, true) + number(two.size(), 4, true) + one + two;
     const Blob blob{reinterpret_cast<const unsigned char*>(packed.data()), packed.size()};
-    const auto wad = channelWad(blob, WiiKey{1, 2, 3}, std::vector<unsigned char>(2560));
+    const auto wad = channelWad(blob, std::vector<unsigned char>(2560));
     CHECK(wad.ok());
     if (!wad) return;
     // header, certificates, ticket, metadata, contents: each from a multiple of 64
@@ -547,10 +624,119 @@ void test_channel() {
     const std::string all(wad->begin(), wad->end());
     CHECK(sha1Hex(all.substr(ticket + 0x140, 0x2A4 - 0x140)).starts_with("00") && sha1Hex(all.substr(metadata + 0x140, 0x1E4 + 72 - 0x140)).starts_with("00"));
     CHECK(all.substr(metadata + 0x18C, 8) == std::string("\0\1\0\1FLCN", 8) && toHex(&(*wad)[metadata + 0x1E4 + 16], 20) == sha1Hex(one));
-    CHECK(!channelWad({}, WiiKey{}, {}).ok());
-    const fs::path dir = freshFolder("keys");
-    writeFileAtomic(dir / "keys.bin", std::string(1024, 'k'));
-    CHECK(commonKeyFrom(dir / "keys.bin").error.code == "keys" && commonKeyFrom(dir / "none").error.code == "keys");
+    CHECK(toHex(&(*wad)[ticket + 0x1BF], 16) == "b79a5af8ad3ad01641c345678d9febad");  // (as make_wad.py's, which had a console's key)
+    CHECK(!channelWad({}, {}).ok());
+}
+
+// The SD cards in the PC: the program follows them, and chooses only when it is sure.
+void test_cards_followed() {
+    const fs::path dir = freshFolder("cards-followed");
+    _putenv_s("FALCON_LAUNCHER_HOME", (dir / "home").string().c_str());
+    std::mutex mutex;
+    std::vector<Card> in;
+    const auto card = [](const wchar_t* root, bool homebrew) { Card c; c.root = root, c.format = "FAT32", c.size = 32'000'000'000, c.homebrew = homebrew; return c; };
+    const auto put = [&](std::vector<Card> cards) { std::lock_guard<std::mutex> lock(mutex); in = std::move(cards); };
+    FakeHttp http;
+    {
+        App app(http, {}, {nullptr, nullptr, [&] { std::lock_guard<std::mutex> lock(mutex); return in; }});
+        const auto becomes = [&](const auto& so) {
+            for (int i = 0; i < 1000 && !so(app.state()); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            return so(app.state());
+        };
+        app.start();
+        // (drives this PC does not have: a card that is gone is let go at the next look, which is what the second check sees)
+        put({card(L"A:\\", false), card(L"B:\\", false)});
+        CHECK(becomes([](const json& s) { return s["cards"].size() == 2 && s["output"]["path"] == "" && s["card"] == ""; }));  // (two as likely: the player's choice)
+        app.handle(R"({"do":"useCard","path":"C:\\"})");  // (not one of the list)
+        CHECK(app.state()["output"]["path"] == "");
+        put({card(L"A:\\", false), card(L"B:\\", true)});
+        CHECK(becomes([](const json& s) { return s["output"]["path"] == "B:\\" && s["output"]["kind"] == "folder" && s["card"] == "B:\\"; }));
+        put({});
+        CHECK(becomes([](const json& s) { return s["cards"].empty() && s["output"]["path"] == "" && s["card"] == ""; }));
+    }
+    _putenv_s("FALCON_LAUNCHER_HOME", "");
+}
+
+// A 3DS made of two sockets: what its Homebrew Launcher and then the game are sent, with a connection that breaks off on the way.
+void test_wifi() {
+    const fs::path dir = freshFolder("wifi");
+    WSADATA winsock;
+    WSAStartup(MAKEWORD(2, 2), &winsock);
+    const auto listen = [](SOCKET& s) {
+        s = socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in a{};
+        a.sin_family = AF_INET, a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        int size = sizeof a;
+        bind(s, reinterpret_cast<sockaddr*>(&a), sizeof a), ::listen(s, 1), getsockname(s, reinterpret_cast<sockaddr*>(&a), &size);
+        return ntohs(a.sin_port);
+    };
+    const auto take = [](SOCKET s, std::size_t n) {
+        std::string got(n, 0);
+        for (std::size_t at = 0; at < n;) {
+            const int r = recv(s, got.data() + at, static_cast<int>(n - at), 0);
+            if (r <= 0) return got.substr(0, at);
+            at += static_cast<std::size_t>(r);
+        }
+        return got;
+    };
+    const auto number = [&](SOCKET s) { std::uint32_t v = 0; const std::string b = take(s, 4); std::memcpy(&v, b.data(), b.size()); return v; };
+    const auto answer = [](SOCKET s, std::uint32_t v) { send(s, reinterpret_cast<const char*>(&v), 4, 0); };
+    SOCKET launcherSocket, dataSocket;
+    N3dsLink link{"127.0.0.1", listen(launcherSocket), listen(dataSocket)};
+    std::string program(100'000, 0), data(3'000'000, 0), name, line, arrived;
+    for (std::size_t i = 0; i < program.size(); ++i) program[i] = static_cast<char>(i * i >> 5);
+    for (std::size_t i = 0; i < data.size(); ++i) data[i] = static_cast<char>(i * 31 >> 7);
+    writeFileAtomic(dir / "data", data);
+    bool unpacked = false;
+    int asked = 0;
+    std::thread console([&] {
+        const SOCKET s = accept(launcherSocket, nullptr, nullptr);
+        name = take(s, number(s));
+        const std::uint32_t size = number(s);
+        answer(s, 0);
+        std::string packed;
+        for (std::uint32_t n = 16384; n == 16384;) n = number(s), packed += take(s, n);
+        int length = 0;
+        char* plain = stbi_zlib_decode_malloc(packed.data(), static_cast<int>(packed.size()), &length);
+        unpacked = size == program.size() && plain != nullptr && std::string(plain, static_cast<std::size_t>(length)) == program;
+        std::free(plain);
+        answer(s, 0), line = take(s, number(s)), closesocket(s);
+        for (const std::size_t upTo : {std::size_t{1'000'000}, data.size(), data.size()}) {  // (breaks off, goes on, and is asked once more with all of it there)
+            const SOCKET d = accept(dataSocket, nullptr, nullptr);
+            std::string hello;
+            while (!hello.ends_with("\n")) hello += take(d, 1);
+            asked += hello == "FALCONDATA the-id 3000000\n";
+            answer(d, static_cast<std::uint32_t>(arrived.size()));
+            arrived += take(d, upTo - arrived.size());
+            if (arrived.size() == data.size()) answer(d, static_cast<std::uint32_t>(data.size()));
+            closesocket(d);
+        }
+    });
+    const std::atomic<bool> cancel{false}, stopped{true};
+    const auto sent = sendToLauncher({reinterpret_cast<const unsigned char*>(program.data()), program.size()}, "Firecrest.3dsx", {"take-data"}, link, nullptr, cancel);
+    CHECK(sent.ok() && *sent == "127.0.0.1");
+    CHECK(sendGameData(dir / "data", "the-id", link, nullptr, cancel, 10).ok() && sendGameData(dir / "data", "the-id", link, nullptr, cancel, 10).ok());
+    console.join();
+    CHECK(name == "Firecrest.3dsx" && unpacked && line == std::string("sdmc:/3ds/Firecrest.3dsx\0take-data\0", 35) && asked == 3 && arrived == data);
+    closesocket(launcherSocket), closesocket(dataSocket);
+    CHECK(sendGameData(dir / "data", "the-id", link, nullptr, cancel, 1).error.code == "network" && sendToLauncher({nullptr, 0}, "x", {}, link, nullptr, stopped).error.code == "cancelled");
+    CHECK(isAddress("192.168.1.20") && !isAddress("192.168.1") && !isAddress("my 3ds"));
+
+    // The program: the other console has cards of its own, and an address that is none is not tried.
+    _putenv_s("FALCON_LAUNCHER_HOME", (dir / "home").string().c_str());
+    FakeHttp http;
+    AppOptions options;
+    {
+        App without(http, options, {});
+        without.handle(R"({"do":"console","id":"3ds"})");
+        CHECK(without.state()["console"] == "wii");  // (a builder without the 3DS's game)
+    }
+    options.n3dsGame = {reinterpret_cast<const unsigned char*>(program.data()), program.size()};
+    App app(http, options, {});
+    app.handle(R"({"do":"console","id":"3ds"})"), app.handle(R"({"do":"way","way":"wifi","address":"my 3ds"})"), app.handle(R"({"do":"build"})"), app.wait();
+    CHECK(app.state()["console"] == "3ds" && app.state()["way"] == "wifi" && app.state()["build"]["status"] == "error" && app.state()["build"]["text"].get<std::string>().find("address") != std::string::npos);
+    _putenv_s("FALCON_LAUNCHER_HOME", "");
+    WSACleanup();
 }
 #endif
 
@@ -575,6 +761,11 @@ int live(const fs::path& card, const std::string& kindName, const std::string& w
 int main(int argc, char** argv) {
     _putenv_s("FALCON_LAUNCHER_NO_BROWSER", "1");
     if (argc > 4 && std::string(argv[1]) == "--live") return live(argv[2], argv[3], argv[4], argc > 5 ? argv[5] : "");
+    if (argc > 1 && std::string(argv[1]) == "--cards") {  // (by hand: the SD cards in this PC, and the one that would be chosen)
+        const auto cards = findCards();
+        for (const Card& c : cards) std::printf("%s (%s): %s\n", c.name().c_str(), c.format.c_str(), c.about(Console::Wii).c_str());
+        return std::printf("chosen: %d\n", bestCard(cards, Console::Wii)), 0;
+    }
     std::printf("launcher tests\n");
     test_hash_and_encoding();
     test_safe_paths_and_urls();
@@ -583,10 +774,14 @@ int main(int argc, char** argv) {
     test_game_files();
     test_animations();
     test_package();
+    test_cards();
+    test_romfs();
     test_packs();
 #ifdef _WIN32
     test_accounts();
     test_channel();
+    test_cards_followed();
+    test_wifi();
 #endif
     if (g_failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", g_failures);

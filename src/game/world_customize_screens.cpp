@@ -1,5 +1,6 @@
 #include "falcon/assets/data_packs.hpp"
 #include "falcon/game/world_customize_screens.hpp"
+#include "falcon/game/pack_browser_screen.hpp"
 
 #include "falcon/text/text_layout.hpp"
 #include "falcon/ui/gui_graphics.hpp"
@@ -17,7 +18,7 @@ namespace {
 namespace fs = std::filesystem;
 
 nlohmann::json readJson(const fs::path& file) {
-    std::ifstream in(file, std::ios::binary);
+    std::istringstream in = datapacks::open(file);
     return in ? nlohmann::json::parse(in, nullptr, false) : nlohmann::json();
 }
 fs::path dataOf(const ScreenServices& services) { return services.dataRoot / "data" / "minecraft"; }
@@ -199,10 +200,8 @@ void FlatPresetsScreen::use() {
 
 SingleBiomeScreen::SingleBiomeScreen(ScreenNavigator& navigator, ScreenServices& services, std::string now, std::function<void(const std::string&)> done)
     : PickListScreen(navigator, services, "createWorld.customize.buffet.title"), now_(std::move(now)), done_(std::move(done)) {
-    std::error_code ec;
-    for (const auto& f : fs::directory_iterator(dataOf(services) / "worldgen" / "biome", ec)) {
-        if (f.path().extension() != ".json") continue;
-        const std::string id = f.path().stem().string(), title = text("biome.minecraft." + id);
+    for (const fs::path& f : datapacks::list(dataOf(services) / "worldgen" / "biome")) {
+        const std::string id = f.stem().string(), title = text("biome.minecraft." + id);
         all_.emplace_back("minecraft:" + id, title.starts_with("biome.") ? prettyName(id) : title);
     }
     std::sort(all_.begin(), all_.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
@@ -259,6 +258,12 @@ void NewWorldPacksScreen::addOptions() {
         addBig(std::move(toggle));
         return;
     }
+    addBig(makeLink("Get More Packs", kBigWidth, [this] {
+        return std::make_unique<PackBrowserScreen>(navigator_, services_, packstore::Kind::Data, [this](const fs::path& file) {
+            if (std::find(settings_.dataPacks.begin(), settings_.dataPacks.end(), file) == settings_.dataPacks.end()) settings_.dataPacks.push_back(file);
+            relayout();
+        });
+    }));
     std::vector<fs::path> packs = settings_.dataPacks;  // (Re-Create: the old world's own)
     std::error_code ec;
     const fs::path folder = services_.gameDir / "datapacks";
@@ -268,7 +273,7 @@ void NewWorldPacksScreen::addOptions() {
     if (packs.empty()) {
 #ifdef FALCON_CONSOLE
         const int room = (panelRect().width - 60) / (secondScreen.roomy() ? 2 : 1);  // (less the borders and the scroll bar; the text is twice the size there)
-        for (const std::string& line : wrapText(font(), "No data packs yet. Put them on the card with Firecrest Builder, or in " + utf8FromPath(folder), room)) addHeader(line);
+        for (const std::string& line : wrapText(font(), "No data packs yet. Get some here, put them on the card with Firecrest Builder, or in " + utf8FromPath(folder), room)) addHeader(line);
 #else
         addHeader("Put data packs (.zip or folders) in " + utf8FromPath(folder));
 #endif

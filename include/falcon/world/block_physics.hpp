@@ -69,6 +69,7 @@ public:
         std::function<std::vector<ItemStack>(Block, int x, int y, int z, float blast)> drops;
         std::function<bool(Blast)> dropDecay;                                                     // whether that blast thins out the drops
         std::function<PhysicsPlayer()> player;
+        std::function<void(const std::function<void()>&)> eachPlayer;  // splitscreen: runs it for each of the players, who is then "the player" (none: once)
         std::function<void(float)> hurtPlayer;
         std::function<void(const Aabb&, float, const char*)> crush;  // something fell on who is in that box: how hard, and the death message's name for it
         std::function<void(int, int, int)> destroyBlock;             // Level.destroyBlock: the block there breaks, with what it drops
@@ -183,6 +184,8 @@ private:
     int snifferEgg_ = -2;  // (the same for a sniffer egg: SnifferEggBlock.tick is a scheduled tick)
     void moreRandomTicks(int x, int y, int z, Block b, const std::string& name);  // stems, kelp, vines, bamboo, ice, snow, mushrooms, amethyst, copper ...  // grass, leaves, crops, cane, farmland, saplings (random_ticks.cpp)
     void randomTicks();
+    // The players: one, or splitscreen's two.
+    [[nodiscard]] std::pair<std::array<PhysicsPlayer, 2>, int> players() const;
     [[nodiscard]] bool isFree(Block b) const;
     [[nodiscard]] bool canBurn(Block b) const;
     [[nodiscard]] bool fireCanSurvive(Block fire, int x, int y, int z, const Reader& at) const;

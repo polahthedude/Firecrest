@@ -1,5 +1,6 @@
 // D:/Projects/Falcon/tests/items tests (the others are in D:/Projects/Falcon/tests/test_items_*.cpp).
 #include "test_items_support.hpp"
+#include "falcon/ui/menu_colors.hpp"
 #include "falcon/game/container_screen.hpp"
 #include "falcon/game/crafting_screen.hpp"
 #include "falcon/platform/second_screen.hpp"
@@ -7,6 +8,41 @@
 #include "falcon/world/brewing.hpp"
 
 extern "C" unsigned char* stbi_zlib_compress(unsigned char* data, int size, int* outSize, int quality);  // (stb_image_write)
+
+// The slot pointed at is one of the list the last click made: the 3DS's first screen is drawn before the window finds it again.
+void test_slot_pointed_at() {
+    struct Navigator : ScreenNavigator {
+        void push(std::unique_ptr<Screen>) override {}
+        void pop() override {}
+        void quit() override {}
+        void playButtonClick() override {}
+        bool isShiftDown() const override { return false; }
+        UiContext& ui() override { std::abort(); }
+    } navigator;
+    struct Window : ContainerScreen {
+        CreativePickerMenu grid;
+        Window(ScreenNavigator& n, ScreenServices& s, MenuPlayer& who) : ContainerScreen(n, s, 176, 166), grid(who, 8, 4) {}
+        ContainerMenu& menu() override { return grid; }
+        std::vector<SlotView> slotViews() override { return {{&grid.slot(0), 8, 8}, {&grid.slot(1), 26, 8}}; }
+        void drawBackground(GuiGraphics&, int, int) override {}
+        void point(int x, int y) { mouseX_ = x, mouseY_ = y; }
+        [[nodiscard]] const SlotView* at() const { return hovered(); }
+        [[nodiscard]] const std::vector<SlotView>& list() const { return views_; }
+    };
+    alignas(ScreenServices) static std::byte none[sizeof(ScreenServices)];  // (letting go of a button over a window asks them nothing)
+    Inventory held;
+    MenuPlayer who;
+    who.inventory = &held;
+    Window window(navigator, *reinterpret_cast<ScreenServices*>(none), who);
+    for (int i = 0; i < 3; ++i) {
+        window.point(30, 12);
+        window.mouseReleased(30, 12, 0);
+        CHECK(window.list().size() == 2 && window.at() == &window.list()[1]);
+    }
+    window.point(100, 100);
+    window.mouseReleased(100, 100, 0);
+    CHECK(window.at() == nullptr);
+}
 
 void test_hotbar_highlight() {
     SelectedItemHighlight h;
@@ -193,6 +229,42 @@ static void test_crafting_on_second_screen() {  // everything a finger can hit i
             CHECK(a.x >= b.x + b.width || b.x >= a.x + a.width || a.y >= b.y + b.height || b.y >= a.y + a.height);
         }
     }
+}
+
+static void test_crafting_keeps_place() {  // what is pointed at stays where it was when the list is made again
+    std::vector<int> list{1, 2, 3, 4};
+    CraftingScreen::moveTo(list, 3, 1);
+    CHECK((list == std::vector<int>{1, 4, 2, 3}));
+    CraftingScreen::moveTo(list, 0, 2);
+    CHECK((list == std::vector<int>{4, 2, 1, 3}));
+    CraftingScreen::moveTo(list, 0, 99);
+    CHECK((list == std::vector<int>{2, 1, 3, 4}));
+}
+
+static void test_menu_colors() {  // the console look's colours come from a pack's container
+    Image chest{512, 512, std::vector<unsigned char>(512 * 512 * 4, 0)};  // (twice the game's size)
+    CHECK(!menuColorsOf(chest, 17).pack && menuColorsOf(chest, 17).panel == 0xFFC6C6C6u);  // (nothing on it)
+    const auto fill = [&chest](int x0, int y0, int x1, int y1, std::uint32_t c) {
+        for (int y = 2 * y0; y < 2 * y1; ++y) {
+            for (int x = 2 * x0; x < 2 * x1; ++x) {
+                unsigned char* p = &chest.rgba[static_cast<std::size_t>(y * 512 + x) * 4];
+                p[0] = static_cast<unsigned char>(c >> 16), p[1] = static_cast<unsigned char>(c >> 8), p[2] = static_cast<unsigned char>(c), p[3] = 255;
+            }
+        }
+    };
+    fill(0, 0, 176, 222, 0x000000), fill(1, 1, 175, 221, 0x222222), fill(1, 1, 173, 219, 0x666666), fill(3, 3, 173, 219, 0x4F4F4F);
+    fill(7, 17, 25, 35, 0x161616), fill(8, 18, 25, 35, 0x666666), fill(8, 18, 24, 34, 0x383838);
+    const MenuColors c = menuColorsOf(chest, 17);
+    CHECK(c.pack && c.panel == 0xFF4F4F4Fu && c.light == 0xFF666666u && c.dark == 0xFF222222u && c.edge == 0xFF000000u);
+    CHECK(c.slot == 0xFF383838u && c.slotDark == 0xFF161616u && c.slotLight == 0xFF666666u);
+    CHECK(c.ink == 0xFFAAAAAAu);  // (light words on a dark panel)
+    Image empty{20, 20, std::vector<unsigned char>(1600, 255)}, ticked = empty;
+    for (std::size_t i = 0; i < 1600; ++i) empty.rgba[i] = i % 4 == 3 ? 255 : 0x19;
+    ticked = empty;
+    for (std::size_t i = 840; i < 880; ++i) ticked.rgba[i] = 255;
+    MenuColors t = c;
+    tickColorsOf(t, empty, ticked);
+    CHECK(t.tickBox == 0xFF191919u && t.tick == 0xFFFFFFFFu);
 }
 
 void test_creative_scrolling() {
@@ -597,6 +669,15 @@ void test_item_icons_real(const std::filesystem::path& assetsRoot, const std::sh
             std::filesystem::resize_file(cut, keep);
             CHECK(!IconFile::open(cut));
         }
+        {  // packs' files over one another, as a console reads them: the upper one's picture, then the lower one's, then the game's
+            const std::filesystem::path low = folder / "low.bin", high = folder / "high.bin";
+            CHECK(writeIconFile(low, 32, {S("stone"), S("diamond_pickaxe")}, drawer, done, total, cancel).empty());
+            CHECK(writeIconFile(high, 32, {S("stone")}, drawer, done, total, cancel).empty());
+            const PackPictures both{{IconFile::open(high), IconFile::open(low)}, true};
+            CHECK(both.file("stone") == both.files[0] && both.file("diamond_pickaxe") == both.files[1] && both.file("leather_helmet") == nullptr);
+            CHECK(packIconFile("a|1|2") == packIconFile("a|1|2") && packIconFile("a|1|2") != packIconFile("a|1|3"));
+        }
+        std::filesystem::remove(folder / "low.bin"), std::filesystem::remove(folder / "high.bin");
         cancel = true;
         CHECK(writeIconFile(folder / "other.bin", 32, stacks, drawer, done, total, cancel) == "cancelled");
         CHECK(!std::filesystem::exists(folder / "other.bin"));
@@ -669,9 +750,12 @@ test_menu_click_hook();
     test_recipe_book_place();
     test_pot_and_cauldron_rules();
     test_hotbar_highlight();
+    test_slot_pointed_at();
     test_creative_logic();
     test_creative_scrolling();
     test_crafting_on_second_screen();
+    test_crafting_keeps_place();
+    test_menu_colors();
     test_creative_tab_parsing();
     test_icon_cache_key();
     if (dataDir != nullptr) test_item_registry_and_recipes_real(*dataDir);

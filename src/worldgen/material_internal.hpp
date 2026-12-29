@@ -79,7 +79,7 @@ std::atomic<std::uint64_t> g_nextSystemId{1};
 // column's preliminary surface; and over it but further from the open above and below than any of the rules' stone depths reaches (`buried`). `known` is false where something else is asked (a cave biome that the chunk may hold).
 struct DeepStep {
     std::int16_t vein = -1;  // an ore vein, or:
-    std::int16_t gate = -1;  // `block` where this condition is `when`: a gradient, in the layers where bedrock and deepslate mix
+    std::int16_t gate = -1;  // `block` where this condition is `when`: a gradient, in the layers where bedrock and deepslate mix; or a noise asked at every block (data packs)
     bool when = true;
     Block block = kNone;
     bool operator==(const DeepStep&) const = default;
@@ -87,7 +87,7 @@ struct DeepStep {
 struct DeepRule {
     bool known = false;
     std::uint8_t count = 0;
-    std::array<DeepStep, 5> steps{};
+    std::array<DeepStep, 10> steps{};  // (Terralith: two veins, six patches of other stones, a gradient)
     Block block = kNone;
     bool operator==(const DeepRule&) const = default;
 };
@@ -129,8 +129,10 @@ struct MaterialSystem::Workspace::Impl {
     struct BlockNoise {
         std::uint32_t stamp = 0;                          // the column `column` is of
         std::vector<PerlinNoise::Column> column;          // a layer each
-        std::vector<PerlinNoise::Height> heights;         // [(y - minY) * layers + layer]
-        std::vector<std::uint8_t> known;                  // [y - minY]
+        std::vector<PerlinNoise::Height> heights;         // [layer * height + y - minY]
+        int runRow = -1;                                  // the layer of kLayer blocks of the column that `run` is of
+        std::array<float, static_cast<std::size_t>(kLayer)> run{};
+        std::vector<std::array<float, 2>> boxes;          // the least and the most in each box of 4 x kLayer x 4 blocks of the chunk (the least NaN: not asked yet)
     };
     std::vector<BlockNoise> blockNoises;                  // per condition
     DeepZone deep, buried;                      // for the condPossible they were made with
@@ -205,13 +207,14 @@ struct MaterialSystem::Impl {
                     if (std::find(depths->begin(), depths->end(), ci) == depths->end()) depths->push_back(ci);
                 }
                 else if (n->kind == CondKind::Biome && !condPossible[static_cast<std::size_t>(n - conds.data())]) value = false;
+                else if (n->kind == CondKind::YAbove && !n->flagA && n->i1 == 0) value = y >= n->i0;
                 else if (n->kind == CondKind::VerticalGradient && y <= n->i0) value = true;
                 else if (n->kind == CondKind::VerticalGradient && y >= n->i1) value = false;
                 else {  // (its answer does not matter where nothing under it can give a block)
                     DeepRule inside;
                     const Flat f = flattenDeep(r.b, y, condPossible, inside, depths);
                     if (f == Flat::NoBlock && inside.count == 0) return Flat::NoBlock;
-                    if (n->kind != CondKind::VerticalGradient || f != Flat::Gives || inside.count != 0 || out.count == out.steps.size() || n - conds.data() > 32767) return Flat::Unknown;
+                    if ((n->kind != CondKind::VerticalGradient && !(n->kind == CondKind::NoiseThreshold && n->flagA)) || f != Flat::Gives || inside.count != 0 || out.count == out.steps.size() || n - conds.data() > 32767) return Flat::Unknown;
                     out.steps[out.count++] = {.gate = static_cast<std::int16_t>(n - conds.data()), .when = want, .block = inside.block};
                     return Flat::NoBlock;
                 }
@@ -272,20 +275,48 @@ struct MaterialSystem::Impl {
     // noise.get(c.x, c.y, c.z), with what is known of the column and the height.
     [[nodiscard]] float blockNoise(const NormalNoise& noise, Workspace::Impl::BlockNoise& b, const Ctx& c) const {
         const std::size_t layers = noise.layerCount();
-        if (b.known.empty()) {
+        if (b.column.empty()) {
             b.column.resize(layers);
             b.heights.resize(layers * static_cast<std::size_t>(height));
-            b.known.assign(static_cast<std::size_t>(height), 0);
+            for (std::size_t l = 0; l < layers; ++l) {
+                for (int i = 0; i < height; ++i) b.heights[l * static_cast<std::size_t>(height) + static_cast<std::size_t>(i)] = noise.layerNoise(l).height(static_cast<double>(minY + i) * noise.layerFrequency(l));
+            }
         }
         if (b.stamp != c.columnStamp) {
             noise.column(static_cast<double>(c.x), static_cast<double>(c.z), b.column.data());
             b.stamp = c.columnStamp;
+            b.runRow = -1;
         }
         if (c.y < minY || c.y >= minY + height) return noise.get(b.column.data(), static_cast<double>(c.y));
-        const auto at = static_cast<std::size_t>(c.y - minY);
-        PerlinNoise::Height* const heights = &b.heights[at * layers];
-        if (b.known[at] == 0) noise.heights(static_cast<double>(c.y), heights), b.known[at] = 1;
-        return noise.get(b.column.data(), heights);
+        // (the blocks of a layer together: who asks at one block mostly asks at the ones under it)
+        const int at = c.y - minY, row = at / kLayer, count = std::min(kLayer, height - row * kLayer);
+        if (b.runRow != row) {
+            b.runRow = row;
+            b.run.fill(0.0f);
+            for (std::size_t l = 0; l < layers; ++l) {
+                noise.layerNoise(l).addRows(b.column[l], &b.heights[l * static_cast<std::size_t>(height) + static_cast<std::size_t>(row * kLayer)], (1u << count) - 1, noise.layerAmplitude(l), b.run.data());
+            }
+        }
+        return b.run[static_cast<std::size_t>(at - row * kLayer)];
+    }
+
+    // The least and the most of such a noise in the block's box: most conditions on it are settled by that.
+    [[nodiscard]] const std::array<float, 2>& boxOf(const NormalNoise& noise, Workspace::Impl::BlockNoise& b, const Ctx& c, int y) const {
+        const int row = (y - minY) / kLayer;
+        std::array<float, 2>& box = b.boxes[static_cast<std::size_t>((c.lx >> 2) + 4 * (c.lz >> 2) + 16 * row)];
+        if (box[0] != box[0]) {
+            const int x = c.x & ~3, z = c.z & ~3, bottom = minY + row * kLayer;
+            noise.range(x, x + 3, bottom, bottom + kLayer - 1, z, z + 3, box[0], box[1]);
+        }
+        return box;
+    }
+    // Whether such a condition holds in all of the block's box (1), in none of it (-1), or it has to be asked at the block (0).
+    [[nodiscard]] int inBox(std::int32_t ci, const Ctx& c, int y) const {
+        const CondNode& n = conds[static_cast<std::size_t>(ci)];
+        if (y < minY || y >= minY + height) return 0;
+        const std::array<float, 2>& box = boxOf(*n.noise, c.ws->blockNoises[static_cast<std::size_t>(n.child < 0 ? ci : n.child)], c, y);
+        if (static_cast<double>(box[1]) < n.d0 || static_cast<double>(box[0]) > n.d1) return -1;
+        return static_cast<double>(box[0]) >= n.d0 && static_cast<double>(box[1]) <= n.d1 ? 1 : 0;
     }
 
     // The stone depth up to which such a condition holds in the column.
@@ -314,6 +345,9 @@ struct MaterialSystem::Impl {
                 return static_cast<double>(r.nextFloat()) < t;
             }
             case CondKind::NoiseThreshold: {
+                if (n.flagA) {
+                    if (const int all = inBox(ci, c, c.y); all != 0) return all > 0;
+                }
                 double v;
                 const auto keeper = static_cast<std::size_t>(n.child < 0 ? ci : n.child);  // (the sulfur caves' bands ask one noise three times a block)
                 std::uint32_t& stamp = c.ws->condStamp[keeper];

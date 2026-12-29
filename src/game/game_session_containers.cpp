@@ -1,5 +1,6 @@
 #include "falcon/assets/data_packs.hpp"
 #include "falcon/game/game_session.hpp"
+#include "falcon/platform/control_schemes.hpp"
 #include "falcon/util/log.hpp"
 #include "command_runner.hpp"
 #include "game_session_internal.hpp"
@@ -272,7 +273,7 @@ bool GameSession::useCake(int x, int y, int z) {
     if (name == "cake" && !held.isEmpty() && (held.type().name == "candle" || held.type().name.ends_with("_candle")) && registry_->get(b, "bites") == "0") {
         const auto topped = registry_->find(held.type().name + "_cake");
         if (!topped) return false;
-        addStat("used/" + held.type().name);
+        if (creative()) addStat("used/" + held.type().name);  // (creative: what goes down is counted by interact())
         if (!creative()) {
             held.shrink(1);
             if (held.isEmpty()) held = ItemStack();
@@ -1110,7 +1111,7 @@ void GameSession::finishBook(std::vector<std::string> pages, const std::optional
     const auto written = itemRegistry().find("written_book");
     if (!written) return;
     content.put("title", NbtTag::ofString(*title));
-    content.put("author", NbtTag::ofString(services_.playerName));
+    content.put("author", NbtTag::ofString(seatName()));
     content.put("generation", NbtTag::ofInteger(NbtTag::Type::Int, 0));
     content.put("resolved", NbtTag::ofBool(true));
     held.item = *written;
@@ -1657,8 +1658,34 @@ void GameSession::tickContainers() {
 }
 
 std::function<std::shared_ptr<Chunk>(int, int, worldgen::ChunkExtras&)> GameSession::withLoot(int dimension, std::function<std::shared_ptr<Chunk>(int, int, worldgen::ChunkExtras&)> make) {
-    return [inbox = lootInbox_, exits = gatewayExits_, dimension, make = std::move(make)](int x, int z, worldgen::ChunkExtras& extras) {
-        auto chunk = make(x, z, extras);
+    dims_[static_cast<std::size_t>(dimension)].bareChunk = make;
+    return [inbox = lootInbox_, exits = gatewayExits_, dimension, game = dims_[static_cast<std::size_t>(dimension)].game, make = std::move(make)](int x, int z, worldgen::ChunkExtras& extras) {
+        std::shared_ptr<Chunk> chunk;
+        LootInbox::Taken taken{dimension, {x, z}, {}, {}};
+        GameEntityContext who;
+        if (game) {
+            const std::lock_guard<std::mutex> lock(inbox->mutex);
+            who = inbox->who;
+        }
+        if (std::vector<NbtTag> held; game && (chunk = game->read(x, z, held, [&] { return make(x, z, extras); }))) {
+            std::erase_if(extras.loot, [](const auto& l) { return l.y >= 0; });  // (made for what is under an old chunk alone)
+            taken.blocksToo = true;
+            const bool theirs = !game->entitiesTaken({x, z});
+            for (const NbtTag& e : held) {
+                (void)takeOverBlockEntity(e, taken.blocks, extras);
+                if (theirs) takeOverBees(e, who, taken.entities);
+            }
+            taken.loot = std::move(extras.loot), extras.loot.clear();
+        } else {
+            chunk = make(x, z, extras);
+        }
+        if (game) {
+            takeOverEntities(game->entities(x, z), who, taken.entities);
+            if (taken.blocksToo || !taken.entities.empty()) {
+                const std::lock_guard<std::mutex> lock(inbox->mutex);
+                inbox->taken.push_back(std::move(taken));
+            }
+        }
         if (!extras.loot.empty()) {
             const std::lock_guard<std::mutex> lock(inbox->mutex);
             for (const auto& l : extras.loot) inbox->items.emplace_back(dimension, l);
@@ -1673,6 +1700,73 @@ std::function<std::shared_ptr<Chunk>(int, int, worldgen::ChunkExtras&)> GameSess
     };
 }
 
+std::shared_ptr<GameChunks> GameSession::gameChunksOf(int dimension, const worldgen::BiomeRegistry* biomes) const {
+    if (!info_.fromGame) return nullptr;
+    const std::string id = dimensionId(dimension);
+    const std::size_t colon = id.find(':');
+    const std::filesystem::path dir = savePath_.parent_path() / "dimensions" / (colon == std::string::npos ? "minecraft" : id.substr(0, colon)) / id.substr(colon == std::string::npos ? 0 : colon + 1);
+    auto chunks = std::make_shared<GameChunks>(dir, *registry_, biomes != nullptr ? worldgen::biomeNamesOf(*biomes) : std::vector<std::string>());
+    chunks->setSupport(support_);
+    return chunks;
+}
+
+// The chests, signs and the rest of chunks just read from the game's files become ours. What was built over in the meantime, or is known already, stays.
+void GameSession::takeOverGameBlocks() {
+    if (!info_.fromGame) return;
+    std::deque<LootInbox::Taken> all;
+    {
+        const std::lock_guard<std::mutex> lock(lootInbox_->mutex);
+        all.swap(lootInbox_->taken);
+        lootInbox_->who.gameTime = gameTime_;
+    }
+    const auto& game = dims_[static_cast<std::size_t>(dimension_)].game;
+    for (LootInbox::Taken& t : all) {
+        if (t.dimension != dimension_ || !game) continue;  // (of a dimension left behind: read again there)
+        takeOverGameEntities(t.chunk, std::move(t.entities));
+        if (!t.blocksToo) continue;
+        if (mobSim_) mobSim_->markPopulated(t.chunk.x, t.chunk.z);
+        if (t.blocks.all().empty() && t.loot.empty()) continue;
+        std::set<std::array<int, 3>> built;
+        edits_->forEachNear(t.chunk.x * 16 + 8, t.chunk.z * 16 + 8, 8, [&](int x, int y, int z, Block) { built.insert({x, y, z}); });
+        bool ours = false;
+        for (const auto& [pos, storage] : t.blocks.all()) {
+            if (built.contains(pos) || storages_.find(pos) != nullptr) continue;
+            storages_.ensure(pos, storage->kind) = std::move(*storage);
+            storages_.markAsWas(pos);
+            ours = true;
+            if (renderer_.level().chunk(t.chunk) != nullptr) renderer_.remeshBlock(pos[0], pos[1], pos[2]);
+        }
+        for (auto& l : t.loot)
+            if (!built.contains({l.x, l.y, l.z})) pendingLoot_.emplace_back(std::move(l), 0), ours = true;
+        if (ours) wantHeadSkins(), nearBlocksAt_ = 0;
+        game->take(t.chunk);
+    }
+}
+
+GameEntityContext GameSession::entityContext() const {
+    return {gameTime_, uuidInts(info_.fromGame ? gamePlayer(savePath_.parent_path(), info_, services_.playerUuid) : std::string())};
+}
+
+// What stands, lies and hangs in a chunk of the game's own is ours from here on.
+void GameSession::takeOverGameEntities(ChunkPos chunk, GameEntities&& entities) {
+    const auto& game = dims_[static_cast<std::size_t>(dimension_)].game;
+    if (!game || entities.empty() || game->entitiesTaken(chunk)) return;
+    if (mobSim_) (void)mobSim_->loadList(entities.mobs);
+    for (ItemEntity& e : entities.items) placeKept(std::move(e));
+    if (!entities.orbs.items.empty()) orbs_.fromNbt(entities.orbs);
+    for (NbtTag* list : {&entities.frames, &entities.paintings})
+        for (NbtTag& t : list->items) t.put("dimension", NbtTag::ofInteger(NbtTag::Type::Int, dimension_));
+    for (NbtTag& t : entities.paintings.items) {  // (its size is the variant's)
+        const std::string id = t.getString("asset", "kebab");
+        const auto v = paintingVariant(id);
+        if (v) t.put("width", NbtTag::ofInteger(NbtTag::Type::Int, v->width)).put("height", NbtTag::ofInteger(NbtTag::Type::Int, v->height)).put("asset", NbtTag::ofString(v->asset));
+        if (!v || v->asset != id) t.put("variant", NbtTag::ofString(id));
+    }
+    framesFromNbt(entities.frames), paintingsFromNbt(entities.paintings);
+    for (auto& l : entities.loot) pendingLoot_.emplace_back(std::move(l), 0);
+    game->takeEntities(chunk);
+}
+
 void GameSession::fillGeneratedLoot(bool mayWait) {
     {
         const std::lock_guard<std::mutex> lock(lootInbox_->mutex);
@@ -1685,7 +1779,19 @@ void GameSession::fillGeneratedLoot(bool mayWait) {
     const Level& level = renderer_.level();
     std::erase_if(pendingLoot_, [&](std::pair<worldgen::ChunkExtras::Loot, int>& p) {
         const auto& l = p.first;
-        if (level.chunk(ChunkPos{chunkOf(l.x), chunkOf(l.z)}) == nullptr) return ++p.second > 1200;  // (not in yet; a minute and it is given up)
+        if (level.chunk(ChunkPos{chunkOf(l.x), chunkOf(l.z)}) == nullptr) {  // (not in yet; a minute and it is given up)
+            if (++p.second <= 1200) return false;
+            if (const auto& game = dims_[static_cast<std::size_t>(dimension_)].game) game->giveBack({chunkOf(l.x), chunkOf(l.z)});
+            return true;
+        }
+        const struct AsWas {  // (what it gets here came with the world)
+            BlockStorages& in;
+            std::array<int, 3> at;
+            bool there;
+            ~AsWas() {
+                if (!there) in.markAsWas(at);
+            }
+        } asWas{storages_, {l.x, l.y, l.z}, storages_.find({l.x, l.y, l.z}) != nullptr};
         if (l.entity) {
             spawnStructureEntity(*l.entity, l.x, l.y, l.z);
             return true;
@@ -2061,7 +2167,8 @@ void GameSession::tickHoppers() {
         }
         if (openCartId_ != 0) {  // (ContainerEntity.isChestVehicleStillValid: the cart is there and within 8 blocks)
             const Mob* cart = mobSim_->find(openCartId_);
-            const double dx = cart != nullptr ? cart->x - player_.x : 0.0, dy = cart != nullptr ? cart->y - player_.y : 0.0, dz = cart != nullptr ? cart->z - player_.z : 0.0;
+            const Player& by = joined_ && secondPad.menu ? *otherPlayer() : player_;  // (whose window it is)
+            const double dx = cart != nullptr ? cart->x - by.x : 0.0, dy = cart != nullptr ? cart->y - by.y : 0.0, dz = cart != nullptr ? cart->z - by.z : 0.0;
             if (cart == nullptr || cart->dead() || dx * dx + dy * dy + dz * dz > 64.0) containerCloseRequested_ = true;
         }
     }

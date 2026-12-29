@@ -1,4 +1,6 @@
 #include "falcon/resource_reloader.hpp"
+
+#include "falcon/ui/menu_colors.hpp"
 #include "falcon/util/console.hpp"
 #include "falcon/util/log.hpp"
 
@@ -47,7 +49,6 @@ void runParallel(std::vector<std::function<void()>>& tasks, unsigned maxThreads)
 // thread turns them into GL objects (the "staged" parts) and finally swaps them in.
 struct ResourceReloader::Job {
     std::uint64_t id = 0;
-    std::vector<std::string> ids;
     std::string languageCode;
     ResourceManager::PackList packs;
     std::unique_ptr<ResourceManager> next;  // the resource view this job was prepared against
@@ -56,11 +57,13 @@ struct ResourceReloader::Job {
         std::string key;
         std::optional<Image> image;
         std::optional<Texture2D> staged;
+        bool noRoom = false;  // no memory for it: the old one stays, and it is asked for again
     };
     struct PreparedSprite {
         std::string key;
         std::optional<SpriteData> data;
         std::optional<Texture2D> staged;
+        bool noRoom = false;
     };
     std::vector<PreparedTexture> textures;
     std::vector<PreparedSprite> sprites;
@@ -70,6 +73,10 @@ struct ResourceReloader::Job {
     std::optional<SplashManager> splashes;
     std::array<std::optional<Image>, 6> faces;
     bool hasFaces = false;
+    std::array<bool, 6> faceNoRoom{};
+    bool panoramaNoRoom = false;
+    bool fontNoRoom = false, languageNoRoom = false, soundsNoRoom = false, splashesNoRoom = false;
+    int again = 0;
 
     // main-thread staging state
     std::size_t textureAt = 0;
@@ -140,7 +147,6 @@ void ResourceReloader::request(const std::vector<std::string>& packIds, const st
     request.id = ++nextId_;
     request.language = wantedLanguage;
     request.previousLanguage = appliedLanguage_;
-    request.ids = std::move(ids);
     request.packs = std::move(packs);
     request.textureKeys = targets_.textures.keys();
     request.spriteKeys = targets_.sprites.keys();
@@ -163,7 +169,15 @@ void ResourceReloader::workerLoop() {
             request = std::move(*pending_);
             pending_.reset();
         }
-        auto job = prepare(request);
+        std::unique_ptr<Job> job;
+        for (int tries = 0; !job && tries < 20; ++tries) {
+            try {
+                job = prepare(request);
+                break;
+            } catch (const std::bad_alloc&) {  // (no room for so much as the lists: a moment later, when the chunks being made are done)
+                std::this_thread::sleep_for(std::chrono::milliseconds(250));
+            }
+        }
         if (!job) continue;  // superseded while loading
         std::lock_guard<std::mutex> lock(mutex_);
         ready_ = std::move(job);
@@ -173,10 +187,11 @@ void ResourceReloader::workerLoop() {
 std::unique_ptr<ResourceReloader::Job> ResourceReloader::prepare(const Request& request) {
     auto job = std::make_unique<Job>();
     job->id = request.id;
-    job->ids = request.ids;
     job->languageCode = request.language;
     job->packs = request.packs;
     job->requestedAt = request.requestedAt;
+    job->again = request.again;
+    const bool again = request.again > 0;
     job->next = std::make_unique<ResourceManager>(targets_.resources.withPacks(request.packs));
 
     const ResourceManager& live = targets_.resources;
@@ -186,29 +201,24 @@ std::unique_ptr<ResourceReloader::Job> ResourceReloader::prepare(const Request& 
 
     // Work out what changes, preparing a slot for each; the heavy ones go first.
     std::vector<std::function<void()>> tasks;
-    const auto guarded = [&](std::function<void()> body) {
-        return [&superseded, body = std::move(body)] {
+    const auto guarded = [&](std::function<void()> body, bool* noRoom = nullptr) {
+        return [&superseded, noRoom, body = std::move(body)] {
             if (superseded()) return;
+            (void)decodeFoundNoRoom();
+            bool full = false;
             try {
                 body();
+            } catch (const std::bad_alloc&) {
+                full = true;
             } catch (const std::exception& e) {
                 falcon::log::line("reload: %s\n", e.what());
             }
+            if (noRoom != nullptr && (decodeFoundNoRoom() || full)) *noRoom = true;
         };
     };
 
-    // Panorama: if any face changes, all six are needed to build the new cube map.
-    for (unsigned face = 0; face < 6; ++face) {
-        if (changed(PanoramaRenderer::faceLocation(face))) job->hasFaces = true;
-    }
-    if (job->hasFaces) {
-        for (unsigned face = 0; face < 6; ++face) {
-            tasks.push_back(guarded([&, face] { job->faces[face] = PanoramaRenderer::decodeFace(next, face); }));
-        }
-    }
-
-    // The font is cheap to rebuild and a pack may change its definition or any of its pictures.
-    tasks.push_back(guarded([&] { job->fontData = Font::prepare(next, kFontName); }));
+    // The font, where its definitions or any of its pictures come from somewhere else now.
+    if (request.font || (!again && Font::changed(live, next, kFontName))) tasks.push_back(guarded([&] { job->fontData = Font::prepare(next, kFontName); }, &job->fontNoRoom));
 
     // English is always read, and the selected language on top of it: reload when either file
     // comes from somewhere else now, or when another language was picked.
@@ -221,33 +231,44 @@ std::unique_ptr<ResourceReloader::Job> ResourceReloader::prepare(const Request& 
                 if (ns != "minecraft") { who.push_back(pack.get()); break; }
         return who;
     };
-    if (request.language != request.previousLanguage || changed(langLoc("en_us")) || changed(langLoc(request.language)) || ownWords(next) != ownWords(live)) {
-        tasks.push_back(guarded([&] { job->language = Language::load(next, request.language); }));
+    if (request.words || request.language != request.previousLanguage || changed(langLoc("en_us")) || changed(langLoc(request.language)) || ownWords(next) != ownWords(live)) {
+        tasks.push_back(guarded([&] { job->language = Language::load(next, request.language); }, &job->languageNoRoom));
     }
-    if (changed(ResourceLocation("minecraft", "sounds.json"))) {
-        tasks.push_back(guarded([&] { job->sounds = SoundRegistry::load(next); }));
+    if (request.sounds || changed(ResourceLocation("minecraft", "sounds.json"))) {
+        tasks.push_back(guarded([&] { job->sounds = SoundRegistry::load(next); }, &job->soundsNoRoom));
     }
-    if (changed(ResourceLocation("minecraft", "texts/splashes.txt"))) {
-        tasks.push_back(guarded([&] { job->splashes = SplashManager(next); }));
+    if (request.splashes || changed(ResourceLocation("minecraft", "texts/splashes.txt"))) {
+        tasks.push_back(guarded([&] { job->splashes = SplashManager(next); }, &job->splashesNoRoom));
+    }
+
+    // Panorama: if any face changes, all six are needed to build the new cube map. (After the words: those want the largest pieces of memory.)
+    for (unsigned face = 0; face < 6; ++face) {
+        if (changed(PanoramaRenderer::faceLocation(face))) job->hasFaces = true;
+    }
+    job->hasFaces = job->hasFaces || request.panorama;
+    if (job->hasFaces) {
+        for (unsigned face = 0; face < 6; ++face) {
+            tasks.push_back(guarded([&, face] { job->faces[face] = PanoramaRenderer::decodeFace(next, face); }, &job->faceNoRoom[face]));
+        }
     }
 
     // Textures and sprites that were loaded so far (anything loaded later comes from the new
     // packs by itself once they are live).
     job->textures.reserve(request.textureKeys.size());
-    for (const std::string& key : request.textureKeys) job->textures.push_back({key, std::nullopt, std::nullopt});
+    for (const std::string& key : request.textureKeys) job->textures.push_back({key, std::nullopt, std::nullopt, false});
     for (auto& texture : job->textures) {
         const bool badge = targets_.cppEditionBadge && texture.key == kEditionTexturePath;
-        if (!changed(TextureManager::locationOf(texture.key))) continue;
+        if (!again && !changed(TextureManager::locationOf(texture.key))) continue;
         tasks.push_back(guarded([&texture, &next, badge] {
             if (badge) texture.image = buildEditionBadge(next);
             if (!texture.image) texture.image = TextureManager::decode(next, texture.key);
-        }));
+        }, &texture.noRoom));
     }
     job->sprites.reserve(request.spriteKeys.size());
-    for (const std::string& key : request.spriteKeys) job->sprites.push_back({key, std::nullopt, std::nullopt});
+    for (const std::string& key : request.spriteKeys) job->sprites.push_back({key, std::nullopt, std::nullopt, false});
     for (auto& sprite : job->sprites) {
-        if (!changed(SpriteManager::pngOf(sprite.key)) && !changed(SpriteManager::mcmetaOf(sprite.key))) continue;
-        tasks.push_back(guarded([&sprite, &next] { sprite.data = SpriteManager::decode(next, sprite.key); }));
+        if (!again && !changed(SpriteManager::pngOf(sprite.key)) && !changed(SpriteManager::mcmetaOf(sprite.key))) continue;
+        tasks.push_back(guarded([&sprite, &next] { sprite.data = SpriteManager::decode(next, sprite.key); }, &sprite.noRoom));
     }
 
 #ifdef FALCON_CONSOLE
@@ -296,8 +317,47 @@ bool ResourceReloader::update() {
     falcon::log::line("resource packs applied: %d file(s) reloaded; background %.1f ms, "
                 "main thread %.1f ms in total (longest single frame %.1f ms)\n",
                 stats_.resources, stats_.prepareMs, stats_.uploadMs, stats_.worstFrameMs);
+    askAgain(*active_);
     active_.reset();
     return true;
+}
+
+// The pictures and words there was no memory for: once more, now that the old ones are let go; three times at most.
+void ResourceReloader::askAgain(const Job& job) {
+    Request request;
+    for (const auto& texture : job.textures)
+        if (texture.noRoom) request.textureKeys.push_back(texture.key);
+    for (const auto& sprite : job.sprites)
+        if (sprite.noRoom) request.spriteKeys.push_back(sprite.key);
+    request.font = job.fontNoRoom, request.words = job.languageNoRoom, request.sounds = job.soundsNoRoom, request.splashes = job.splashesNoRoom, request.panorama = job.panoramaNoRoom;
+    const std::size_t left = request.textureKeys.size() + request.spriteKeys.size() + request.font + request.words + request.sounds + request.splashes + request.panorama;
+    if (left == 0) return;
+    falcon::log::line("reload: no memory for %zu file(s)%s\n", left, job.again < 3 ? ", asked for again" : ": the old ones stay");
+    if (job.again >= 3) {
+        owed_ = std::make_unique<Request>(std::move(request));
+        return;
+    }
+    owed_.reset();
+    ask(std::move(request), job.again + 1);
+}
+
+void ResourceReloader::askOwed() {
+    if (owed_ && !busy()) ask(std::move(*std::exchange(owed_, nullptr)), 1);
+}
+
+void ResourceReloader::ask(Request request, int again) {  // (the packs are live by now)
+    request.id = ++nextId_;
+    request.again = again;
+    request.language = latestLanguage_;
+    request.previousLanguage = appliedLanguage_;
+    request.packs = targets_.resources.packs();
+    request.requestedAt = Clock::now();
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        latestId_ = request.id;
+        pending_ = std::move(request);
+    }
+    wake_.notify_one();
 }
 
 bool ResourceReloader::stage(Job& job) {
@@ -307,23 +367,38 @@ bool ResourceReloader::stage(Job& job) {
     while (job.textureAt < job.textures.size()) {
         auto& texture = job.textures[job.textureAt++];
         if (!texture.image) continue;
-        texture.staged.emplace(*texture.image, FilterMode::Nearest);
+        try {
+            texture.staged.emplace(*texture.image, FilterMode::Nearest);
+        } catch (const std::bad_alloc&) {
+            texture.noRoom = true;
+        }
         texture.image.reset();
         if (outOfTime()) return false;
     }
     while (job.spriteAt < job.sprites.size()) {
         auto& sprite = job.sprites[job.spriteAt++];
         if (!sprite.data) continue;
-        sprite.staged.emplace(sprite.data->image, FilterMode::Nearest);
+        try {
+            sprite.staged.emplace(sprite.data->image, FilterMode::Nearest);
+        } catch (const std::bad_alloc&) {
+            sprite.noRoom = true;
+        }
         sprite.data->image = Image{};
         if (outOfTime()) return false;
     }
     if (job.fontData && !job.font) {
-        job.font.emplace(Font::fromData(std::move(*job.fontData)));
+        try {
+            job.font.emplace(Font::fromData(std::move(*job.fontData)));
+        } catch (const std::bad_alloc&) {
+            job.fontNoRoom = true;
+        }
         job.fontData.reset();
         if (outOfTime()) return false;
     }
-    if (job.hasFaces) {
+    if (job.hasFaces) try {
+        for (const bool none : job.faceNoRoom) {
+            if (none) throw std::bad_alloc();  // (all six or none)
+        }
         if (!job.cubeAllocated) {
             job.cube.allocate(FilterMode::Linear);
             job.cubeAllocated = true;
@@ -335,6 +410,9 @@ bool ResourceReloader::stage(Job& job) {
             face.reset();
             if (outOfTime()) return false;
         }
+    } catch (const std::bad_alloc&) {  // (the old panorama stays)
+        job.hasFaces = false, job.panoramaNoRoom = true;
+        for (auto& face : job.faces) face.reset();
     }
     return true;
 }
@@ -352,12 +430,16 @@ void ResourceReloader::commit(Job& job) {
                                           next.providers(TextureManager::locationOf(key))) {
             continue;
         }
-        const bool badge = targets_.cppEditionBadge && key == kEditionTexturePath;
-        std::optional<Image> image = badge ? buildEditionBadge(next) : std::nullopt;
-        if (!image) image = TextureManager::decode(next, key);
-        if (!image) continue;
-        Texture2D fresh(*image, FilterMode::Nearest);
-        targets_.textures.replace(key, fresh);
+        try {
+            const bool badge = targets_.cppEditionBadge && key == kEditionTexturePath;
+            std::optional<Image> image = badge ? buildEditionBadge(next) : std::nullopt;
+            if (!image) image = TextureManager::decode(next, key);
+            if (!image) continue;
+            Texture2D fresh(*image, FilterMode::Nearest);
+            targets_.textures.replace(key, fresh);
+        } catch (const std::bad_alloc&) {  // (the rest of the switch has to happen all the same)
+            job.textures.push_back({key, std::nullopt, std::nullopt, true});
+        }
     }
     prepared.clear();
     for (const auto& sprite : job.sprites) prepared.insert(sprite.key);
@@ -367,10 +449,14 @@ void ResourceReloader::commit(Job& job) {
              live.providers(SpriteManager::mcmetaOf(key)) == next.providers(SpriteManager::mcmetaOf(key)))) {
             continue;
         }
-        auto data = SpriteManager::decode(next, key);
-        if (!data) continue;
-        Texture2D fresh(data->image, FilterMode::Nearest);
-        targets_.sprites.replace(key, fresh, data->scaling);
+        try {
+            auto data = SpriteManager::decode(next, key);
+            if (!data) continue;
+            Texture2D fresh(data->image, FilterMode::Nearest);
+            targets_.sprites.replace(key, fresh, data->scaling);
+        } catch (const std::bad_alloc&) {
+            job.sprites.push_back({key, std::nullopt, std::nullopt, true});
+        }
     }
 
     // Sounds compare the old and new packs, so they go before the switch.
@@ -378,6 +464,7 @@ void ResourceReloader::commit(Job& job) {
 
     // The switch: everything below happens between two frames.
     live.setPacks(job.packs);
+    menuColors = menuColorsFrom(live);
     for (auto& texture : job.textures) {
         if (texture.staged) targets_.textures.replace(texture.key, *texture.staged);
     }

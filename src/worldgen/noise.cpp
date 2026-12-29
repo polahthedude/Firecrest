@@ -121,6 +121,62 @@ float PerlinNoise::get(const Column& c, const Height& h) const {
 
 float PerlinNoise::get(double x, double y, double z) const { return get(column(x, z), height(y)); }
 
+void PerlinNoise::range(const double (&x)[2], const double (&y)[2], const double (&z)[2], float& lo, float& hi) const {
+    struct Part {  // the box in one cell of an axis: the distances to the cell's near side, and they smoothed
+        std::uint32_t cell;
+        float from, to, sFrom, sTo;
+    };
+    Part parts[3][2];
+    int count[3];
+    const double* const ends[3] = {x, y, z};
+    const double offsets[3] = {ox_, oy_, oz_};
+    for (int axis = 0; axis < 3; ++axis) {
+        const double from = wrapCoord(ends[axis][0]) + offsets[axis], to = from + (ends[axis][1] - ends[axis][0]);
+        const std::int32_t first = javaFloor(from), last = javaFloor(to);
+        count[axis] = last - first + 1;
+        if (count[axis] < 1 || count[axis] > 2) return void((lo = -kMost, hi = kMost));
+        for (int i = 0; i < count[axis]; ++i) {
+            Part& part = parts[axis][i];
+            part.cell = static_cast<std::uint32_t>(first + i);
+            part.from = i == 0 ? static_cast<float>(from - first) : 0.0f, part.to = i + 1 == count[axis] ? static_cast<float>(to - last) : 1.0f;
+            part.sFrom = smoothstep(part.from), part.sTo = smoothstep(part.to);
+        }
+    }
+    lo = kMost, hi = -kMost;
+    for (int k = 0; k < count[2]; ++k) {
+        for (int j = 0; j < count[1]; ++j) {
+            for (int i = 0; i < count[0]; ++i) {
+                const Part &px = parts[0][i], &py = parts[1][j], &pz = parts[2][k];
+                float low[8], high[8];
+                for (std::uint32_t corner = 0; corner < 8; ++corner) {
+                    const std::uint32_t dx = corner & 1u, dy = corner >> 1 & 1u, dz = corner >> 2;
+                    const std::uint32_t at = perm_[(perm_[(perm_[(px.cell + dx) & 255u] + py.cell + dy) & 255u] + pz.cell + dz) & 255u] & 15u;
+                    const float* const grad = kGrad[at];
+                    const float near[3] = {px.from - static_cast<float>(dx), py.from - static_cast<float>(dy), pz.from - static_cast<float>(dz)};
+                    const float far[3] = {px.to - static_cast<float>(dx), py.to - static_cast<float>(dy), pz.to - static_cast<float>(dz)};
+                    float l = 0.0f, h = 0.0f;
+                    for (int axis = 0; axis < 3; ++axis) {
+                        if (grad[axis] > 0.0f) l += near[axis], h += far[axis];
+                        else if (grad[axis] < 0.0f) l -= far[axis], h -= near[axis];
+                    }
+                    low[corner] = l, high[corner] = h;
+                }
+                // Between two values by a weight from one end to the other: the least at an end of the weight, from the two least; the most alike.
+                const auto blend = [&](const Part& by, int from, int to) {
+                    const float a = low[from] + (low[to] - low[from]) * by.sFrom, b = low[from] + (low[to] - low[from]) * by.sTo;
+                    const float c = high[from] + (high[to] - high[from]) * by.sFrom, d = high[from] + (high[to] - high[from]) * by.sTo;
+                    low[from] = a < b ? a : b, high[from] = c > d ? c : d;
+                };
+                for (int c = 0; c < 8; c += 2) blend(px, c, c + 1);
+                blend(py, 0, 2), blend(py, 4, 6);
+                blend(pz, 0, 4);
+                if (low[0] < lo) lo = low[0];
+                if (high[0] > hi) hi = high[0];
+            }
+        }
+    }
+}
+
 namespace {
 // kPick split for addRows: the place of what does not hang on y (12: nothing, 0), twice, and which of the corner's distances up and down goes on top (4: none).
 struct RowPick {
@@ -445,6 +501,20 @@ void NormalNoise::column(double x, double z, PerlinNoise::Column* out) const {
 
 void NormalNoise::heights(double y, PerlinNoise::Height* out) const {
     for (const Layer& l : layers_) *out++ = l.noise.height(y * l.frequency);
+}
+
+void NormalNoise::range(double x0, double x1, double y0, double y1, double z0, double z1, float& lo, float& hi) const {
+    lo = hi = -2.0e-5f * bound(), hi = -hi;  // (room for rounding, here and in get())
+    if (x1 < x0) std::swap(x0, x1);
+    if (y1 < y0) std::swap(y0, y1);
+    if (z1 < z0) std::swap(z0, z1);
+    for (const Layer& l : layers_) {
+        const double x[2] = {x0 * l.frequency, x1 * l.frequency}, y[2] = {y0 * l.frequency, y1 * l.frequency}, z[2] = {z0 * l.frequency, z1 * l.frequency};
+        float least, most;
+        l.noise.range(x, y, z, least, most);
+        least *= l.amplitude, most *= l.amplitude;
+        lo += least < most ? least : most, hi += least < most ? most : least;
+    }
 }
 
 float NormalNoise::get(const PerlinNoise::Column* c, const PerlinNoise::Height* h) const {

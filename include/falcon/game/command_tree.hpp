@@ -22,6 +22,7 @@ struct CommandNode {
     std::vector<std::string> redirect;                 // the path of the node whose children follow this one ("execute")
     bool redirectsToRoot = false;                      // "execute ... run": a whole command follows (the export leaves that redirect out)
     std::vector<std::unique_ptr<CommandNode>> children;
+    const CommandNode* after = nullptr;                // the node whose children come after this one (CommandTree::continuation; worked out when the tree is read)
 
     [[nodiscard]] bool isArgument() const { return kind == Kind::Argument; }
     [[nodiscard]] std::string usageText() const { return kind == Kind::Argument ? "<" + name + ">" : name; }
@@ -42,6 +43,7 @@ public:
     [[nodiscard]] const CommandNode& continuation(const CommandNode& node) const;
 
 private:
+    [[nodiscard]] const CommandNode& find(const CommandNode& node) const;
     CommandNode root_;
 };
 
@@ -54,6 +56,7 @@ struct CommandContext {
     // What the world has made of its own: "objective", "team", "holder", "bossbar", "stopwatch", "storage", "function", "datapack".
     std::function<std::vector<std::string>(const std::string& kind)> live;
     bool singleplayer = false;  // the commands only a server has (/ban, /stop ...) are not there
+    bool upToRun = false;       // the command after a "run" is not read: a function's line, whose /execute mostly ends before it (it is read once it is run)
 };
 
 struct CommandPart {

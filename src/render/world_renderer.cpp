@@ -1011,8 +1011,10 @@ void WorldRenderer::moveSection(GpuSection& s, std::uint16_t page, std::uint32_t
 }
 
 int WorldRenderer::distanceTo(const SectionKey& k) const {
-    const int dx = k.x - playerChunkX_.load(), dy = k.y - cameraSection_, dz = k.z - playerChunkZ_.load();
-    return dx * dx + dy * dy + dz * dz;
+    const int dx = k.x - playerChunkX_.load(), dy = k.y - cameraSection_, dz = k.z - playerChunkZ_.load(), d = dx * dx + dy * dy + dz * dz;
+    if (!second_) return d;
+    const int ex = k.x - secondChunkX_.load(), ey = k.y - secondSection_, ez = k.z - secondChunkZ_.load();
+    return std::min(d, ex * ex + ey * ey + ez * ez);
 }
 
 // Not drawn any more; meshed again when there is room (deferred_).
@@ -1050,12 +1052,74 @@ bool WorldRenderer::neighborsLoaded(ChunkPos pos) const {
 // goes first whatever the direction. (The game makes them by distance alone: its server cannot see the camera. Order changes only
 // when a chunk appears; what it holds is the same.)
 float WorldRenderer::chunkScore(int chunkX, int chunkZ) const {
-    const int dx = chunkX - playerChunkX_.load();
-    const int dz = chunkZ - playerChunkZ_.load();
-    const float d2 = static_cast<float>(dx * dx + dz * dz);
-    if (d2 <= 2.0f || (focusX_ == 0.0f && focusZ_ == 0.0f)) return d2;
-    const float along = (static_cast<float>(dx) * focusX_ + static_cast<float>(dz) * focusZ_) / std::sqrt(d2);  // cos of the angle, -1..1
-    return d2 * (2.0f - along);
+    const auto score = [&](int fromX, int fromZ, float focusX, float focusZ) {
+        const int dx = chunkX - fromX, dz = chunkZ - fromZ;
+        const float d2 = static_cast<float>(dx * dx + dz * dz);
+        if (d2 <= 2.0f || (focusX == 0.0f && focusZ == 0.0f)) return d2;
+        const float along = (static_cast<float>(dx) * focusX + static_cast<float>(dz) * focusZ) / std::sqrt(d2);  // cos of the angle, -1..1
+        return d2 * (2.0f - along);
+    };
+    const float first = score(playerChunkX_.load(), playerChunkZ_.load(), focusX_, focusZ_);
+    if (!second_) return first;
+    const float yaw = secondCamera_.look.yaw * 0.017453292f;  // (the second camera walks where it looks)
+    return std::min(first, score(secondChunkX_.load(), secondChunkZ_.load(), -std::sin(yaw), std::cos(yaw)));
+}
+
+// The grid with two places a column (gridColumn), what it knew of the loaded chunks carried over.
+// ponytail: it stays so until the world is closed: a chunk let go of later would wipe the place of one that is still there.
+bool WorldRenderer::splitGrid() try {
+    const std::size_t columns = static_cast<std::size_t>(gridSize_) * static_cast<std::size_t>(gridSize_) * 2, cells = columns * kSectionCount;
+    std::vector<ChunkPos> owner(columns, ChunkPos{1 << 28, 1 << 28});
+    std::vector<const GpuSection*> section(cells, nullptr);
+    std::vector<std::uint64_t> visibility(cells, kVisibilityOpen);
+    std::vector<std::uint32_t> stamp(cells, 0), reach(gridReach_.empty() ? 0 : cells, 0);
+    for (const auto& [pos, chunk] : level_.chunks()) {
+        const std::size_t from = plainColumn(pos.x, pos.z) * kSectionCount, to = from * 2;
+        owner[to / kSectionCount] = pos;
+        for (std::size_t y = 0; y < kSectionCount; ++y) {
+            section[to + y] = gridSection_[from + y], visibility[to + y] = gridVisibility_[from + y];
+            if (!reach.empty()) reach[to + y] = gridReach_[from + y];
+        }
+    }
+    gridOwner_.swap(owner), gridSection_.swap(section), gridVisibility_.swap(visibility), gridStamp_.swap(stamp), gridReach_.swap(reach);
+    gridIncoming_ = {}, gridTravelled_ = {};  // (made again by the next walk)
+    split_ = true;
+    return true;
+} catch (const std::bad_alloc&) {
+    return false;
+}
+
+bool WorldRenderer::setSecondCamera(const Camera& camera) {
+    if (!split_ && !splitGrid()) return false;
+    secondCamera_ = camera;
+    secondChunkX_ = chunkOf(static_cast<int>(std::floor(camera.x)));
+    secondChunkZ_ = chunkOf(static_cast<int>(std::floor(camera.z)));
+    secondSection_ = std::clamp(sectionOf(static_cast<int>(std::floor(camera.y))), 0, kSectionCount - 1);
+    second_ = true;
+    return true;
+}
+
+void WorldRenderer::clearSecondCamera() {
+    if (!second_) return;
+    second_ = false;
+    lastChunkX_ = 1 << 30;  // (the next update() lets go of what was round it)
+}
+
+std::size_t WorldRenderer::takeGridColumn(std::size_t first, ChunkPos pos) {
+    const auto away = [this](ChunkPos p) {
+        const auto [dx, dz] = fromNearest(p.x, p.z);
+        return static_cast<long long>(dx) * dx + static_cast<long long>(dz) * dz;
+    };
+    const std::size_t column = away(gridOwner_[first]) >= away(gridOwner_[first + 1]) ? first : first + 1;
+    gridOwner_[column] = pos;
+    const std::size_t from = column * kSectionCount;
+    for (std::size_t cell = from; cell < from + kSectionCount; ++cell) {
+        gridSection_[cell] = nullptr;
+        gridVisibility_[cell] = kVisibilityOpen;
+        gridStamp_[cell] = 0;
+        if (!gridReach_.empty()) gridReach_[cell] = 0;
+    }
+    return column;
 }
 
 // The focus: the look on the ground plus the walk, both as unit vectors (walking backwards looks one way and goes the other: half each).
@@ -1108,8 +1172,7 @@ void WorldRenderer::requestChunk(ChunkPos pos, float priority) {
 std::function<void()> WorldRenderer::chunkJob(ChunkPos pos) {
     return [this, pos] {
         std::shared_ptr<Chunk> chunk;
-        const int dx = pos.x - playerChunkX_.load();
-        const int dz = pos.z - playerChunkZ_.load();
+        const auto [dx, dz] = fromNearest(pos.x, pos.z);
         const int far = wantedRadius_.load() + 3;
         if (dx * dx + dz * dz <= far * far || inZoom(pos, true)) try {  // else: the player moved on
             if (std::shared_ptr<Chunk> cached = chunkCache_.take(pos)) {
@@ -1128,15 +1191,23 @@ std::function<void()> WorldRenderer::chunkJob(ChunkPos pos) {
                     else if (decorator_) decorator_->decorate(*chunk, pos.x, pos.z, extras);
                     addStageTime(kStageDecorate, started);
                 }
-                auto grid = std::make_shared<BiomeGrid>();
-                std::copy(extras.biomes.ids.begin(), extras.biomes.ids.end(), grid->ids.begin());
-                chunk->biomes = std::move(grid);
+                if (!chunk->biomes) {  // (one from the game's own files has them)
+                    auto grid = std::make_shared<BiomeGrid>();
+                    std::copy(extras.biomes.ids.begin(), extras.biomes.ids.end(), grid->ids.begin());
+                    chunk->biomes = std::move(grid);
+                }
+            } else if (makeChunk_) {  // (a flat land with something of its own to it: the game's files, a pack's dimension)
+                worldgen::ChunkExtras extras;
+                chunk = makeChunk_(pos.x, pos.z, extras);
             } else {
                 chunk = generator_.generate(pos.x, pos.z);
             }
             if (edits_ && chunk) edits_->applyTo(pos, *chunk);  // what the player changed here comes back (a chunk from the cache has it already)
         } catch (const std::bad_alloc&) {
             chunk = nullptr;  // (out of memory, the Wii: dropped, so it is asked for again later instead of the loading stopping there)
+        } catch (const std::exception& e) {  // (nothing else catches it: on the Wii the thread was lost with it, and no chunk was made any more)
+            falcon::log::line("chunk %d %d could not be made: %s\n", pos.x, pos.z, e.what());
+            chunk = nullptr;
         }
         deliver(chunkResults_, ChunkResult{pos, std::move(chunk)});
         --generating_;
@@ -1217,8 +1288,7 @@ void WorldRenderer::requestLightJob(ChunkPos pos, std::uint32_t stamp, float bia
 }
 
 bool WorldRenderer::leafLodFor(const SectionKey& key) const {
-    const int dx = key.x - playerChunkX_.load();
-    const int dz = key.z - playerChunkZ_.load();
+    const auto [dx, dz] = fromNearest(key.x, key.z);
     return dx * dx + dz * dz > leafDetail_ * leafDetail_;
 }
 
@@ -1243,12 +1313,11 @@ void WorldRenderer::setGroundFirst(bool on) {
 
 void WorldRenderer::refreshLeafDetail() {
     if (!cutoutLeaves_ && plainDetail_ == 0) return;  // Fast leaves never have inner faces
-    const int pcx = playerChunkX_.load(), pcz = playerChunkZ_.load();
     const int kNear = leafDetail_ * leafDetail_;
     const int kFar = (leafDetail_ + leafDetailMargin_) * (leafDetail_ + leafDetailMargin_);
     for (const auto& [key, section] : sections_) {
         if (meshPending_.contains(key)) continue;
-        const int dx = key.x - pcx, dz = key.z - pcz;
+        const auto [dx, dz] = fromNearest(key.x, key.z);
         const int d2 = dx * dx + dz * dz;
         // Near sections need their inner leaf faces, far ones do not; in between they stay as they are.
         const bool leaves = cutoutLeaves_ && section.lodMatters && ((section.lodFar && d2 <= kNear) || (!section.lodFar && d2 > kFar));
@@ -1386,8 +1455,7 @@ void WorldRenderer::requestSectionMeshJob(const SectionKey& key, std::uint32_t g
         if (!taken) return;  // (a more urgent job for the same section had it)
         const auto& [around, stamp, gen] = *taken;
         MeshResult result{key, stamp, {}, 0, 0, 0, gen};
-        const int ddx = key.x - playerChunkX_.load();
-        const int ddz = key.z - playerChunkZ_.load();
+        const auto [ddx, ddz] = fromNearest(key.x, key.z);
         const int far = wantedRadius_.load() + 3;
         if (ddx * ddx + ddz * ddz <= far * far || inZoom({key.x, key.z}, true)) try {
             const bool lod = leafLodFor(key), plain = plainFor(key);
@@ -1572,7 +1640,7 @@ void WorldRenderer::refreshDrafts(int pcx, int pcz, int renderDistance) {
         if (it == drafts_.end() && made < 2) {
             const AllocMayFail mayFail;
             try {
-                std::shared_ptr<Chunk> chunk = farPipeline_->draft(pos.x, pos.z);
+                std::shared_ptr<Chunk> chunk = draftPipeline_->draft(pos.x, pos.z);
                 if (!chunk) continue;
                 if (edits_) edits_->applyTo(pos, *chunk);  // (what the player built stands on it)
                 it = drafts_.emplace(pos, Draft{std::move(chunk)}).first;
@@ -1598,16 +1666,6 @@ void WorldRenderer::dropSections(ChunkPos pos) {
 void WorldRenderer::pauseRetries() {
     const auto now = std::chrono::steady_clock::now();
     if (now >= meshRetryAfter_) meshRetryAfter_ = now + std::chrono::seconds(2);
-    // The far terrain gives way to the chunks: it only let go on a failure of its own, so when the heap filled while it held ~9 MB the chunks'
-    // meshes and light failed instead (blocks broken but still drawn, placed ones not drawn) and the game ended on the main thread's next one.
-    letFarTerrainGo("the chunks ran out of memory");
-}
-
-void WorldRenderer::letFarTerrainGo(const char* why) {
-    if (!far_) return;
-    far_.reset();
-    farBackoff_ = 1800 << std::min(farLetGo_++, 5);
-    log::line("far terrain: let go for %d s (%s)\n", farBackoff_ / 60, why);
 }
 
 // The mesh buffer is full: the furthest section that is further away than `key` lets its place go, if it is big enough; else as many of the furthest
@@ -1708,7 +1766,6 @@ void WorldRenderer::uploadMesh(MeshResult&& result) {
             // and that churn wore the Wii's heap down until it ran out, in the Nether at RD3)
             // (its own pause: with pauseRetries the light and the edits near the camera waited too, for as long as the buffer was full)
             roomRetryAfter_ = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-            letFarTerrainGo("the mesh buffer is full");
             s = {};
             sections_.erase(result.key);
             setGrid(result.key, nullptr, result.visibility);
@@ -1766,92 +1823,18 @@ void WorldRenderer::uploadMesh(MeshResult&& result) {
     quadsTotal_ += result.vertices.size() / 4;
 }
 
-void WorldRenderer::setLods(const LodSettings& settings) {
-    lodSettings_ = settings;
-    lodSettings_.enabled = settings.enabled && overworld_ != nullptr && !remote_ && lodsAllowed_;
-    if (lodSettings_.enabled && !lod_) {
-        std::vector<worldgen::LodTrees> trees;  // what each biome grows, so that the distant forests can be drawn
-        if (decorator_) {
-            trees.resize(overworld_->biomes().size());
-            for (std::size_t i = 0; i < trees.size(); ++i) trees[i] = decorator_->treeFacts(static_cast<worldgen::BiomeId>(i));
-        }
-        lod_ = std::make_unique<LodRenderer>(overworld_, std::move(trees), pool_, models_);
-    }
-    if (lod_) lod_->setSettings(lodSettings_);
-}
-
-void WorldRenderer::setFarTerrain(bool on) {
-    // (asked every frame: one let go for memory stays away for its time. Its wait was forgotten here, so with the mesh buffer full it was made again
-    // and let go for every mesh, 1.7 s of the main thread each time on Ty's Wii: 4 fps with LODs on)
-    if (on && farWanted_ && !far_ && farBackoff_ > 0) return;
-    farWanted_ = on, farBackoff_ = 0;
-    on = on && lowMemory_ && overworld_ != nullptr && !remote_ && lodsAllowed_;
-    if (!on) {
-        far_.reset();
-        return;
-    }
-    if (far_) return;
-    std::vector<worldgen::LodTrees> trees;  // (a forest is drawn as leaves)
-    if (decorator_) {
-        trees.resize(overworld_->biomes().size());
-        for (std::size_t i = 0; i < trees.size(); ++i) trees[i] = decorator_->treeFacts(static_cast<worldgen::BiomeId>(i));
-    }
-    worldgen::LodTreeBlocks realTrees;  // (the decorator's own trees, block by block, in the fine ring)
-    if (decorator_)
-        realTrees = [decorator = decorator_](int x0, int z0, int size, const std::function<int(int, int)>& groundAt, const std::function<void(int, int, int, bool, int)>& block) {
-            decorator->treeBlocks(x0, z0, size, groundAt, block);
-        };
-    worldgen::LodPlantBlocks realPlants;  // (and its grass, flowers, ... the near tiles draw)
-    if (decorator_)
-        realPlants = [decorator = decorator_](int x0, int z0, int size, const std::function<std::pair<int, worldgen::LodGround>(int, int)>& groundAt,
-                                              const std::function<void(int, int, int, std::uint16_t)>& block) {
-            decorator->plantBlocks(x0, z0, size, groundAt, [&](int x, int y, int z, Block b) { block(x, y, z, static_cast<std::uint16_t>(b)); });
-        };
-    worldgen::LodStructures structures;  // (the world's structures: their blocks, and the ground they flatten)
-    if (farPipeline_) {
-        structures.heights = [pipeline = farPipeline_](int cx, int cz, std::array<std::int16_t, 256>& h, std::array<std::int16_t, 256>* bottom, std::array<std::int16_t, 256>* under) {
-            pipeline->lodHeights(cx, cz, h, bottom, under);
-        };
-        structures.blocks = [pipeline = farPipeline_, &models = models_](int cx, int cz, const std::array<std::int16_t, 256>& surface,
-                                                                          const std::function<void(int, int, int, std::uint16_t, bool)>& block) {
-            pipeline->lodStructureBlocks(cx, cz, surface, [&](int x, int y, int z, Block b) {
-                const StateRender& state = models.render(b);
-                if (state.kind == RenderKind::Nothing) return;
-                // (a column: a full block, or an opaque model such as stairs and slabs; the rest drawn as its model)
-                block(x, y, z, static_cast<std::uint16_t>(b), state.kind == RenderKind::Cube || (state.kind == RenderKind::Model && state.type == RenderType::Opaque));
-            });
-        };
-    }
-    far_ = std::make_unique<FarTerrain>(overworld_, std::move(trees), std::move(realTrees), std::move(realPlants), std::move(structures), pool_, models_, indexBuffer_);
-}
-
 void WorldRenderer::update(double playerX, double playerZ, int renderDistance, double uploadBudgetMs) {
     const FramePart part(FramePart::kChunks);
     SlowSteps steps;
-    if (lod_ && lodSettings_.enabled) lod_->update(playerX, playerZ, renderDistance, uploadBudgetMs * 0.5);
     const int pcx = chunkOf(static_cast<int>(std::floor(playerX)));
     const int pcz = chunkOf(static_cast<int>(std::floor(playerZ)));
     playerChunkX_ = pcx;
     playerChunkZ_ = pcz;
     wantedRadius_ = renderDistance;
-    if (far_) {
-        bool settled = true;  // (the 3 x 3 chunks round the player are there)
-        for (int dz = -1; dz <= 1 && settled; ++dz)
-            for (int dx = -1; dx <= 1 && settled; ++dx) settled = level_.chunk({pcx + dx, pcz + dz}) != nullptr;
-        // Out of memory in it (the heap full of chunks when walking fast): its tiles go, ~6 MB the game needs more, and it comes back
-        // 30 s later (the Wii's main thread otherwise ends the game on a bad_alloc). ponytail: all tiles at once, not the farthest.
-        g_allocMayFail = true;
-        try {
-            far_->update(pcx, pcz, renderDistance, [this](int cx, int cz) { return drawable(cx, cz) && chunkMeshed({cx, cz}); }, pool_.waiting() == 0, settled);
-        } catch (const std::bad_alloc&) {
-            letFarTerrainGo("out of memory");
-        }
-        g_allocMayFail = false;
-    } else if (farWanted_ && farBackoff_ > 0 && --farBackoff_ == 0) {
-        setFarTerrain(true);
-    }
     const bool zoomChanged = refreshZoom(pcx, pcz, renderDistance);
-    const bool moved = pcx != lastChunkX_ || pcz != lastChunkZ_ || renderDistance != lastRadius_ || zoomChanged;
+    const bool secondMoved = second_ && (secondChunkX_ != lastSecondX_ || secondChunkZ_ != lastSecondZ_);
+    lastSecondX_ = secondChunkX_, lastSecondZ_ = secondChunkZ_;
+    const bool moved = pcx != lastChunkX_ || pcz != lastChunkZ_ || renderDistance != lastRadius_ || zoomChanged || secondMoved;
     lastChunkX_ = pcx;
     lastChunkZ_ = pcz;
     lastRadius_ = renderDistance;
@@ -1881,8 +1864,7 @@ void WorldRenderer::update(double playerX, double playerZ, int renderDistance, d
     for (ChunkResult& r : done) {
         chunkRequested_.erase(r.pos);
         if (r.chunk == nullptr) continue;  // dropped: the player went elsewhere
-        const int dx = r.pos.x - pcx;
-        const int dz = r.pos.z - pcz;
+        const auto [dx, dz] = fromNearest(r.pos.x, r.pos.z);
         const int stream = streamRadius(renderDistance);
         if (dx * dx + dz * dz <= stream * stream || inZoom(r.pos, true)) acceptChunk(r.pos, std::move(r.chunk));
     }
@@ -1952,14 +1934,17 @@ void WorldRenderer::update(double playerX, double playerZ, int renderDistance, d
             // chunks, and on the Wii every chunk is ~0.5 s of a worker's time.
             const int ex = std::max(std::abs(o.dx) - 2, 0), ez = std::max(std::abs(o.dz) - 2, 0);
             if (lowMemory_ && ex * ex + ez * ez > renderDistance * renderDistance) continue;
-            const ChunkPos pos{pcx + o.dx, pcz + o.dz};
-            if (level_.chunk(pos) == nullptr && !chunkRequested_.contains(pos)) {
-                if (generating_.load() + meshing_.load() + lighting_.load() >= kMaxJobs) {
-                    chunksHeldBack_ = true;
-                    break;
+            for (const ChunkPos pos : {ChunkPos{pcx + o.dx, pcz + o.dz}, ChunkPos{secondChunkX_ + o.dx, secondChunkZ_ + o.dz}}) {  // (round each camera in turn)
+                if (level_.chunk(pos) == nullptr && !chunkRequested_.contains(pos)) {
+                    if (generating_.load() + meshing_.load() + lighting_.load() >= kMaxJobs) {
+                        chunksHeldBack_ = true;
+                        break;
+                    }
+                    requestChunk(pos, chunkScore(pos.x, pos.z));
                 }
-                requestChunk(pos, chunkScore(pos.x, pos.z));
+                if (!second_) break;
             }
+            if (chunksHeldBack_) break;
         }
         // The chunks a zoom looks at, beyond the circle (and the ring that lets them be lit): nearest first, like the rest.
         for (const auto& [pos, d2] : zoomOrder_) {
@@ -1969,8 +1954,7 @@ void WorldRenderer::update(double playerX, double playerZ, int renderDistance, d
         std::vector<ChunkPos> unload;
         const int keep = streamRadius(renderDistance) * streamRadius(renderDistance);
         for (const auto& [pos, chunk] : level_.chunks()) {
-            const int dx = pos.x - pcx;
-            const int dz = pos.z - pcz;
+            const auto [dx, dz] = fromNearest(pos.x, pos.z);
             if (dx * dx + dz * dz > keep && !inZoom(pos, true)) unload.push_back(pos);
         }
         for (const ChunkPos& pos : unload) {
@@ -1988,7 +1972,7 @@ void WorldRenderer::update(double playerX, double playerZ, int renderDistance, d
         }
         // (at RD6 the meshes in view need the other 2 MB more than the chunks left behind do)
         if (lowMemory_ && !remote_) chunkCache_.setBudget(renderDistance > 4 ? 2u << 20 : 4u << 20);
-        chunkCache_.trim({pcx, pcz});
+        chunkCache_.trim({pcx, pcz}, second_ ? ChunkPos{secondChunkX_, secondChunkZ_} : ChunkPos{pcx, pcz});
         refreshLeafDetail();
     }
     steps.done("update: asking and letting go");
@@ -2206,18 +2190,12 @@ void WorldRenderer::enterDimension(DimensionWorld world) {
     leaveDimension();
     overworld_ = std::move(world.generator);
     decorator_ = std::move(world.decorator);
-    farPipeline_ = std::move(world.pipeline);
+    draftPipeline_ = std::move(world.pipeline);
     decorate_ = std::move(world.decorate);
     makeChunk_ = std::move(world.makeChunk);
     edits_ = std::move(world.edits);
     skylight_ = world.skylight;
-    lodsAllowed_ = world.lods;
-    far_.reset();  // (another generator: made again by the next setFarTerrain)
     if (lowMemory_ && lastRadius_ > 0) arenaPresize(lastRadius_);  // (now, while the old dimension's memory is just let go: before the loading screen takes any)
-    if (!lodsAllowed_) {
-        lod_.reset();
-        lodSettings_.enabled = false;
-    }
 }
 
 void WorldRenderer::forgetAllChunks() {
@@ -2286,7 +2264,7 @@ bool WorldRenderer::chunkMeshed(ChunkPos pos) const {
     for (int sy = 0; sy < kSectionCount; ++sy) {
         if (!chunk->sections[static_cast<std::size_t>(sy)]) continue;  // air
         const SectionKey key{pos.x, pos.z, sy};
-        if (sections_.contains(key)) continue;  // (a section that is being made again, for a neighbour or for the leaf detail, is still drawn from its old mesh: the LODs must not come back under it)
+        if (sections_.contains(key)) continue;  // (a section that is being made again, for a neighbour or for the leaf detail, is still drawn from its old mesh)
         if (!meshRequested_.contains(key) || meshPending_.contains(key)) return false;
     }
     return true;
@@ -2312,12 +2290,9 @@ int WorldRenderer::chunkCircleReady(int radius) {
 }
 
 bool WorldRenderer::isChunkRendered(int chunkX, int chunkZ) const {
-    const int pcx = playerChunkX_.load();
-    const int pcz = playerChunkZ_.load();
     const int r = wantedRadius_.load();
     if (r <= 0) return level_.chunk(ChunkPos{chunkX, chunkZ}) != nullptr;
-    const int dx = chunkX - pcx;
-    const int dz = chunkZ - pcz;
+    const auto [dx, dz] = fromNearest(chunkX, chunkZ);
     if (dx * dx + dz * dz > r * r && !inZoom(ChunkPos{chunkX, chunkZ}, false)) return false;  // (the chunks a zoom looks at count as drawn)
     return level_.chunk(ChunkPos{chunkX, chunkZ}) != nullptr;
 }
@@ -2405,13 +2380,14 @@ bool WorldRenderer::isBlockInRenderedChunk(int x, int z) const {
 bool WorldRenderer::isChunkVisible(int chunkX, int chunkZ) const {
     if (!isChunkRendered(chunkX, chunkZ)) return false;
     if (!visibleChunks_.empty()) {
-        const auto& [pos, frame] = visibleChunks_[gridIndex(chunkX, 0, chunkZ) / kSectionCount];
+        const auto& [pos, frame] = visibleChunks_[plainColumn(chunkX, chunkZ)];
         if (frame == visibleStamp_ && pos == ChunkPos{chunkX, chunkZ}) return true;
     }
-    const float ox = static_cast<float>(chunkX * 16 - lastCameraPos_[0]);
-    const float oz = static_cast<float>(chunkZ * 16 - lastCameraPos_[2]);
-    return lastFrustum_.mayContain({ox, static_cast<float>(kMinY - lastCameraPos_[1]), oz},
-                                   {ox + 16.0f, static_cast<float>(kMaxY - lastCameraPos_[1]), oz + 16.0f});
+    const auto inView = [&](const Frustum& frustum, double x, double y, double z) {
+        const float ox = static_cast<float>(chunkX * 16 - x), oz = static_cast<float>(chunkZ * 16 - z);
+        return frustum.mayContain({ox, static_cast<float>(kMinY - y), oz}, {ox + 16.0f, static_cast<float>(kMaxY - y), oz + 16.0f});
+    };
+    return inView(lastFrustum_, lastCameraPos_[0], lastCameraPos_[1], lastCameraPos_[2]) || (second_ && inView(secondFrustum_, secondCamera_.x, secondCamera_.y, secondCamera_.z));
 }
 
 }  // namespace falcon

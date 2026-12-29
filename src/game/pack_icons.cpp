@@ -30,13 +30,13 @@ struct PackIcons::Job {
     std::atomic<Stage> stage{Stage::Looking};
     std::atomic<int> done{0}, total{0};
     // Written by the thread before `finished`, read after it.
-    std::shared_ptr<IconFile> file;
-    bool cached = false;
+    std::shared_ptr<const PackPictures> file;
+    bool cached = false, missing = false;
     std::string error;
 };
 
-PackIcons::PackIcons(fs::path folder, std::string version, std::function<void(const ResourceManager&)> load)
-    : folder_(std::move(folder)), version_(std::move(version)), load_(std::move(load)) {}
+PackIcons::PackIcons(fs::path folder, std::string version, std::function<void(const ResourceManager&)> load, bool readyMade)
+    : folder_(std::move(folder)), version_(std::move(version)), load_(std::move(load)), readyMade_(readyMade) {}
 
 PackIcons::~PackIcons() {
     if (running_) running_->cancel = true;
@@ -59,6 +59,12 @@ void PackIcons::update(const ResourceManager& resources, int size, bool inWorld)
         resources_ = packs.empty() ? nullptr : std::make_unique<ResourceManager>(resources.withPacks(resources.packs()));
         setPackIcons(nullptr);
     }
+    if (job_ && resources_ && readyMade_) {
+        find(*job_, *resources_);
+        resources_.reset();
+        setPackIcons(job_->file);
+        return;
+    }
     if (thread_.joinable()) {
         if (!running_->finished.load()) return;  // (one at a time: two would not fit a console)
         thread_.join();
@@ -76,6 +82,27 @@ void PackIcons::update(const ResourceManager& resources, int size, bool inWorld)
             job_->finished = true;
         }
     }
+}
+
+void PackIcons::find(Job& job, const ResourceManager& resources) const {
+    auto found = std::make_shared<PackPictures>();
+    found->restAsGame = true;
+    try {
+        for (auto it = wanted_.rbegin(); it != wanted_.rend() && found->restAsGame; ++it) {  // (the uppermost first)
+            const std::string stamp = (*it)->stamp(), name = packIconFile(stamp);
+            auto file = IconFile::open(folder_ / name);
+            if (!file) file = IconFile::open(resources.dataRoot() / "pack_icons" / name);
+            log::line("pack icons: %s %s, %zu pictures\n", stamp.c_str(), file ? "ready-made" : "has none: drawn as they are seen (Firecrest Builder makes them)", file ? file->count() : 0);
+            if (!file) found->restAsGame = false;  // (what is below it may look otherwise with it)
+            else job.done = job.total = job.total + static_cast<int>(file->count()), found->files.push_back(std::move(file));
+        }
+    } catch (const std::bad_alloc&) {
+        found->restAsGame = false;
+    }
+    job.missing = !found->restAsGame;
+    job.cached = true;
+    job.file = std::move(found);
+    job.finished = true;
 }
 
 void PackIcons::run(Job& job, const ResourceManager& resources, int size) const {
@@ -97,7 +124,7 @@ void PackIcons::run(Job& job, const ResourceManager& resources, int size) const 
             fs::last_write_time(file, fs::file_time_type::clock::now(), ec);  // (the ones used last are kept)
             job.cached = true;
             job.total = job.done = static_cast<int>(there->count());
-            job.file = std::move(there);
+            job.file = std::make_shared<PackPictures>(PackPictures{{std::move(there)}, false});
         } else {
             job.stage = Stage::Reading;
             load_(resources);
@@ -126,7 +153,10 @@ void PackIcons::run(Job& job, const ResourceManager& resources, int size) const 
                 const std::vector<ItemStack> stacks = iconStacks(*tabs, *items);
                 job.stage = Stage::Making;
                 job.error = writeIconFile(file, size, stacks, drawer, job.done, job.total, job.cancel);
-                if (job.error.empty() && !(job.file = IconFile::open(file))) job.error = "what was written cannot be read back";
+                if (job.error.empty()) {
+                    if (auto made = IconFile::open(file)) job.file = std::make_shared<PackPictures>(PackPictures{{std::move(made)}, false});
+                    else job.error = "what was written cannot be read back";
+                }
             }
         }
     } catch (const std::bad_alloc&) {
@@ -157,6 +187,7 @@ PackIcons::Progress PackIcons::progress() const {
     p.done = job_->done.load();
     p.total = job_->total.load();
     p.cached = job_->cached;
+    p.missing = job_->missing;
     p.error = job_->error;
     return p;
 }

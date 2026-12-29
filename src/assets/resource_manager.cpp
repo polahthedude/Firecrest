@@ -1,4 +1,5 @@
 #include "falcon/assets/resource_manager.hpp"
+#include "falcon/assets/file_bundle.hpp"
 
 #include <fstream>
 #include <iterator>
@@ -40,8 +41,7 @@ bool ResourceManager::exists(const ResourceLocation& loc) const {
     for (const auto& pack : *snapshot()) {
         if (pack->contains(loc)) return true;
     }
-    std::error_code ec;
-    return fs::is_regular_file(resolve(loc), ec);
+    return bundle::isFile(resolve(loc));
 }
 
 std::optional<std::vector<unsigned char>> ResourceManager::readBytes(const ResourceLocation& loc) const {
@@ -58,19 +58,15 @@ std::optional<std::string> ResourceManager::readText(const ResourceLocation& loc
     return std::string(bytes->begin(), bytes->end());
 }
 
-std::vector<std::string> ResourceManager::readAllText(const ResourceLocation& loc) const {
-    std::vector<std::string> texts;
-    if (const auto base = readFile(resolve(loc))) texts.emplace_back(base->begin(), base->end());
+void ResourceManager::forEachCopy(const ResourceLocation& loc, const std::function<void(const std::vector<unsigned char>&)>& use) const {
+    if (const auto base = readFile(resolve(loc))) use(*base);
     for (const auto& pack : *snapshot()) {
-        if (const auto bytes = pack->read(loc)) texts.emplace_back(bytes->begin(), bytes->end());
+        if (const auto bytes = pack->read(loc)) use(*bytes);
     }
-    return texts;
 }
 
 std::vector<const void*> ResourceManager::providers(const ResourceLocation& loc) const {
     std::vector<const void*> who;
-    std::error_code ec;
-    if (fs::is_regular_file(resolve(loc), ec)) who.push_back(nullptr);
     for (const auto& pack : *snapshot()) {
         if (pack->contains(loc)) who.push_back(pack.get());
     }

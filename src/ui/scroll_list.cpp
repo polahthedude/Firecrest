@@ -1,5 +1,7 @@
 #include "falcon/ui/scroll_list.hpp"
 
+#include "falcon/ui/menu_colors.hpp"
+
 #include <algorithm>
 
 namespace falcon {
@@ -32,6 +34,12 @@ ScrollList::ScrollList(int px, int py, int w, int h, int itemHeight, int rowWidt
 void ScrollList::clearEntries() {
     entries_.clear();
     selected_ = -1;
+    clampScroll();
+}
+
+void ScrollList::keepEntries(std::size_t first) {
+    if (first < entries_.size()) entries_.resize(first);
+    if (selected_ >= static_cast<int>(first)) selected_ = -1;
     clampScroll();
 }
 
@@ -159,8 +167,9 @@ void ScrollList::renderContents(GuiGraphics& graphics) {
         const bool hovered = mouseInside && !overScrollbarHover_ && mouseX >= r.x &&
                              mouseX < r.x + r.width && mouseY >= r.y && mouseY < r.y + r.height;
         if (consoleStyle && selectable_) {
-            graphics.blitSprite("widget/button", r.x, r.y, r.width, r.height);
-            if (hovered || (static_cast<int>(i) == selected_ && !bare)) graphics.fill(r.x + 1, r.y + 1, r.x + r.width - 1, r.y + r.height - 1, 0xA68F9CF0u);
+            const bool lit = hovered || (static_cast<int>(i) == selected_ && !bare);
+            graphics.blitSprite(lit && menuColors.button ? "widget/button_highlighted" : "widget/button", r.x, r.y, r.width, r.height);
+            if (lit && !menuColors.button) graphics.fill(r.x + 1, r.y + 1, r.x + r.width - 1, r.y + r.height - 1, 0xA68F9CF0u);
         } else if (selectable_ && static_cast<int>(i) == selected_) {
             // Selection frame: white when the list has focus, grey otherwise, with a black inside.
             graphics.fill(r.x, r.y, r.x + r.width, r.y + r.height, focused ? 0xFFFFFFFFu : 0xFF808080u);

@@ -1954,7 +1954,7 @@ void Particles::renderOrbs(WorldRenderer& world, const Camera& camera, double pa
 
 struct Particles::WeatherGl {
     ShaderProgram shader;
-    gl::GLuint vao = 0, vbo = 0, cloudVao = 0, cloudVbo = 0;
+    gl::GLuint vao = 0, vbo = 0;
     gl::GLint uProj = -1, uLight = -1, uSkin = -1, uTint = -1, uHurt = -1;
     Texture2D rain, snow, forcefield, beam, beacon, crystalBeam, white;
     Texture2D shadow;  // (read when first drawn)
@@ -1962,11 +1962,15 @@ struct Particles::WeatherGl {
     Texture2D gatewayBeam, endSky, endPortal;  // (read when first drawn: only the End and strongholds need them)
     std::vector<unsigned char> clouds;  // clouds.png: 1 where a cell has a cloud (256 x 256 when it loaded)
     int cloudSize = 0;
-    std::array<long long, 6> cloudKey{};  // what the clouds' buffer was made for (cell x, z, the camera above / in / below, fancy, reach, alpha)
-    std::array<int, 5> cloudFirst{};      // where each shade's vertices start in it (and the end)
+    struct Clouds {
+        gl::GLuint vao = 0, vbo = 0;
+        std::array<long long, 6> key{};  // what the clouds' buffer was made for (cell x, z, the camera above / in / below, fancy, reach, alpha)
+        std::array<int, 5> first{};      // where each shade's vertices start in it (and the end)
+    };
+    std::array<Clouds, 2> cloudsOf;  // (one for each half of a split screen: one for both was made again twice a frame)
     ~WeatherGl() {
-        for (gl::GLuint* a : {&vao, &cloudVao}) if (*a != 0) gl::DeleteVertexArrays(1, a);
-        for (gl::GLuint* b : {&vbo, &cloudVbo}) if (*b != 0) gl::DeleteBuffers(1, b);
+        for (gl::GLuint* a : {&vao, &cloudsOf[0].vao, &cloudsOf[1].vao}) if (*a != 0) gl::DeleteVertexArrays(1, a);
+        for (gl::GLuint* b : {&vbo, &cloudsOf[0].vbo, &cloudsOf[1].vbo}) if (*b != 0) gl::DeleteBuffers(1, b);
     }
 };
 
@@ -1981,7 +1985,7 @@ void Particles::ensureWeatherGl() {
     w.uSkin = w.shader.uniform("uSkin");
     w.uTint = w.shader.uniform("uTint");
     w.uHurt = w.shader.uniform("uHurt");
-    for (auto [vao, vbo] : {std::pair{&w.vao, &w.vbo}, std::pair{&w.cloudVao, &w.cloudVbo}}) {
+    for (auto [vao, vbo] : {std::pair{&w.vao, &w.vbo}, std::pair{&w.cloudsOf[0].vao, &w.cloudsOf[0].vbo}, std::pair{&w.cloudsOf[1].vao, &w.cloudsOf[1].vbo}}) {
         gl::GenVertexArrays(1, vao);
         gl::GenBuffers(1, vbo);
         gl::BindVertexArray(*vao);
@@ -2221,7 +2225,8 @@ void Particles::renderClouds(WorldRenderer& world, const Camera& camera, double 
     const float fogFar = lowMemory ? std::hypot(reach, std::abs(y0) + 4.0f) : fogEnd, fogNear = lowMemory ? fogFar * 0.6f : 0.0f;
     const long long side = y0 > 0.0f ? 0 : y1 < 0.0f ? 2 : 1;  // the camera below, in or above the layer
     const std::array<long long, 6> key = {cellX, cellZ, side, fancy ? 1 : 0, static_cast<long long>(reach), static_cast<long long>(color[3] * 255.0f)};
-    if (key != w.cloudKey || w.cloudFirst[4] == 0) try {  // (no room to rebuild them, the Wii: the old clouds stay, tried again next frame)
+    WeatherGl::Clouds& layer = w.cloudsOf[static_cast<std::size_t>(world.view())];
+    if (key != layer.key || layer.first[4] == 0) try {  // (no room to rebuild them, the Wii: the old clouds stay, tried again next frame)
         // The cells round the camera's, each at (dx * 12, dz * 12) from the corner of the camera's cell (placed by the matrix below),
         // y 0 the bottom of the layer.
         const int radius = static_cast<int>(std::ceil(reach / kCell)) + 1;
@@ -2286,18 +2291,18 @@ void Particles::renderClouds(WorldRenderer& world, const Camera& camera, double 
         cells();
         all.reserve(count);
         for (want = 0; want < 4; ++want) {
-            w.cloudFirst[want] = static_cast<int>(all.size());
+            layer.first[want] = static_cast<int>(all.size());
             cells();
         }
-        w.cloudFirst[4] = static_cast<int>(all.size());
-        gl::BindBuffer(gl::ARRAY_BUFFER, w.cloudVbo);
+        layer.first[4] = static_cast<int>(all.size());
+        gl::BindBuffer(gl::ARRAY_BUFFER, layer.vbo);
         gl::BufferData(gl::ARRAY_BUFFER, static_cast<gl::GLsizeiptr>(all.size() * sizeof(entity_draw::Vertex)), all.data(), gl::STATIC_DRAW);
-        w.cloudKey = key;
+        layer.key = key;
         static const bool tell = std::getenv("FALCON_CLOUDS_LOG") != nullptr;
         if (tell) std::printf("clouds: to %.0f blocks, %zu corners, %zu KB\n", static_cast<double>(reach), all.size(), all.size() * sizeof(entity_draw::Vertex) / 1024);
     } catch (const std::bad_alloc&) {
     }
-    if (w.cloudFirst[4] == 0) return;
+    if (layer.first[4] == 0) return;
     gl::Enable(gl::DEPTH_TEST);
     if (!lowMemory) gl::Enable(gl::DEPTH_CLAMP);
     gl::Disable(gl::CULL_FACE);
@@ -2314,13 +2319,13 @@ void Particles::renderClouds(WorldRenderer& world, const Camera& camera, double 
     gl::Uniform3f(w.shader.uniform("uFogColor"), fogColor[0], fogColor[1], fogColor[2]);
     gl::Uniform4f(w.shader.uniform("uFog"), fogNear, fogFar, 0.0f, 0.0f);
     w.white.bind(0);
-    gl::BindVertexArray(w.cloudVao);
+    gl::BindVertexArray(layer.vao);
     static constexpr float kShade[4] = {1.0f, 0.7f, 0.9f, 0.8f};
     for (std::size_t f = 0; f < 4; ++f) {
-        const int count = w.cloudFirst[f + 1] - w.cloudFirst[f];
+        const int count = layer.first[f + 1] - layer.first[f];
         if (count == 0) continue;
         gl::Uniform3f(w.uTint, color[0] * kShade[f], color[1] * kShade[f], color[2] * kShade[f]);
-        gl::DrawArrays(gl::TRIANGLES, w.cloudFirst[f], count);
+        gl::DrawArrays(gl::TRIANGLES, layer.first[f], count);
     }
     gl::Uniform1f(w.shader.uniform("uShadeIsAlpha"), 0.0f);  // (what else this shader draws: shaded, unfogged)
     gl::Uniform4f(w.shader.uniform("uFog"), 0.0f, 0.0f, 0.0f, 0.0f);

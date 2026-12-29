@@ -1,3 +1,4 @@
+#include "falcon/assets/data_packs.hpp"
 #include "falcon/world/item_registry.hpp"
 #include "falcon/util/replace_file.hpp"
 #include "falcon/util/console.hpp"
@@ -51,7 +52,7 @@ public:
         const std::string name(stripNamespace(reference));
         if (const auto it = cache_.find(name); it != cache_.end()) return it->second;
         int value = 0;
-        std::ifstream in(dir_ / (name + ".json"));
+        std::istringstream in = datapacks::open(dir_ / (name + ".json"));
         if (in) {
             const json doc = json::parse(in, nullptr, false);
             if (!doc.is_discarded()) value = eval(doc, depth + 1);

@@ -22,14 +22,16 @@
 #include <cmath>
 #include <cstdio>
 #include <map>
+#include <memory>
 #include <set>
+#include <string_view>
 #include <tuple>
+#include <unordered_map>
 
 #include "falcon/game/command_data.hpp"
 
 namespace falcon {
 
-StorageKind blockEntityKindOf(std::string_view name);  // (game_commands.cpp)
 
 namespace {
 inline constexpr const char* kSection = "\xC2\xA7";
@@ -122,13 +124,18 @@ struct CommandRunner {
         if (frame != nullptr && frame->said != nullptr) *frame->said = text;
         if (frame == nullptr && s.gameRuleOn("send_command_feedback")) s.addChatMessage(text);
     }
+    [[nodiscard]] bool silent() const { return frame != nullptr && frame->said == nullptr; }  // say() goes nowhere, so what is long to write need not be written
     void tell(const std::string& text) { s.addChatMessage(text); }  // what is said to the player (/say, /tellraw), whatever the feedback rule
     void fail(const std::string& text) {
         failed = true;
         if (frame != nullptr && frame->said != nullptr) *frame->said = std::string(kSection) + "c" + text;
         if (frame == nullptr) s.addChatMessage(std::string(kSection) + "c" + text);
     }
-    [[nodiscard]] std::string tr(const std::string& key, const std::vector<std::string>& values = {}) const { return fill(s.services_.language.get(key), values); }
+    [[nodiscard]] std::string tr(const std::string& key, const std::vector<std::string>& values = {}) const {
+        // (what these answer is only ever for say() and fail(): not looked up where they go nowhere, thousands of times a second with some packs)
+        if (silent() && (key.starts_with("commands.data.") || key.starts_with("commands.scoreboard.") || key.starts_with("commands.execute.") || key.starts_with("commands.function.") || key.starts_with("commands.tag."))) return {};
+        return fill(s.services_.language.get(key), values);
+    }
     void unsupported(const std::string& what) { fail("Firecrest cannot run " + what + " yet: it needs " + std::string(what == "/time" || what == "/weather" ? "a day and weather" : "something Firecrest does not have")); }
 
     // ---- arguments ----
@@ -150,8 +157,20 @@ struct CommandRunner {
         std::string name;
         std::multimap<std::string, std::string> options;  // (tag= and the like may come more than once)
         std::string error;
+        // Made ready for the entities it is asked of, which are many: a data pack asks every tick.
+        struct Test {
+            std::string_view key;  // (of `options`)
+            std::string value;     // without its !
+            bool negate = false;
+        };
+        std::vector<Test> tests;   // what optionsPass looks at, the quick ones first
+        bool box = false;          // dx, dy or dz is given
+        mutable std::map<const void*, bool> types;  // the species asked about so far: whether type= lets them by
     };
-    [[nodiscard]] Selector selector(const std::string& text) const {
+    using SelectorPtr = std::shared_ptr<const Selector>;
+    // Read once and kept, like the commands themselves (CommandCache).
+    [[nodiscard]] SelectorPtr selector(const std::string& text) const;
+    [[nodiscard]] static Selector readSelector(const std::string& text) {
         Selector sel;
         if (text.empty() || text[0] != '@') {
             sel.name = text;
@@ -180,6 +199,20 @@ struct CommandRunner {
                 }
             }
         }
+        return sel;
+    }
+    [[nodiscard]] static SelectorPtr readySelector(const std::string& text) {
+        const auto sel = std::make_shared<Selector>(readSelector(text));
+        static constexpr std::string_view kElsewhere[] = {"type", "distance", "limit", "sort", "x", "y", "z", "dx", "dy", "dz"};
+        static constexpr std::string_view kSlow[] = {"team", "scores", "advancements", "predicate", "nbt"};  // (these last, in this order)
+        const auto cost = [](std::string_view key) { return std::find(std::begin(kSlow), std::end(kSlow), key) == std::end(kSlow) ? -1 : std::find(std::begin(kSlow), std::end(kSlow), key) - std::begin(kSlow); };
+        for (const auto& [key, raw] : sel->options) {
+            if (key == "dx" || key == "dy" || key == "dz") sel->box = true;
+            if (std::find(std::begin(kElsewhere), std::end(kElsewhere), key) != std::end(kElsewhere)) continue;
+            const bool negate = !raw.empty() && raw[0] == '!';
+            sel->tests.push_back({key, raw.substr(negate ? 1 : 0), negate});
+        }
+        std::stable_sort(sel->tests.begin(), sel->tests.end(), [&](const Selector::Test& a, const Selector::Test& b) { return cost(a.key) < cost(b.key); });
         return sel;
     }
     // type=... accepts a name or a !name, and may come more than once; true if the kind of entity passes them all.
@@ -215,17 +248,15 @@ struct CommandRunner {
     }
     // EntitySelectorOptions beyond type, distance and limit: dx/dy/dz (a box from the origin), name, gamemode, level, x_rotation, y_rotation,
     // scores, tag (each one given must hold; !x not). `isPlayer` with the player's own facts, else the mob's.
-    [[nodiscard]] bool optionsPass(const Selector& sel, bool isPlayer, const Mob* m, double x, double y, double z, double width, double height, float yaw, float pitch) {
-        const auto o = selectorOrigin(sel);
-        if (sel.options.count("dx") + sel.options.count("dy") + sel.options.count("dz") != 0) {  // (the box grows from the origin by dx, dy, dz; the entity's box must touch it)
+    [[nodiscard]] bool optionsPass(const Selector& sel, bool isPlayer, const Mob* m, double x, double y, double z, double width, double height, float yaw, float pitch, const ItemEntity* item = nullptr) {
+        if (sel.box) {  // (the box grows from the origin by dx, dy, dz; the entity's box must touch it)
+            const auto o = selectorOrigin(sel);
             const auto d = [&](const char* k) { const auto it = sel.options.find(k); return it == sel.options.end() ? 0.0 : std::atof(it->second.c_str()); };
             const double ax0 = std::min(o[0], o[0] + d("dx")), ax1 = std::max(o[0], o[0] + d("dx")) + 1.0, ay0 = std::min(o[1], o[1] + d("dy")), ay1 = std::max(o[1], o[1] + d("dy")) + 1.0,
                          az0 = std::min(o[2], o[2] + d("dz")), az1 = std::max(o[2], o[2] + d("dz")) + 1.0;
             if (x + width / 2 < ax0 || x - width / 2 > ax1 || y + height < ay0 || y > ay1 || z + width / 2 < az0 || z - width / 2 > az1) return false;
         }
-        for (const auto& [key, raw] : sel.options) {
-            const bool negate = !raw.empty() && raw[0] == '!';
-            const std::string value = negate ? raw.substr(1) : raw;
+        for (const auto& [key, value, negate] : sel.tests) {
             bool ok = true;
             if (key == "name") ok = isPlayer && lowerCase(value) == lowerCase(s.services_.playerName);
             else if (key == "gamemode") {
@@ -238,16 +269,16 @@ struct CommandRunner {
                 if (w < 0.0f) w += 360.0f;
                 ok = inRange(value, w - 180.0f);
             } else if (key == "tag") {
-                const std::vector<std::string>& tags = isPlayer ? s.playerTags_ : m->tags;
+                const std::vector<std::string>& tags = isPlayer ? s.playerTags_ : item != nullptr ? item->tags : m->tags;
                 ok = value.empty() ? tags.empty() : std::find(tags.begin(), tags.end(), value) != tags.end();
             } else if (key == "nbt") {  // nbt={...}: the entity's data holds every entry given
                 const auto pattern = parseSnbt(value);
-                ok = pattern && nbtMatches(*pattern, entityNbt(isPlayer, m));
+                ok = pattern && nbtMatches(*pattern, item != nullptr ? itemNbt(*item, &*pattern) : entityNbt(isPlayer, m, &*pattern));
             } else if (key == "team") {  // team= none, team=! any, team=x that one
-                const Team* t = s.scoreboard_.teamOf(isPlayer ? s.services_.playerName : mobHolder(*m));
+                const Team* t = s.scoreboard_.teamOf(isPlayer ? s.services_.playerName : item != nullptr ? itemHolder(*item) : mobHolder(*m));
                 ok = value.empty() ? t == nullptr : t != nullptr && t->name == value;  // ("team=" is no team, so "team=!" is any)
             } else if (key == "scores") {  // {objective=range,...}
-                const std::string holder = isPlayer ? s.services_.playerName : mobHolder(*m);
+                const std::string holder = isPlayer ? s.services_.playerName : item != nullptr ? itemHolder(*item) : mobHolder(*m);
                 std::string inner = value.size() >= 2 ? value.substr(1, value.size() - 2) : std::string();
                 for (std::size_t start = 0; start <= inner.size() && ok;) {
                     const std::size_t comma = inner.find(',', start);
@@ -306,9 +337,9 @@ struct CommandRunner {
                     fail(tr("argument.resource_or_id.no_such_element", {withNamespace(value), "minecraft:predicate"}));
                     return false;
                 }
-                ok = predicateMet(*predicate, isPlayer ? 0 : m->id);
+                ok = predicateMet(*predicate, isPlayer ? 0 : item != nullptr ? kItem + item->id : m->id);
             } else {
-                continue;  // (type, distance, limit, sort, x, y, z, dx ...: elsewhere)
+                continue;
             }
             if (ok == negate) return false;
         }
@@ -330,7 +361,8 @@ struct CommandRunner {
     }
     // True if the selector picks the player (the only one there is); `report` prints the game's "No player was found" otherwise.
     bool picksPlayer(const std::string& text, bool report = true) {
-        const Selector sel = selector(text);
+        const SelectorPtr read = selector(text);
+        const Selector& sel = *read;
         if (!selectorOptionsKnown(sel)) return false;
         bool yes = false;
         if (sel.kind == 'N') yes = lowerCase(sel.name) == lowerCase(s.services_.playerName);
@@ -341,39 +373,76 @@ struct CommandRunner {
     }
     // What a selector finds: the player and the mobs. @s is whoever runs the command; @p and @n the nearest, @r the player.
     struct Found {
-        int mob = 0;  // 0: the player
+        int mob = 0;  // 0: the player; from kItem on: an item lying about
         double x = 0, y = 0, z = 0;
         float yaw = 0, pitch = 0;
         double eyeY = 0;
     };
-    std::vector<Found> entities(const Selector& sel) {
+    static constexpr int kItem = 1 << 30;
+    [[nodiscard]] ItemEntity* itemOf(int mob) {
+        if (mob < kItem) return nullptr;
+        for (ItemEntity& e : mob - kItem >= GameSession::kMarkerIds ? s.markers_ : s.itemEntities_.items()) {
+            if (e.id == mob - kItem && !e.gone()) return &e;
+        }
+        return nullptr;
+    }
+    [[nodiscard]] static std::string itemHolder(const ItemEntity& e) { return "item:" + std::to_string(e.id); }
+    int addMarker(double x, double y, double z) {
+        ItemEntity e;
+        e.x = x, e.y = y, e.z = z;
+        e.marker = std::make_shared<NbtTag>(NbtTag::compound());
+        s.placeKept(std::move(e));
+        return kItem + s.markers_.back().id;
+    }
+    // `items`: the items lying about and the markers too, for the commands that can do something with one. The others know the player and the mobs only.
+    // ponytail: arrows, orbs, lit TNT and falling blocks are found by /kill alone.
+    std::vector<Found> entities(const Selector& sel, bool items = false) {
         std::vector<Found> out;
         // (in another dimension: a selector that asks for a place looks there, where nothing is loaded)
         if (elsewhere() && std::any_of(sel.options.begin(), sel.options.end(), [](const auto& o) { return o.first == "distance" || (o.first.size() <= 2 && o.first.back() >= 'x' && o.first.back() <= 'z'); })) return out;
         const Found player{0, s.player_.x, s.player_.y, s.player_.z, s.player_.yaw, s.player_.pitch, s.player_.eyeY()};
-        const auto passes = [&](const std::string& type, double x, double y, double z) {
-            if (!typePasses(sel, type) || !distancePasses(sel, x, y, z)) return false;
-            if (type == "player") return optionsPass(sel, true, nullptr, x, y, z, 0.6, 1.8, s.player_.yaw, s.player_.pitch);
-            if (!s.mobSim_) return true;
-            for (const Mob& m : s.mobSim_->mobs()) {  // (the mob at that place)
-                if (m.x == x && m.y == y && m.z == z && std::string_view(m.species->id) == type) return optionsPass(sel, false, &m, x, y, z, m.width, m.height, m.yaw, 0.0f);
-            }
-            return true;
+        const auto playerPasses = [&] {
+            return typePasses(sel, "player") && distancePasses(sel, player.x, player.y, player.z) && optionsPass(sel, true, nullptr, player.x, player.y, player.z, 0.6, 1.8, player.yaw, player.pitch);
+        };
+        const auto passes = [&](const Mob& m) {
+            auto type = sel.types.find(m.species);
+            if (type == sel.types.end()) type = sel.types.emplace(m.species, typePasses(sel, std::string(m.species->id))).first;
+            return type->second && distancePasses(sel, m.x, m.y, m.z) && optionsPass(sel, false, &m, m.x, m.y, m.z, m.width, m.height, m.yaw, 0.0f);
         };
         const auto ofMob = [](const Mob& m) { return Found{m.id, m.x, m.y, m.z, m.yaw, 0.0f, m.eyeY()}; };  // (mobs keep no pitch)
         if (sel.kind == 'N') {
             if (lowerCase(sel.name) == lowerCase(s.services_.playerName)) out.push_back(player);
             return out;
         }
-        if (sel.kind == 's' && src.mob != 0) {
-            const Mob* m = s.mobSim_ ? s.mobSim_->find(src.mob) : nullptr;
-            if (m != nullptr && !m->dead() && passes(m->species->id, m->x, m->y, m->z)) out.push_back(ofMob(*m));
+        const auto ofItem = [](const ItemEntity& e) { return Found{kItem + e.id, e.x, e.y, e.z, e.yaw, e.pitch, e.marker ? e.y : e.y + 0.2125}; };
+        const auto itemPasses = [&](const ItemEntity& e) {
+            const double size = e.marker ? 0.0 : ItemEntity::kSize;
+            return !e.gone() && distancePasses(sel, e.x, e.y, e.z) && optionsPass(sel, false, nullptr, e.x, e.y, e.z, size, size, e.yaw, e.pitch, &e);
+        };
+        if (sel.kind == 's' && src.mob >= kItem) {
+            const ItemEntity* e = items ? itemOf(src.mob) : nullptr;
+            if (e != nullptr && typePasses(sel, e->marker ? "marker" : "item") && itemPasses(*e)) out.push_back(ofItem(*e));
             return out;
         }
-        if (passes("player", player.x, player.y, player.z)) out.push_back(player);
+        if (sel.kind == 's' && src.mob != 0) {
+            const Mob* m = s.mobSim_ ? s.mobSim_->find(src.mob) : nullptr;
+            if (m != nullptr && !m->dead() && passes(*m)) out.push_back(ofMob(*m));
+            return out;
+        }
+        if (playerPasses()) out.push_back(player);
         if ((sel.kind == 'e' || sel.kind == 'n') && s.mobSim_) {
             for (const Mob& m : s.mobSim_->mobs()) {
-                if (!m.dead() && passes(m.species->id, m.x, m.y, m.z)) out.push_back(ofMob(m));
+                if (!m.dead() && passes(m)) out.push_back(ofMob(m));
+            }
+        }
+        if (items && (sel.kind == 'e' || sel.kind == 'n') && typePasses(sel, "item")) {
+            for (const ItemEntity& e : s.itemEntities_.items()) {
+                if (itemPasses(e)) out.push_back(ofItem(e));
+            }
+        }
+        if (items && (sel.kind == 'e' || sel.kind == 'n') && !s.markers_.empty() && typePasses(sel, "marker")) {
+            for (const ItemEntity& e : s.markers_) {
+                if (itemPasses(e)) out.push_back(ofItem(e));
             }
         }
         // sort= (nearest for @p and @n, random for @r, arbitrary for @a and @e unless given)
@@ -405,9 +474,14 @@ struct CommandRunner {
             return out;
         }
         if (text.empty() || text[0] != '@') return {{text, text}};
-        const Selector sel = selector(text);
+        const SelectorPtr read = selector(text);
+        const Selector& sel = *read;
         if (!selectorOptionsKnown(sel)) return out;
-        for (const Found& e : entities(sel)) {
+        for (const Found& e : entities(sel, true)) {
+            if (const ItemEntity* i = itemOf(e.mob)) {
+                out.push_back({itemHolder(*i), nameOf(e.mob)});
+                continue;
+            }
             const Mob* m = e.mob != 0 && s.mobSim_ ? s.mobSim_->find(e.mob) : nullptr;
             if (m == nullptr) out.push_back({s.services_.playerName, s.services_.playerName});
             else out.push_back({mobHolder(*m), m->customName.empty() ? tr("entity.minecraft." + std::string(m->species->id)) : m->customName});
@@ -550,8 +624,13 @@ struct CommandRunner {
     };
     std::optional<DataTarget> dataTarget(const std::string& kindWord, const std::string& text);
     NbtTag readData(const DataTarget& t);
-    bool writeData(const DataTarget& t, const NbtTag& data);
-    NbtTag entityNbt(bool isPlayer, const Mob* m);
+    // The same to look at only: a storage as it is, which a pack may keep a lot in and ask every tick; anything else read into `room`.
+    // (`path`: what will be asked of it, so that only that is made of an entity)
+    NbtTag& lookAt(const DataTarget& t, NbtTag& room, const NbtPath* path = nullptr);
+    NbtTag* storageOf(const DataTarget& t);  // a storage's data itself; null: no storage, or nothing was ever put in it
+    bool writeData(const DataTarget& t, NbtTag data);
+    NbtTag itemNbt(const ItemEntity& e, const NbtTag* only = nullptr);
+    NbtTag entityNbt(bool isPlayer, const Mob* m, const NbtTag* only = nullptr);  // (`only`: a compound of the keys wanted)
     void gamemode();
     void teleport();
     void setblock();
@@ -606,7 +685,7 @@ struct CommandRunner {
     // ---- game_commands_more.cpp ----
     bool runMore();
     [[nodiscard]] std::string nameOf(int mob);
-    std::optional<Found> oneEntity(const std::string& text);
+    std::optional<Found> oneEntity(const std::string& text, bool items = false);
     [[nodiscard]] bool inTag(const std::string& registry, const std::string& tag, const std::string& id);
     [[nodiscard]] bool typeIs(const std::string& wanted, const std::string& type) { return !wanted.empty() && wanted[0] == '#' ? inTag("entity_type", wanted.substr(1), type) : stripNamespace(wanted) == type; }
     static DataPacks& packs(GameSession& s);
@@ -616,7 +695,7 @@ struct CommandRunner {
     // component as it is.
     nlohmann::json resolved(const nlohmann::json& component, int depth = 0);
     std::string component(const std::string& raw);
-    std::optional<nlohmann::json> dataArgument(const char* kind, const std::string& text);
+    std::shared_ptr<const nlohmann::json> dataArgument(const char* kind, const std::string& text);
     bool placeMatches(const nlohmann::json& predicate, double x, double y, double z);
     bool entityMatches(const nlohmann::json& predicate, int mob);
     bool predicateMet(const nlohmann::json& predicate, int mob, int depth = 0);
@@ -647,5 +726,37 @@ struct CommandRunner {
         return id.find(':') == std::string::npos ? "minecraft:" + id : id;
     }
 };
+
+// What the commands have been read into, kept because a data pack runs the same lines every tick (the game reads a function once, when it loads the pack).
+// Real Wii, 2026-12-28: reading nine packs' lines anew took 42 ms of every 50 ms tick. Thrown away when the packs are read anew.
+struct CommandCache {
+    // The new ones, and those from before the new ones were too many: what was not asked for since goes, what runs every tick stays. (Emptied as a whole when
+    // it was full, a pack whose macros made new lines had every line of every pack read anew each few seconds.)
+    static constexpr std::size_t kMost = 256;
+    template <class T>
+    struct Kept {
+        std::unordered_map<std::string, T> now, before;
+    };
+    Kept<std::shared_ptr<const CommandParse>> lines;  // read as a game master, as a function's are
+    Kept<CommandRunner::SelectorPtr> selectors;
+    Kept<std::shared_ptr<const nlohmann::json>> data;  // "<kind>/<id>" of the packs' and the game's data files; null: there is none
+    template <class T, class Make>
+    static T of(Kept<T>& kept, const std::string& key, const Make& make) {  // (a copy of the pointer: what runs may let go of it)
+        if (const auto it = kept.now.find(key); it != kept.now.end()) return it->second;
+        const auto old = kept.before.find(key);
+        T made = old != kept.before.end() ? old->second : make();
+        if (kept.now.size() >= kMost) kept.before = std::move(kept.now), kept.now.clear();
+        kept.now.emplace(key, made);
+        return made;
+    }
+    static CommandCache& of(GameSession& s) {
+        if (!s.commandCache_) s.commandCache_ = std::make_shared<CommandCache>();
+        return *s.commandCache_;
+    }
+};
+
+inline CommandRunner::SelectorPtr CommandRunner::selector(const std::string& text) const {
+    return CommandCache::of(CommandCache::of(s).selectors, text, [&] { return readySelector(text); });
+}
 
 }  // namespace falcon

@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <map>
 #include <set>
@@ -44,6 +45,42 @@ int testStructureLoot(const std::filesystem::path& dataDir, const std::filesyste
         }
         check(same && draft->biomes && draft->light, "is not the terrain", "draft");
         check(pipeline->draft(46, 40) == nullptr, "made a terrain nobody has", "draft");
+    }
+    {   // what the caches put away in a file and get back wrong is made anew (it ended the thread that makes chunks, 2026-12-29)
+        const auto env = [](const char* name, const char* value) {
+#ifdef _WIN32
+            _putenv_s(name, value);
+#else
+            if (*value) setenv(name, value, 1);
+            else unsetenv(name);
+#endif
+        };
+        const auto whole = WorldPipeline::create(*generator, blocks, dataDir, cacheDir, 12345, error);
+        const std::filesystem::path dir = cacheDir / "spill";
+        env("FALCON_LOW_MEM", "1"), env("FALCON_TERRAIN_CAP", "12"), env("FALCON_RUN_CAP", "10");
+        const auto small = WorldPipeline::create(*generator, blocks, dataDir, dir, 12345, error);
+        env("FALCON_LOW_MEM", ""), env("FALCON_TERRAIN_CAP", ""), env("FALCON_RUN_CAP", "");
+        worldgen::ChunkExtras extras;
+        int differ = 0, bytes = 0;
+        for (int round = 0; round < 2; ++round) {
+            for (int i = 0; i < 16; ++i) {
+                const auto a = whole->generate(i % 4, i / 4, extras), b = small->generate(i % 4, i / 4, extras);
+                for (int y = kMinY; y < kMaxY; ++y)
+                    for (int c = 0; c < 256; ++c) differ += a->at(c & 15, y, c >> 4) != b->at(c & 15, y, c >> 4);
+            }
+            if (round == 1) break;
+            for (const auto& file : std::filesystem::directory_iterator(dir)) {
+                if (file.path().extension() != ".bin") continue;
+                const auto size = static_cast<long>(std::filesystem::file_size(file.path()));
+                if (std::FILE* f = std::fopen(file.path().string().c_str(), "r+b")) {
+                    const std::string junk(static_cast<std::size_t>(size), '\xff');  // (the count of a list: 4,294,967,295)
+                    bytes += static_cast<int>(std::fwrite(junk.data(), 1, junk.size(), f));
+                    std::fclose(f);
+                }
+            }
+        }
+        check(bytes > 100000, "nothing was put away", "spill");
+        check(differ == 0, "a chunk came back different", "spill");
     }
     {   // the runs see what the ones before them put there, and a chunk is the same whichever way the world was walked; a world from before that has its own
         int differ = 0, older = 0, across = 0;

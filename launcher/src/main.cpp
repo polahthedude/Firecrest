@@ -1,7 +1,7 @@
 // Falcon Builder: makes Falcon for a console from the player's own copy of the game. The window is a web view with one page (ui/index.html);
 // everything it can ask for is in app.hpp.
 //
-// Without a window:   FalconBuilder --build wii --out <file.zip | folder> [--legacy4j <mod.jar>] [--jar <client.jar>] [--keys <keys.bin>]
+// Without a window:   FalconBuilder --build wii | 3ds --out <file.zip | folder> | --wifi <address | auto> [--legacy4j <mod.jar>] [--jar <client.jar>]
 //                     what it does goes to the log (and to stderr with FALCON_LAUNCHER_LOG_STDERR); exit code 0 when it is built
 // For development:    --screenshot <file.png> [--wait <ms>]   draws the window unseen, saves it, exits
 //                     --devtools          F12 and the page's context menu
@@ -21,9 +21,9 @@ using namespace launcher;
 namespace fs = std::filesystem;
 
 struct Args {
-    std::wstring build, out, legacy4j, jar, keys, screenshot;
+    std::wstring build, out, wifi, legacy4j, jar, screenshot;
     int wait = 1500;
-    bool devtools = false;
+    bool devtools = false, music = true;
 };
 
 Args parseArgs() {
@@ -36,9 +36,10 @@ Args parseArgs() {
         std::wstring wait;
         if (a == L"--build") value(args.build);
         else if (a == L"--out") value(args.out);
+        else if (a == L"--wifi") value(args.wifi);
+        else if (a == L"--no-music") args.music = false;
         else if (a == L"--legacy4j") value(args.legacy4j);
         else if (a == L"--jar") value(args.jar);
-        else if (a == L"--keys") value(args.keys);
         else if (a == L"--screenshot") value(args.screenshot);
         else if (a == L"--wait") value(wait), args.wait = _wtoi(wait.c_str());
         else if (a == L"--devtools") args.devtools = true;
@@ -55,7 +56,7 @@ std::optional<fs::path> pickPath(HWND owner, const std::string& what) {
     if (what == "pack") dialog->SetFileTypes(1, zip);
     if (what == "jar") dialog->SetFileTypes(1, jar);
     if (what == "legacy4j") dialog->SetFileTypes(1, mod);
-    if (save) dialog->SetFileTypes(1, zip), dialog->SetDefaultExtension(L"zip"), dialog->SetFileName(L"Firecrest for Wii.zip");
+    if (save) dialog->SetFileTypes(1, zip), dialog->SetDefaultExtension(L"zip"), dialog->SetFileName(L"Firecrest.zip");
     dialog->SetTitle(what == "jar" ? L"Choose the client .jar" : what == "legacy4j" ? L"Choose the Legacy4J mod's .jar" : save ? L"Save the game as" : what == "card" ? L"Choose your SD card" : what == "pack" ? L"Choose the pack's .zip" : L"Choose the SD card or a folder");
     if (folder) {
         FILEOPENDIALOGOPTIONS options = 0;
@@ -75,9 +76,11 @@ std::optional<fs::path> pickPath(HWND owner, const std::string& what) {
 }
 
 int buildOnly(App& app, const Args& args) {
-    if (args.build != L"wii" || args.out.empty()) return 2;
+    const bool n3ds = args.build == L"3ds";
+    if ((!n3ds && args.build != L"wii") || (args.out.empty() && (!n3ds || args.wifi.empty()))) return 2;
     App::Choices choices;
-    choices.legacy4j = args.legacy4j, choices.jar = args.jar, choices.keys = args.keys, choices.output = args.out;
+    choices.console = n3ds ? "3ds" : "wii", choices.address = args.wifi == L"auto" ? "" : narrow(args.wifi), choices.music = args.music;
+    choices.legacy4j = args.legacy4j, choices.jar = args.jar, choices.output = args.out;
     return app.buildNow(choices) ? 0 : 1;
 }
 
@@ -90,7 +93,7 @@ void whenLoaded(WebHost& host, const std::function<void()>& then, int waited = 0
 int run(HINSTANCE instance, const Args& args) {
     logLine("Firecrest Builder " FALCON_LAUNCHER_VERSION " starting");
     const std::unique_ptr<HttpClient> http = makeSystemHttpClient("FirecrestBuilder/" FALCON_LAUNCHER_VERSION);
-    AppOptions options{embeddedResource(L"WII_GAME"), embeddedResource(L"WII_CHANNEL"), embeddedResource(L"GAME_TABLES"), embeddedResource(L"PC_GAME")};
+    AppOptions options{embeddedResource(L"WII_GAME"), embeddedResource(L"WII_CHANNEL"), embeddedResource(L"N3DS_GAME"), embeddedResource(L"GAME_TABLES"), embeddedResource(L"PC_GAME")};
     if (!args.build.empty()) {
         App app(*http, options, {});
         return buildOnly(app, args);
@@ -120,6 +123,7 @@ int run(HINSTANCE instance, const Args& args) {
     AppHooks hooks;
     hooks.emit = [&](const std::string& state) { host.post(state); };
     hooks.pick = [&](const std::string& what) { return pickPath(host.window(), what); };
+    hooks.cards = findCards;
     app = std::make_unique<App>(*http, options, hooks);
     if (!host.create()) return 1;
     app->start();

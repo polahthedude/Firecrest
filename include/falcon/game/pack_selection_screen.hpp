@@ -1,5 +1,6 @@
 #pragma once
 
+#include "falcon/game/pack_textures.hpp"
 #include "falcon/gfx/texture.hpp"
 #include "falcon/packs/pack_selection_model.hpp"
 #include "falcon/ui/scroll_list.hpp"
@@ -29,6 +30,7 @@ public:
     enum class Action { Select, Unselect, MoveUp, MoveDown };
     void request(Action action, const std::string& packId);
 
+    void getMore();  // the packs of Modrinth; one that is downloaded there is chosen here
     [[nodiscard]] const PackSelectionModel& model() const { return *model_; }
     [[nodiscard]] ScreenServices& services() { return services_; }
     // The pack's icon as a texture (created on first use); the "unknown pack" icon if it has none.
@@ -50,7 +52,7 @@ private:
 
     ScreenServices& services_;
     std::unique_ptr<PackSelectionModel> model_;
-    std::unordered_map<std::string, Texture2D> icons_;
+    PackTextures icons_;
 
     ScrollList* availableList_ = nullptr;
     ScrollList* selectedList_ = nullptr;

@@ -2,6 +2,7 @@
 
 #include "falcon/assets/nbt.hpp"
 #include "falcon/util/text_util.hpp"
+#include "falcon/world/game_world.hpp"
 
 #include <fstream>
 #include <iterator>
@@ -60,6 +61,8 @@ std::optional<LevelInfo> readLevelInfo(const std::filesystem::path& worldDir) {
         if (const NbtTag* rules = own->get("game_rules")) {
             for (const auto& [rule, value] : rules->fields) info.gameRules[rule] = value.text;
         }
+    } else {
+        describeGameWorld(worldDir, *data, generation, info);
     }
     return info;
 }

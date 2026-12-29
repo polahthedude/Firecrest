@@ -273,6 +273,15 @@ std::unique_ptr<MobRenderer> MobRenderer::create(const ResourceManager& resource
     return out;
 }
 
+void MobRenderer::letGo() {
+    glow_.clear();  // (it points at the pictures)
+    loading_.clear(), reading_.clear();
+    loaded_.clear(), armorTextures_.clear(), paintingTextures_.clear();
+    wings_.reset(), babyWings_.reset(), wingsTried_ = false;
+    glint_ = {}, glintTried_ = false;
+    plainFrame_ = {}, glowFrame_ = {}, plainMapFrame_ = {}, glowMapFrame_ = {};
+}
+
 void MobRenderer::renderGuardianGhost(const Matrix4f& viewProj, const Matrix4f& view, float age) {
     Loaded& loaded = load("elder_guardian");
     const float t = age / 30.0f;
@@ -651,6 +660,43 @@ void MobRenderer::render(const Matrix4f& viewProj, const std::array<double, 3>& 
                 rightArm->rotation[0] -= down * 1.2f - in * (pose.headPitch * kDegrees - 0.7f) * 0.75f;
                 rightArm->rotation[1] += std::sin(std::sqrt(pose.swing) * 2.0f * kPi) * 0.4f;
                 rightArm->rotation[2] -= in * 0.4f;
+            }
+        }
+        if (pose.aim != MobPose::Aim::None && rightArm != nullptr && leftArm != nullptr) {
+            const EntityPart* head = model.find("head");
+            const float headX = head != nullptr ? head->rotation[0] : 0.0f, headY = head != nullptr ? head->rotation[1] : 0.0f;
+            switch (pose.aim) {
+                case MobPose::Aim::None: break;
+                case MobPose::Aim::Bow:
+                    if (type == "illusioner") {  // IllagerModel.setupAnim, BOW_AND_ARROW
+                        rightArm->rotation = {-kPi / 2.0f + headX, -0.1f + headY, 0.0f};
+                        leftArm->rotation = {-0.9424779f + headX, headY - 0.4f, kPi / 2.0f};
+                    } else {  // HumanoidModel.poseRightArm, BOW_AND_ARROW: both arms up along the look, the string hand a little in
+                        rightArm->rotation = {-kPi / 2.0f + headX, -0.1f + headY, 0.0f};
+                        leftArm->rotation = {-kPi / 2.0f + headX, 0.5f + headY, 0.0f};
+                    }
+                    break;
+                case MobPose::Aim::CrossbowHold:  // AnimationUtils.animateCrossbowHold
+                    rightArm->rotation = {-kPi / 2.0f + headX + 0.1f, -0.3f + headY, 0.0f};
+                    leftArm->rotation = {-1.5f + headX, 0.6f + headY, 0.0f};
+                    break;
+                case MobPose::Aim::CrossbowCharge: {  // AnimationUtils.animateCrossbowCharge
+                    const float drawn = std::clamp(pose.crossbowTicks / 25.0f, 0.0f, 1.0f);
+                    rightArm->rotation = {-0.97079635f, -0.8f, 0.0f};
+                    leftArm->rotation = {-0.97079635f + (-kPi / 2.0f + 0.97079635f) * drawn, 0.4f + 0.45f * drawn, 0.0f};
+                    break;
+                }
+                case MobPose::Aim::Blade: {  // SkeletonModel.setupAnim, after someone without a bow: both arms out in front, down and together at a blow
+                    const float in = std::sin(pose.swing * kPi), down = std::sin((1.0f - (1.0f - pose.swing) * (1.0f - pose.swing)) * kPi);
+                    rightArm->rotation = {-kPi / 2.0f - in * 1.2f + down * 0.4f, -(0.1f - in * 0.6f), 0.0f};
+                    leftArm->rotation = {-kPi / 2.0f - in * 1.2f + down * 0.4f, 0.1f - in * 0.6f, 0.0f};
+                    break;
+                }
+            }
+            if (pose.aim == MobPose::Aim::Bow || pose.aim == MobPose::Aim::Blade) {  // AnimationUtils.bobArms
+                const float roll = std::cos(age * 0.09f) * 0.05f + 0.05f, lift = std::sin(age * 0.067f) * 0.05f;
+                rightArm->rotation[2] += roll, leftArm->rotation[2] -= roll;
+                rightArm->rotation[0] += lift, leftArm->rotation[0] -= lift;
             }
         }
         if (pose.casting) {  // IllagerModel.setupAnim, SPELLCASTING: both arms raised to the sides, waving

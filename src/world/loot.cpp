@@ -365,10 +365,13 @@ void BlockLoot::applyModifiers(const json& modifiers, Context& c, ItemStack& sta
         } else if (type == "set_name") {  // SetNameFunction: a translated name of its own (an abandoned camp's maps)
             if (const auto n = m.find("name"); n != m.end()) stack.components = editComponents(stack.components, {}, withoutNamespace(m.value("target", std::string("custom_name"))).c_str(), n->dump());
         } else if (type == "set_components") {
-            for (const auto& [key, value] : m.value("components", json::object()).items()) stack.components = editComponents(stack.components, {}, withoutNamespace(key), value.dump());
+            // (named: a range-for lets go of what a temporary's items() walk over, and a chest with such an item ended the game)
+            const json components = m.value("components", json::object());
+            for (const auto& [key, value] : components.items()) stack.components = editComponents(stack.components, {}, withoutNamespace(key), value.dump());
         } else if (type == "set_enchantments") {
             std::vector<std::pair<std::string, int>> list;
-            for (const auto& [key, value] : m.value("enchantments", json::object()).items()) list.emplace_back(withoutNamespace(key), sampleCount(value, c));
+            const json enchantments = m.value("enchantments", json::object());
+            for (const auto& [key, value] : enchantments.items()) list.emplace_back(withoutNamespace(key), sampleCount(value, c));
             setEnchantments(stack, list, false);
         } else if (type == "set_ominous_bottle_amplifier") {
             stack.components = "[ominous_bottle_amplifier=" + std::to_string(sampleCount(m["amplifier"], c)) + "]";

@@ -93,15 +93,17 @@ const std::map<std::string, double>* attributeDefaults(const std::filesystem::pa
 
 std::string CommandRunner::nameOf(int mob) {
     if (mob == 0) return s.services_.playerName;
+    if (const ItemEntity* e = itemOf(mob)) return e->marker ? tr("entity.minecraft.marker") : itemDisplayName(e->stack, s.services_.language);
     const Mob* m = s.mobSim_ ? s.mobSim_->find(mob) : nullptr;
     if (m == nullptr) return "Server";
     return m->customName.empty() ? tr("entity.minecraft." + std::string(m->species->id)) : m->customName;
 }
 
-std::optional<CommandRunner::Found> CommandRunner::oneEntity(const std::string& text) {
-    const Selector sel = selector(text);
+std::optional<CommandRunner::Found> CommandRunner::oneEntity(const std::string& text, bool items) {
+    const SelectorPtr selRead = selector(text);
+    const Selector& sel = *selRead;
     if (!selectorOptionsKnown(sel)) return std::nullopt;
-    const std::vector<Found> found = entities(sel);
+    const std::vector<Found> found = entities(sel, items);
     if (found.size() != 1) {
         fail(tr(found.empty() ? "argument.entity.notfound.entity" : "argument.entity.toomany"));
         return std::nullopt;
@@ -141,18 +143,19 @@ DataPacks& CommandRunner::packs(GameSession& s) {
         s.packsRead_ = true;
         s.packs_.read(s.savePath_.parent_path() / "datapacks", s.cmd_.packsOff, s.cmd_.packOrder);
         s.registryNames_.clear();
+        s.commandCache_.reset();
     }
     return s.packs_;
 }
 
 // Runs a function's lines from `from`. False when it cannot be run at all (`error` says why); `out` holds what its /return gave.
 bool CommandRunner::call(GameSession& s, const std::string& id, const NbtTag* arguments, const Source& from, int depth, Frame& out, int& ran, std::string& error) {
-    const std::vector<std::string>* found = packs(s).function(id);
+    const DataPacks::Lines found = packs(s).function(id);
     if (found == nullptr) {
         error = fill(s.services_.language.get("arguments.function.unknown"), {id});
         return false;
     }
-    const std::vector<std::string>& lines = *found;  // (/reload and /datapack read the packs anew at the next tick, never under a running function)
+    const std::vector<std::string>& lines = *found;
     std::vector<std::string> filled;
     if (std::any_of(lines.begin(), lines.end(), [](const std::string& l) { return l[0] == '$'; })) {
         for (const std::string& line : lines) {
@@ -189,14 +192,14 @@ void CommandRunner::functionCommand() {
     } else if (has("with")) {
         const auto target = dataTarget(has("block") ? "block" : has("entity") ? "entity" : "storage", arg("source"));
         if (!target) return;
-        NbtTag data = readData(*target);
+        NbtTag room;
         if (find("path") != nullptr) {
             const auto path = NbtPath::parse(arg("path"));
             if (!path) return fail(tr("arguments.nbtpath.node.invalid"));
-            const std::vector<NbtTag*> at = path->get(data);
+            const std::vector<NbtTag*> at = path->get(lookAt(*target, room, &*path));
             if (at.size() != 1) return fail(at.empty() ? tr("arguments.nbtpath.nothing_found", {path->text()}) : tr("commands.data.get.multiple"));
             macro = *at[0];
-        } else macro = std::move(data);
+        } else macro = lookAt(*target, room);
         if (macro->type != NbtTag::Type::Compound) return fail(tr("commands.function.error.argument_not_compound", {toSnbt(*macro)}));
     }
     int ran = 0, sum = 0;
@@ -267,7 +270,7 @@ void CommandRunner::scheduleCommand() {
     if (packs(s).named(name).empty()) return fail(name[0] == '#' ? tr("arguments.function.tag.unknown", {name.substr(1)}) : tr("arguments.function.unknown", {name}));
     const std::int64_t in = ticksOf(arg("time"));
     if (in <= 0) return fail(tr("commands.schedule.same_tick"));
-    if (const auto* lines = packs(s).function(name); lines != nullptr && std::any_of(lines->begin(), lines->end(), [](const std::string& l) { return l[0] == '$'; })) return fail(tr("commands.schedule.macro"));
+    if (const auto lines = packs(s).function(name); lines != nullptr && std::any_of(lines->begin(), lines->end(), [](const std::string& l) { return l[0] == '$'; })) return fail(tr("commands.schedule.macro"));
     if (!has("append")) std::erase_if(list, [&](const CommandState::Scheduled& e) { return e.name == name; });
     list.push_back({name, s.gameTime_ + in});
     result = static_cast<int>((s.gameTime_ + in) % 2147483647);
@@ -344,6 +347,7 @@ void GameSession::tickCommands() {
     if (remote_ || !commands_) return;
     if (packsStale_) packsStale_ = packsRead_ = loadedPacks_ = false;
     commandsRun_ = 0;
+    std::erase_if(markers_, [](const ItemEntity& m) { return m.gone(); });
     CommandRunner::Source server;
     server.mob = kServer;
     const std::array<double, 3> spawn = worldSpawn();
@@ -562,17 +566,20 @@ void CommandRunner::attributeCommand() {
 // ---- predicates and number providers ----
 
 // A JSON argument: a file's id ("minecraft:block/fast_cooking"), or the thing itself in SNBT.
-std::optional<json> CommandRunner::dataArgument(const char* kind, const std::string& text) {
+std::shared_ptr<const json> CommandRunner::dataArgument(const char* kind, const std::string& text) {
     if (!text.empty() && (text[0] == '{' || text[0] == '[' || text[0] == '-' || text[0] == '.' || std::isdigit(static_cast<unsigned char>(text[0])))) {
         const auto tag = parseSnbt(text);
-        return tag ? std::optional<json>(nbtToJson(*tag)) : std::nullopt;
+        return tag ? std::make_shared<const json>(nbtToJson(*tag)) : nullptr;
     }
-    if (text.find("..") != std::string::npos) return std::nullopt;
+    if (text.find("..") != std::string::npos) return nullptr;
     const std::string id = full(text);
     const std::size_t colon = id.find(':');
-    const auto own = packs(s).file(kind, id);
-    json doc = own ? json::parse(*own, nullptr, false) : readJsonFile(s.dataRoot_ / "data" / id.substr(0, colon) / kind / (id.substr(colon + 1) + ".json"));
-    return doc.is_discarded() ? std::nullopt : std::optional<json>(std::move(doc));
+    const DataPacks& all = packs(s);  // (first: it empties the cache when it reads them anew)
+    return CommandCache::of(CommandCache::of(s).data, std::string(kind) + "/" + id, [&]() -> std::shared_ptr<const json> {
+        const auto own = all.file(kind, id);
+        json doc = own ? json::parse(*own, nullptr, false) : readJsonFile(s.dataRoot_ / "data" / id.substr(0, colon) / kind / (id.substr(colon + 1) + ".json"));
+        return doc.is_discarded() ? nullptr : std::make_shared<const json>(std::move(doc));
+    });
 }
 
 bool CommandRunner::placeMatches(const json& predicate, double x, double y, double z) {
@@ -592,7 +599,8 @@ bool CommandRunner::placeMatches(const json& predicate, double x, double y, doub
             const json blocks = value.value("blocks", json());
             const auto is = [&](const json& b) { return b.is_string() && matches(here, b.get<std::string>()); };
             if (!blocks.is_null() && !(blocks.is_array() ? std::any_of(blocks.begin(), blocks.end(), is) : is(blocks))) return false;
-            for (const auto& [name, wanted] : value.value("state", json::object()).items()) {
+            const json states = value.value("state", json::object());  // (named: a range-for lets go of what a temporary's items() walk over)
+            for (const auto& [name, wanted] : states.items()) {
                 if (!wanted.is_string() || s.registry_->get(here, name) != wanted.get<std::string>()) return false;
             }
         } else if (key == "structures") {
@@ -653,7 +661,7 @@ bool CommandRunner::entityMatches(const json& predicate, int mob) {
             }
         } else if (key == "nbt") {
             const auto pattern = value.is_string() ? parseSnbt(value.get<std::string>()) : std::nullopt;
-            if (!pattern || !nbtMatches(*pattern, entityNbt(m == nullptr, m))) return false;
+            if (!pattern || !nbtMatches(*pattern, entityNbt(m == nullptr, m, &*pattern))) return false;
         } else if (key == "team") {
             const Team* t = s.scoreboard_.teamOf(m ? mobHolder(*m) : s.services_.playerName);
             if (t == nullptr || !value.is_string() || t->name != value.get<std::string>()) return false;
@@ -723,7 +731,8 @@ bool CommandRunner::predicateMet(const json& p, int mob, int depth) {
     if (type == "match_block") return placeMatches(json{{"block", p}}, src.x, src.y, src.z);
     if (type == "entity_scores") {
         const Mob* m = mob != 0 && s.mobSim_ ? s.mobSim_->find(mob) : nullptr;
-        for (const auto& [objective, range] : p.value("scores", json::object()).items()) {
+        const json scores = p.value("scores", json::object());
+        for (const auto& [objective, range] : scores.items()) {
             const auto v = s.scoreboard_.score(m ? mobHolder(*m) : s.services_.playerName, objective);
             if (!v || !within(range, *v)) return false;
         }
@@ -737,8 +746,9 @@ std::optional<double> CommandRunner::providerValue(const json& provider, bool in
     ProviderContext context;
     context.condition = [&](const json& c) { return predicateMet(c, src.mob); };
     context.named = [&](const std::string& id) {
-        const auto first = dataArgument(integer ? "context_int_provider" : "context_float_provider", id);
-        return first ? first : dataArgument(integer ? "context_float_provider" : "context_int_provider", id);
+        auto named = dataArgument(integer ? "context_int_provider" : "context_float_provider", id);
+        if (!named) named = dataArgument(integer ? "context_float_provider" : "context_int_provider", id);
+        return named ? std::optional<json>(*named) : std::nullopt;
     };
     context.random = [&] { return static_cast<double>(s.randomFloat()); };
     context.other = [&](const json& p) -> std::optional<double> {
@@ -748,15 +758,16 @@ std::optional<double> CommandRunner::providerValue(const json& provider, bool in
             std::string holder = target.is_object() ? target.value("name", std::string()) : std::string();
             if (holder.empty()) {
                 const Mob* m = src.mob != 0 && s.mobSim_ ? s.mobSim_->find(src.mob) : nullptr;
-                holder = m ? mobHolder(*m) : s.services_.playerName;
+                const ItemEntity* const e = itemOf(src.mob);
+                holder = m ? mobHolder(*m) : e != nullptr ? itemHolder(*e) : s.services_.playerName;
             }
             const auto v = s.scoreboard_.score(holder, p.value("score", std::string()));
             return static_cast<double>(v.value_or(0)) * p.value("scale", 1.0);
         }
         if (type == "storage") {
-            NbtTag data = readData({'s', 0, {}, full(p.value("storage", std::string())), {}});
+            NbtTag room;
             const auto path = NbtPath::parse(p.value("path", std::string()));
-            const std::vector<NbtTag*> at = path ? path->get(data) : std::vector<NbtTag*>{};
+            const std::vector<NbtTag*> at = path ? path->get(lookAt({'s', 0, {}, full(p.value("storage", std::string())), {}}, room)) : std::vector<NbtTag*>{};
             return at.size() == 1 && at[0]->isNumber() ? nbtNumber(*at[0]) : 0.0;
         }
         return std::nullopt;
@@ -989,6 +1000,12 @@ void CommandRunner::moveEntity(int mob, double x, double y, double z, std::optio
         s.holdForLoading();
         return;
     }
+    if (ItemEntity* e = itemOf(mob)) {
+        e->x = e->xo = x, e->y = e->yo = y, e->z = e->zo = z;
+        if (yaw) e->yaw = *yaw;
+        if (pitch && e->marker) e->pitch = *pitch;
+        return;
+    }
     Mob* m = s.mobSim_ ? s.mobSim_->find(mob) : nullptr;
     if (m == nullptr) return;
     m->x = m->xo = x, m->y = m->yo = y, m->z = m->zo = z;
@@ -999,7 +1016,8 @@ void CommandRunner::moveEntity(int mob, double x, double y, double z, std::optio
 }
 
 void CommandRunner::spreadPlayersCommand() {
-    const Selector sel = selector(arg("targets"));
+    const SelectorPtr selRead = selector(arg("targets"));
+    const Selector& sel = *selRead;
     if (!selectorOptionsKnown(sel)) return;
     const std::vector<Found> who = entities(sel);
     if (who.empty()) return fail(tr("argument.entity.notfound.entity"));
@@ -1087,7 +1105,8 @@ void CommandRunner::swingCommand() {
     std::vector<int> who;
     if (find("targets") == nullptr) who.push_back(src.mob);
     else {
-        const Selector sel = selector(arg("targets"));
+        const SelectorPtr selRead = selector(arg("targets"));
+        const Selector& sel = *selRead;
         if (!selectorOptionsKnown(sel)) return;
         for (const Found& e : entities(sel)) who.push_back(e.mob);
         if (who.empty()) return fail(tr("argument.entity.notfound.entity"));
@@ -1205,7 +1224,7 @@ void CommandRunner::dialogCommand() {
     }
     auto dialog = dataArgument("dialog", arg("dialog"));
     if (!dialog || !dialog->is_object()) return fail(tr("argument.resource_or_id.no_such_element", {full(arg("dialog")), "minecraft:dialog"}));
-    s.dialog_ = std::make_shared<const json>(std::move(*dialog));
+    s.dialog_ = std::move(dialog);
     say(tr("commands.dialog.show.single", {s.services_.playerName}));
 }
 
@@ -1259,16 +1278,16 @@ json CommandRunner::resolved(const json& c, int depth) {
         }
     } else if (const std::string who = text("selector"); !who.empty()) {
         std::string names;
-        for (const Found& e : entities(selector(who))) names += (names.empty() ? "" : ", ") + nameOf(e.mob);
+        for (const Found& e : entities(*selector(who))) names += (names.empty() ? "" : ", ") + nameOf(e.mob);
         parts.push_back(names);
     } else if (const std::string where = text("nbt"); !where.empty()) {
         const char* kind = c.contains("storage") ? "storage" : c.contains("block") ? "block" : "entity";
         const auto target = dataTarget(kind, text(kind));
         const auto path = NbtPath::parse(where);
         if (target && path) {
-            NbtTag data = readData(*target);
+            NbtTag room;
             std::string all;
-            for (const NbtTag* found : path->get(data)) all += (all.empty() ? "" : ", ") + (found->type == NbtTag::Type::String ? found->text : toSnbt(*found));
+            for (const NbtTag* found : path->get(lookAt(*target, room, &*path))) all += (all.empty() ? "" : ", ") + (found->type == NbtTag::Type::String ? found->text : toSnbt(*found));
             const json inner = c.value("interpret", false) ? json::parse(all, nullptr, false) : json();
             parts.push_back(inner.is_discarded() || inner.is_null() ? json(all) : resolved(inner, depth + 1));
         }
@@ -1301,7 +1320,7 @@ std::vector<std::string> GameSession::dialogsNamed(const std::string& idOrTag) {
     if (remote_) return remote_->dialogTag(full(idOrTag.substr(1)));
     std::vector<std::string> out;
     std::string path = full(idOrTag.substr(1));
-    std::ifstream in(dataRoot_ / "data" / path.substr(0, path.find(':')) / "tags" / "dialog" / (path.substr(path.find(':') + 1) + ".json"), std::ios::binary);
+    std::istringstream in = datapacks::open(dataRoot_ / "data" / path.substr(0, path.find(':')) / "tags" / "dialog" / (path.substr(path.find(':') + 1) + ".json"));
     const json tag = json::parse(in, nullptr, false);
     if (!tag.is_object() || !tag.contains("values")) return out;
     for (const json& v : tag["values"]) {
@@ -1318,7 +1337,7 @@ std::shared_ptr<const json> GameSession::dialogNamed(const std::string& id) {
     }
     CommandRunner runner{*this, {}, {}, {}};
     auto dialog = runner.dataArgument("dialog", id);
-    return dialog && dialog->is_object() ? std::make_shared<const json>(std::move(*dialog)) : nullptr;
+    return dialog && dialog->is_object() ? dialog : nullptr;
 }
 
 json GameSession::serverLinkButtons() const {

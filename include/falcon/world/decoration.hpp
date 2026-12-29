@@ -2,7 +2,6 @@
 
 #include "falcon/world/block_registry.hpp"
 #include "falcon/world/chunk.hpp"
-#include "falcon/worldgen/lod_surface.hpp"
 #include "falcon/worldgen/overworld_generator.hpp"
 
 #include <array>
@@ -26,20 +25,6 @@ namespace falcon {
 class Decorator {
 public:
     Decorator(const worldgen::OverworldGenerator& generator, const BlockRegistry& registry, std::int64_t seed);
-
-    // What a biome grows, for the far levels of detail (worldgen/lod_surface.hpp), which draw forests without making a tree: how many trees a chunk of it has, the kind of the
-    // commonest (0 none, 1 oak, 2 birch, 3 spruce, 4 acacia, 5 jungle, 6 cherry, 7 dark oak) and how tall such a tree usually is.
-    [[nodiscard]] worldgen::LodTrees treeFacts(worldgen::BiomeId biome) const;
-
-    // The blocks of the trees that reach into the square x0 .. x0 + size - 1, z0 .. z0 + size - 1, as decorate() makes them, each to `block` (its place, leaves or log,
-    // and the kind as LodTrees counts them): the far terrain's trees. `groundAt(x, z)`: the y of the top block there, or INT_MIN when the caller does not know it
-    // (asked of the generator). ponytail: a tree on a plant or in a pond that decorate() would drop is kept (the ground's top block is not known here).
-    void treeBlocks(int x0, int z0, int size, const std::function<int(int, int)>& groundAt, const std::function<void(int, int, int, bool, int)>& block) const;
-
-    // The plants (grass, ferns, flowers, cacti, ...) in the same square, as decorate() lays them down, each block to `block`: the far terrain's near plants.
-    // `groundAt(x, z)`: the y of the top block there and what it is.
-    void plantBlocks(int x0, int z0, int size, const std::function<std::pair<int, worldgen::LodGround>(int, int)>& groundAt,
-                     const std::function<void(int, int, int, Block)>& block) const;
 
     // Decorates a freshly generated chunk (before it is shared with other threads).
     void decorate(Chunk& chunk, int chunkX, int chunkZ, const worldgen::ChunkExtras& extras) const;
@@ -92,9 +77,7 @@ private:
     // The patch features of the game's data the biome lists (sugar cane, pumpkins, mushrooms, firefly bushes, ...), with the game's counts.
     static void addFeatures(Profile& profile, const std::vector<std::string>& features);
     // Returns the tree it made (a poplar spot may give a spruce or none, as the game's dappled forest does).
-    // (sink: every block goes to it, unclipped, instead of the chunk's edits)
-    Tree placeTree(std::vector<Edit>& edits, Tree kind, int chunkX, int chunkZ, int wx, int groundY, int wz, std::uint64_t h,
-                   const std::function<void(int, int, int, bool, int)>* sink = nullptr) const;
+    Tree placeTree(std::vector<Edit>& edits, Tree kind, int chunkX, int chunkZ, int wx, int groundY, int wz, std::uint64_t h) const;
     // A tree's own number at a column (below 1, smallest wins), or -1 where none can stand: above every biome's density, or beaten by a smaller one within 2.
     [[nodiscard]] double treeCandidate(int wx, int wz) const;
     // The tree a candidate grows on ground at `ground` of the biome (None: none), and its hash.

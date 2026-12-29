@@ -98,16 +98,12 @@ void GameOptions::save(OptionsFile& f) const {
     f.set("smallText", smallText);
     f.set("controlHints", controlHints);
     f.set("fullscreen", fullscreen);
-    f.set("exclusiveFullscreen", exclusiveFullscreen);
-    f.set("fullscreenMode", exclusiveFullscreenMode);
     f.set("gamma", gamma);
     f.set("legacyGamma", legacyGamma);
     f.set("graphicsBackend", std::string(graphicsApiId(graphicsApi)));
     f.set("graphicsPreset", static_cast<int>(graphicsPreset));
     f.set("biomeBlendRadius", biomeBlendRadius);
     f.set("renderDistance", renderDistance);
-    f.set("prioritizeChunkUpdates", static_cast<int>(prioritizeChunkUpdates));
-    f.set("simulationDistance", simulationDistance);
     f.set("ao", ambientOcclusion);
     f.set("renderClouds", static_cast<int>(cloudStatus));
     f.set("particles", static_cast<int>(particles));
@@ -122,9 +118,6 @@ void GameOptions::save(OptionsFile& f) const {
     f.set("textureFiltering", static_cast<int>(textureFiltering));
     f.set("maxAnisotropyBit", maxAnisotropyBit);
     f.set("weatherRadius", weatherRadius);
-    f.set("lodsEnabled", lodsEnabled);
-    f.set("lodChunkRadius", lodChunkRadius);
-    f.set("lodDetail", lodDetail);
     f.set("showAutosaveIndicator", showAutosaveIndicator);
     f.set("animatedCharacter", animatedCharacter);
     f.set("interfaceOpacity", interfaceOpacity);
@@ -264,8 +257,6 @@ void GameOptions::load(const OptionsFile& f) {
     smallText = f.getBool("smallText", smallText);
     controlHints = f.getBool("controlHints", controlHints);
     fullscreen = f.getBool("fullscreen", fullscreen);
-    exclusiveFullscreen = f.getBool("exclusiveFullscreen", exclusiveFullscreen);
-    exclusiveFullscreenMode = std::max(-1, f.getInt("fullscreenMode", exclusiveFullscreenMode));
     gamma = readUnit(f, "gamma", gamma);
     legacyGamma = readUnit(f, "legacyGamma", legacyGamma);
     if (f.contains("graphicsBackend")) {
@@ -277,8 +268,6 @@ void GameOptions::load(const OptionsFile& f) {
     graphicsPreset = readEnum(f, "graphicsPreset", graphicsPreset, 4);
     biomeBlendRadius = std::clamp(f.getInt("biomeBlendRadius", biomeBlendRadius), 0, 7);
     renderDistance = std::clamp(f.getInt("renderDistance", renderDistance), 2, maxRenderDistance());
-    prioritizeChunkUpdates = readEnum(f, "prioritizeChunkUpdates", prioritizeChunkUpdates, 3);
-    simulationDistance = std::clamp(f.getInt("simulationDistance", simulationDistance), 5, 32);
     ambientOcclusion = f.getBool("ao", ambientOcclusion);
     cloudStatus = readEnum(f, "renderClouds", cloudStatus, 3);
     particles = readEnum(f, "particles", particles, 3);
@@ -293,9 +282,6 @@ void GameOptions::load(const OptionsFile& f) {
     textureFiltering = readEnum(f, "textureFiltering", textureFiltering, 3);
     maxAnisotropyBit = std::clamp(f.getInt("maxAnisotropyBit", maxAnisotropyBit), 1, 3);
     weatherRadius = std::clamp(f.getInt("weatherRadius", weatherRadius), 3, 10);
-    lodsEnabled = f.getBool("lodsEnabled", lodsEnabled);
-    lodChunkRadius = std::clamp(f.getInt("lodChunkRadius", lodChunkRadius), 64, 8192);
-    lodDetail = std::clamp(f.getInt("lodDetail", lodDetail), 0, 2);
     showAutosaveIndicator = f.getBool("showAutosaveIndicator", showAutosaveIndicator);
     animatedCharacter = f.getBool("animatedCharacter", animatedCharacter);
     interfaceOpacity = readUnit(f, "interfaceOpacity", interfaceOpacity);

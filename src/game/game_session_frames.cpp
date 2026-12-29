@@ -95,6 +95,7 @@ int GameSession::pickFrame(const std::array<double, 3>& eye, const std::array<do
 // ItemFrame.interact: the held item goes in (one of it; a map in a frame is shown whole), or what is in it turns an eighth.
 void GameSession::useFrame(int index) {
     LocalFrame& f = frames_[static_cast<std::size_t>(index)];
+    if (f.fixed) return;
     const std::array<double, 3> where = {f.pos[0] + 0.5, f.pos[1] + 0.5, f.pos[2] + 0.5};
     const std::string prefix = f.glow ? "entity.glow_item_frame." : "entity.item_frame.";
     if (f.item.isEmpty()) {
@@ -116,6 +117,7 @@ void GameSession::useFrame(int index) {
 // ItemFrame.hurt: the item is knocked out first; an empty frame comes down (its item drops outside creative).
 void GameSession::hitFrame(int index) {
     LocalFrame& f = frames_[static_cast<std::size_t>(index)];
+    if (f.fixed && !creative()) return;
     const int* n = kStep[f.face];
     const double x = f.pos[0] + 0.5 - n[0] * 0.3, y = f.pos[1] + 0.5 - n[1] * 0.3, z = f.pos[2] + 0.5 - n[2] * 0.3;
     const std::array<int, 3> cell = f.pos;
@@ -144,7 +146,7 @@ void GameSession::tickFrames() {
     if (remote_ || (frames_.empty() && paintings_.empty()) || gameTime_ % 20 != 0) return;
     for (int i = static_cast<int>(frames_.size()) - 1; i >= 0; --i) {
         LocalFrame& f = frames_[static_cast<std::size_t>(i)];
-        if (f.dimension != dimension_ || !renderer_.level().isLoaded(f.pos[0], f.pos[2])) continue;
+        if (f.fixed || f.dimension != dimension_ || !renderer_.level().isLoaded(f.pos[0], f.pos[2])) continue;
         const int* n = kStep[f.face];
         const bool wall = registry_->state(renderer_.level().block(f.pos[0] - n[0], f.pos[1] - n[1], f.pos[2] - n[2])).has(kStateFullCollision);
         const bool room = registry_->state(renderer_.level().block(f.pos[0], f.pos[1], f.pos[2])).has(kStateReplaceable);
@@ -175,6 +177,7 @@ void GameSession::renderFrames(const std::array<double, 3>& camPos) {
         }
         int sky = 15, block = 0;
         renderer_.lightAtWithCarried(f.pos[0], f.pos[1], f.pos[2], sky, block);
+        if (!f.invisible || map)  // ponytail: a map in one that cannot be seen keeps its frame
         mobs_->renderItemFrame(renderer_.viewProjection(), camPos, f.glow, middle, yaw, icon, map ? (f.rotation % 4) * 2 : f.rotation,
                                f.glow ? std::array<float, 3>{1.0f, 1.0f, 1.0f} : entityLightColor(sky, block, static_cast<float>(services_.options.gamma)), map ? 0.5 : 0.25,
                                pitch);
@@ -359,13 +362,14 @@ NbtTag GameSession::paintingsToNbt() const {
         t.put("x", NbtTag::ofInteger(NbtTag::Type::Int, p.pos[0])).put("y", NbtTag::ofInteger(NbtTag::Type::Int, p.pos[1])).put("z", NbtTag::ofInteger(NbtTag::Type::Int, p.pos[2]));
         t.put("face", NbtTag::ofInteger(NbtTag::Type::Byte, p.face)).put("asset", NbtTag::ofString(p.asset));
         t.put("width", NbtTag::ofInteger(NbtTag::Type::Int, p.width)).put("height", NbtTag::ofInteger(NbtTag::Type::Int, p.height)).put("dimension", NbtTag::ofInteger(NbtTag::Type::Int, p.dimension));
+        if (!p.variant.empty()) t.put("variant", NbtTag::ofString(p.variant));
+        if (p.origin.type == NbtTag::Type::ByteArray) t.put("origin", p.origin);
         list.push_back(std::move(t));
     }
     return NbtTag::ofList(std::move(list));
 }
 
 void GameSession::paintingsFromNbt(const NbtTag& list) {
-    paintings_.clear();
     for (const NbtTag& t : list.items) {
         LocalPainting p;
         p.pos = {static_cast<int>(t.getInt("x")), static_cast<int>(t.getInt("y")), static_cast<int>(t.getInt("z"))};
@@ -374,6 +378,8 @@ void GameSession::paintingsFromNbt(const NbtTag& list) {
         p.width = std::max(1, static_cast<int>(t.getInt("width", 1)));
         p.height = std::max(1, static_cast<int>(t.getInt("height", 1)));
         p.dimension = static_cast<int>(t.getInt("dimension"));
+        p.variant = t.getString("variant");
+        if (const NbtTag* origin = t.get("origin")) p.origin = *origin;
         paintings_.push_back(std::move(p));
     }
 }
@@ -385,13 +391,15 @@ NbtTag GameSession::framesToNbt() const {
         t.put("x", NbtTag::ofInteger(NbtTag::Type::Int, f.pos[0])).put("y", NbtTag::ofInteger(NbtTag::Type::Int, f.pos[1])).put("z", NbtTag::ofInteger(NbtTag::Type::Int, f.pos[2]));
         t.put("face", NbtTag::ofInteger(NbtTag::Type::Byte, f.face)).put("glow", NbtTag::ofBool(f.glow)).put("rotation", NbtTag::ofInteger(NbtTag::Type::Byte, f.rotation));
         t.put("dimension", NbtTag::ofInteger(NbtTag::Type::Int, f.dimension)).put("hasItem", NbtTag::ofBool(!f.item.isEmpty()));
+        if (f.invisible) t.put("invisible", NbtTag::ofBool(true));
+        if (f.fixed) t.put("fixed", NbtTag::ofBool(true));
+        if (f.origin.type == NbtTag::Type::ByteArray) t.put("origin", f.origin);
         list.push_back(std::move(t));
     }
     return NbtTag::ofList(std::move(list));
 }
 
 void GameSession::framesFromNbt(const NbtTag& list) {
-    frames_.clear();
     for (const NbtTag& t : list.items) {
         LocalFrame f;
         f.pos = {static_cast<int>(t.getInt("x")), static_cast<int>(t.getInt("y")), static_cast<int>(t.getInt("z"))};
@@ -399,6 +407,8 @@ void GameSession::framesFromNbt(const NbtTag& list) {
         f.glow = t.getInt("glow") != 0;
         f.rotation = static_cast<int>(t.getInt("rotation")) & 7;
         f.dimension = static_cast<int>(t.getInt("dimension"));
+        f.invisible = t.getBool("invisible"), f.fixed = t.getBool("fixed");
+        if (const NbtTag* origin = t.get("origin")) f.origin = *origin;
         if (t.getInt("hasItem") != 0) f.item = stackFromNbt(t);
         frames_.push_back(std::move(f));
     }

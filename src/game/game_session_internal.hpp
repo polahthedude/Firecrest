@@ -45,7 +45,7 @@ using falcon::potionColor;
 int mapIdOf(const ItemStack& stack);  // a filled map's map_id, -1 for none (game_session_maps.cpp)
 void dressPotion(ItemStack& stack);  // a potion's name and colour from its kind (game_session_containers.cpp)
 
-// FALCON_LOW_MEM=1: a console-sized budget for measuring (no LODs, a 4 MB chunk cache; see world_renderer.hpp).
+// FALCON_LOW_MEM=1: a console-sized budget for measuring (a 4 MB chunk cache; see world_renderer.hpp).
 inline bool lowMemory() { static const bool on = std::getenv("FALCON_LOW_MEM") != nullptr; return on; }
 
 // FALCON_WORKERS=n: how many threads make chunks with FALCON_LOW_MEM. Little memory and few cores are two things: the Wii has one core (1, the
@@ -63,8 +63,6 @@ inline unsigned lowMemoryWorkers() {
 inline unsigned workerCount() { if (lowMemory()) return lowMemoryWorkers(); return std::clamp(std::thread::hardware_concurrency() / 2, 3u, 8u); }
 // ... and while the world loads (the loading screen: nothing else is going on) all but two of them, at below-normal priority.
 inline unsigned loadWorkerCount() { if (lowMemory()) return lowMemoryWorkers(); return std::clamp(std::thread::hardware_concurrency() > 2 ? std::thread::hardware_concurrency() - 2 : 1u, workerCount(), 16u); }
-// ... and while LOD tiles are being made (just arrived, or flying fast): three quarters of the cores (at most 12), until the tiles are there. The threads run at below-normal priority.
-inline unsigned lodWorkerCount() { if (lowMemory()) return lowMemoryWorkers(); return std::clamp(std::thread::hardware_concurrency() * 3 / 4, workerCount(), 12u); }
 
 // A body that glides with elytra (AvatarRenderer.setupRotations, HumanoidModel.setupAnim): the body leans over as it picks up speed (in the first 10 ticks), turns toward where it
 // is going when that is not where it looks, and the limbs hardly swing at speed. `flown` is how long it has glided (ticks, with the part of this one), the look is in degrees, the

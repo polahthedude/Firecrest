@@ -50,8 +50,18 @@ void GameSession::tickBossDark() {
 void GameSession::startDragonFight() {
     if (!mobSim_ || dragonStarted_ || dragonDead_ || dimension_ != 2) return;
     dragonStarted_ = true;
+    const auto& game = dims_[2].game;
+    const bool theirs = game && !game->packed("region", 0, 0).empty();  // (the game has been here: its crystals and its dragon are in its files)
+    const GameEntityContext who = entityContext();
+    for (int cx = -12; theirs && cx < 12; ++cx)
+        for (int cz = -12; cz < 12; ++cz) {
+            GameEntities there;
+            takeOverEntities(game->entities(cx, cz), who, there);
+            takeOverGameEntities({cx, cz}, std::move(there));
+        }
     if (findDragon(*mobSim_) != nullptr) return;  // (it was saved with the End: it is there already)
     if (Mob* dragon = mobSim_->spawn("ender_dragon", 0.5, 96.0, 0.5, true)) dragon->yaw = dragon->yawo = 180.0f;
+    if (theirs) return;
     for (const EndSpike& spike : endSpikes(info_.seed)) mobSim_->spawn("end_crystal", spike.centerX + 0.5, static_cast<double>(spike.height) + 1.0, spike.centerZ + 0.5, true);
     falcon::log::line("the Ender Dragon and its ten crystals are in the End\n");
 }

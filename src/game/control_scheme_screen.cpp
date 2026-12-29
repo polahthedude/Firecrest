@@ -95,9 +95,8 @@ Rect ControlSchemeScreen::frame() const {
 
 void ControlSchemeScreen::init() {
     const ControlSettings& c = services_.options.controls;
-    shown_ = c.scheme, shownGyro_ = c.gyro;
+    shown_ = c.scheme;
     if (page_ == Page::Schemes) return initSchemes();
-    if (page_ == Page::Settings) return initSettings();
     if (handheld) return initMapping();  // (one set of buttons: no tabs)
     std::vector<std::string> names;
     for (int i = 0; i < kControlSchemeCount; ++i) names.emplace_back(controlSchemeName(static_cast<ControlScheme>(i)));
@@ -162,7 +161,7 @@ void ControlSchemeScreen::initSchemes() {
     const auto open = [this](Page page) { navigator_.push(std::make_unique<ControlSchemeScreen>(navigator_, services_, page)); };
     addButton("Buttons", {f.x + 8, y, w, 20}, [open] { open(Page::Buttons); });
     addButton("Mapping", {f.x + 12 + w, y, w, 20}, [open] { open(Page::Mapping); });
-    addButton("Settings", {f.x + 16 + 2 * w, y, w, 20}, [open] { open(Page::Settings); });
+    addButton("Settings", {f.x + 16 + 2 * w, y, w, 20}, [this] { navigator_.push(std::make_unique<ControlSettingsScreen>(navigator_, services_)); });
 }
 
 // The scheme in use is where the pointer starts.
@@ -173,45 +172,52 @@ bool ControlSchemeScreen::focusFirst() {
     return true;
 }
 
-void ControlSchemeScreen::initSettings() {
-    ControlSettings& c = services_.options.controls;
-    const Rect f = frame();
-    const bool classic = c.scheme == ControlScheme::Classic, active = c.scheme == ControlScheme::Active;
-    const int w = (f.width - 20) / 2;
-    int placed = 0;
-    const auto next = [&] {  // (two to a row, under the scheme's name and what is plugged in)
-        const int i = placed++;
-        return Rect{f.x + 8 + (i % 2) * (w + 4), f.y + 38 + i / 2 * 24, w, 20};
-    };
-    const auto percent = [](const char* name) {
-        return [name](double v) { return std::string(name) + ": " + std::to_string(std::lround(v * 100.0)) + "%"; };
-    };
-    const auto choice = [&](bool on, const std::string& name, const char* yes, const char* no, std::function<void(bool)> change) {
-        const Rect r = next();
-        auto& button = addWidget<CycleButton>(
-            r.x, r.y, r.width, r.height, 2, on ? 0 : 1, [name, yes, no](int i) { return name + ": " + (i == 0 ? yes : no); }, [] { return false; });
-        button.onChange = [change = std::move(change)](int i) { change(i == 0); };
-        return &button;
-    };
+std::string ControlSettingsScreen::status() const {
+    const ControlSettings& c = services_.options.controls;
+    return std::string(controlSchemeName(c.scheme)) + ": " + schemeStatus(c.scheme, c);
+}
+
+void ControlSettingsScreen::addOptions() {
     GameOptions& o = services_.options;
-    addSlider(next(), o.mouseSensitivity, [](double v) { return "Look Speed: " + std::to_string(std::lround(v * 200.0)) + "%"; }, [&o](double v) { o.mouseSensitivity = v; });
-    choice(o.invertYMouse, "Invert Look", "On", "Off", [&o](bool on) { o.invertYMouse = on; })->tickCaption = "Invert Look";
-    if (!classic) {
-        addSlider(next(), c.speaker, [](double v) { return v <= 0.0 ? std::string("Remote Speaker: Off") : "Remote Speaker: " + std::to_string(std::lround(v * 100.0)) + "%"; }, [&c](double v) { c.speaker = v; });
-        choice(c.rumble, "Rumble", "On", "Off", [&c](bool on) { c.rumble = on; })->tickCaption = "Rumble";
-        choice(!c.gyro, "Point With", "Sensor Bar", "Gyro", [&c](bool bar) { c.gyro = !bar; });
+    ControlSettings& c = o.controls;
+    const auto percent = [](const char* name, double times = 100.0) {
+        return [name, times](double v) { return std::string(name) + ": " + std::to_string(std::lround(v * times)) + "%"; };
+    };
+    const auto button = [this](const char* label, std::function<void()> press) {
+        auto b = std::make_unique<Button>(label, 0, 0, kBigWidth, 18);
+        b->onPress = std::move(press);
+        addBig(std::move(b));
+    };
+    shown_ = status(), shownGyro_ = c.gyro;
+    addHeader(shown_);
+    addHeader("Looking");
+    addBig(makeSlider(o.mouseSensitivity, kBigWidth, percent("Look Speed", 200.0), [&o](double v) { o.mouseSensitivity = v; }));
+    addBig(optionToggle("Invert Up and Down", &GameOptions::invertYMouse));
+    if (c.scheme != ControlScheme::Classic) {
+        addHeader("Wii Remote");
+        addBig(makeChoice("Point With", {"Sensor Bar", "Gyro"}, c.gyro ? 1 : 0, kBigWidth, [&c](int i) { c.gyro = i == 1; }));
         if (c.gyro) {  // (the gyro's calibration: hold still to learn its resting offset, centre the pointer, its speed and which way is right)
-            addSlider(next(), c.gyroSpeed, percent("Gyro Speed"), [&c](double v) { c.gyroSpeed = v; });
-            choice(c.gyroMirror, "Mirror Gyro", "On", "Off", [&c](bool on) { c.gyroMirror = on; })->tickCaption = "Mirror Gyro";
-            addButton("Calibrate Gyro", next(), [] { calibrateGyroRequested = true; });
-            addButton("Recentre Pointer", next(), [] { recentreGyroRequested = true; });
+            addBig(makeSlider(c.gyroSpeed, kBigWidth, percent("Gyro Speed"), [&c](double v) { c.gyroSpeed = v; }));
+            addBig(makeToggle("Mirror Gyro", c.gyroMirror, kBigWidth, [&c](bool on) { c.gyroMirror = on; }));
+            button("Calibrate Gyro", [] { calibrateGyroRequested = true; });
+            button("Recentre Pointer", [] { recentreGyroRequested = true; });
         }
+        addBig(makeSlider(c.speaker, kBigWidth, [](double v) { return v <= 0.0 ? std::string("Remote Speaker: Off") : "Remote Speaker: " + std::to_string(std::lround(v * 100.0)) + "%"; }, [&c](double v) { c.speaker = v; }));
+        addBig(makeToggle("Rumble", c.rumble, kBigWidth, [&c](bool on) { c.rumble = on; }));
     }
-    if (active) {
-        addSlider(next(), c.lean, percent("Lean Sensitivity"), [&c](double v) { c.lean = v; });
-        choice(c.hop, "Hop to Jump", "On", "Off", [&c](bool on) { c.hop = on; })->tickCaption = "Hop to Jump";
-        addButton("Weigh Me Again", next(), [] { calibrateBoardRequested = true; });
+    if (c.scheme == ControlScheme::Active) {
+        addHeader("Balance Board");
+        addBig(makeSlider(c.lean, kBigWidth, percent("Lean Sensitivity"), [&c](double v) { c.lean = v; }));
+        addBig(makeToggle("Hop to Jump", c.hop, kBigWidth, [&c](bool on) { c.hop = on; }));
+        button("Weigh Me Again", [] { calibrateBoardRequested = true; });
     }
+    addMovingOptions();
+    addHeldButtonOptions(true);
+}
+
+void ControlSettingsScreen::render(GuiGraphics& graphics, int mouseX, int mouseY, const FrameTime& time) {
+    if (status() != shown_ || services_.options.controls.gyro != shownGyro_) relayout();
+    GameOptionsScreen::render(graphics, mouseX, mouseY, time);
 }
 
 bool ControlSchemeScreen::keyPressed(int key, int mods) {
@@ -228,7 +234,7 @@ bool ControlSchemeScreen::keyPressed(int key, int mods) {
 void ControlSchemeScreen::render(GuiGraphics& graphics, int mouseX, int mouseY, const FrameTime& time) {
     const ControlSettings& c = services_.options.controls;
     if (capture_) takeButton(time.millis);
-    if (c.scheme != shown_ || c.gyro != shownGyro_) relayout();
+    if (c.scheme != shown_) relayout();
     ui().drawBackdrop(graphics, width_, height_, time.deltaTicks);
     const Rect f = frame();
     consolePanel(graphics, f.x, f.y, f.width, f.height);
@@ -244,9 +250,6 @@ void ControlSchemeScreen::render(GuiGraphics& graphics, int mouseX, int mouseY, 
                 : handheld ? std::string("Choose an action, then press its button")
                                  : std::string(schemeNeeds(viewed_)) + (viewed_ == c.scheme ? " (in use)" : ""),
                 f.y + 9);
-    } else if (page_ == Page::Settings) {
-        centred(std::string(controlSchemeName(c.scheme)) + ": " + schemeNeeds(c.scheme), f.y + 9);
-        centred(schemeStatus(c.scheme, c), f.y + 22);
     }
     Screen::render(graphics, mouseX, mouseY, time);
 }

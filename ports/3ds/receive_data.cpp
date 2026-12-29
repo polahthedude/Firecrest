@@ -1,5 +1,5 @@
 // The game's data without taking the SD card out. The PC connects to port 17493 and sends a line, "FALCONDATA <id> <size>\n"; the console answers
-// with how much of that id it has (4 bytes, little-endian), gets the rest, and answers with 4 bytes more once it is all on the card. Until then the
+// with how much of that id it has (4 bytes, little-endian), gets the rest (nothing when it has all of it), and answers with 4 bytes more once it is all on the card. Until then the
 // file has another name, so the game never opens half of one. The port is open only while the console says it waits.
 #include "receive_data.hpp"
 #include "platform_3ds.hpp"
@@ -25,6 +25,7 @@ namespace {
 constexpr const char* kData = "sdmc:/3ds/falcon/data.romfs";
 constexpr const char* kPart = "sdmc:/3ds/falcon/data.part";
 constexpr const char* kPartId = "sdmc:/3ds/falcon/data.part.id";
+constexpr const char* kDataId = "sdmc:/3ds/falcon/data.romfs.id";  // (Firecrest Builder writes it on a card as well)
 constexpr std::size_t kChunk = 256 * 1024;
 
 // False when the player or the system wants out.
@@ -34,14 +35,15 @@ bool goOn() {
     return (hidKeysDown() & KEY_START) == 0;
 }
 
-u32 partSize(const std::string& id) {
+// How much of `id` the file has, when the note beside it says that it is that one.
+u32 sizeIfIt(const std::string& id, const char* file, const char* note) {
     char had[80] = "";
-    if (FILE* f = std::fopen(kPartId, "r")) {
+    if (FILE* f = std::fopen(note, "r")) {
         if (std::fgets(had, sizeof had, f) == nullptr) had[0] = 0;
         std::fclose(f);
     }
     struct stat info;
-    return id == had && stat(kPart, &info) == 0 ? static_cast<u32>(info.st_size) : 0;
+    return id == had && stat(file, &info) == 0 ? static_cast<u32>(info.st_size) : 0;
 }
 
 // Bytes from the PC, some of them; 0 or less when it has gone, or has said nothing for 20 s. (accept's sockets are not among those net_3ds.cpp waits for.)
@@ -64,7 +66,11 @@ Took take(int peer) {
     char id[65] = "";
     unsigned long size = 0;
     if (std::sscanf(line, "FALCONDATA %64s %lu", id, &size) != 2 || size == 0) return Took::kBroken;
-    u32 have = partSize(id);
+    if (sizeIfIt(id, kData, kDataId) == size) {
+        std::printf("the data is here already\n");
+        return sendNumber(peer, size) && sendNumber(peer, size) ? Took::kAll : Took::kBroken;
+    }
+    u32 have = sizeIfIt(id, kPart, kPartId);
     if (have > size) have = 0;
     FILE* out = std::fopen(kPart, have > 0 ? "r+b" : "wb");
     if (out == nullptr) return std::printf("cannot write to the SD card\n"), Took::kBroken;
@@ -102,9 +108,10 @@ Took take(int peer) {
     if (std::fclose(out) != 0 && result == Took::kAll) result = Took::kBroken;
     std::printf("\n");
     if (result != Took::kAll) return result;
+    std::remove(kDataId);
     std::remove(kData);
     if (std::rename(kPart, kData) != 0) return std::printf("cannot rename the data on the SD card\n"), Took::kQuit;
-    std::remove(kPartId);
+    std::rename(kPartId, kDataId);
     sendNumber(peer, have);
     return Took::kAll;
 }

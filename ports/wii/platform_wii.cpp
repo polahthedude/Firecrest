@@ -199,6 +199,7 @@ volatile u32 boardReports = 0;  // (report types the board sent, bit n for repor
 wiimote_t* boardRemote = nullptr;
 volatile int boardStatus = -1;  // (the flags of the board's last status report: 2, an extension)
 volatile int btEvents = 0, btRequests = 0, btLastClass = 0, btLastAnswer = 0, btKeyAsks = 0, btKeyRefused = 0, btNewKeys = 0, btDrops = 0, btLastDrop = 0;
+wiimote_t* secondRemote = nullptr;  // (the same of the second player's)
 wiimote_t* firstRemote = nullptr;  // (the first Remote's own, as libwiiuse sends to it: __wrap_wiiuse_io_write)
 volatile int speakerSendsFailed = 0, commandSendsFailed = 0, lastSendError = 0;  // (__wrap_wiiuse_io_write: what Bluetooth refused)
 extern "C" int wiiuse_io_write(wiimote_t* wm, ubyte* buf, int len);
@@ -420,6 +421,7 @@ int __real_wiiuse_io_write(struct wiimote_t* wm, ubyte* buf, int len);
 int wiiuse_io_write(struct wiimote_t* wm, ubyte* buf, int len);
 int __wrap_wiiuse_io_write(struct wiimote_t* wm, ubyte* buf, int len) {
     if (wm != nullptr && wm->unid == WPAD_CHAN_0) falcon::firstRemote = wm;
+    if (wm != nullptr && wm->unid == WPAD_CHAN_1) falcon::secondRemote = wm;
     const int r = __real_wiiuse_io_write(wm, buf, len);
     if (r < 0) {
         if (buf[0] == 0x18) falcon::speakerSendsFailed = falcon::speakerSendsFailed + 1;
@@ -499,10 +501,135 @@ Window::~Window() {
 void Window::show() {}
 bool Window::shouldClose() const { return closeRequested || SYS_ResetButtonDown(); }
 void Window::requestClose() { closeRequested = true; }
+// ---- what either player's controllers do while playing ----
+struct PlayInput {
+    u16 pad;           // the GameCube pad's buttons, its stick, and whether its triggers are pulled
+    int sx, sy;
+    bool r, l;
+    double nx, ny;     // the Nunchuk's or the Classic Controller's stick
+    bool classic;
+};
+static void playKeys(std::array<bool, 349>& keys, std::array<bool, 8>& buttons, const PlayInput& in, u32 acts, bool sneak, const BoardWalker::Move& walk) {
+    const auto on = [&](u16 mask) { return (in.pad & mask) != 0; };
+    const auto act = [&](PadAction a) { return (acts & PadMapper::bit(a)) != 0; };
+    keys[87] = in.sy > 40 || in.ny > 0.4 || walk.forward;   // W
+    keys[83] = in.sy < -40 || in.ny < -0.4 || walk.back;    // S
+    keys[65] = in.sx < -40 || in.nx < -0.4 || walk.left;    // A
+    keys[68] = in.sx > 40 || in.nx > 0.4 || walk.right;     // D
+    keys[32] = on(PAD_BUTTON_A) || act(PadAction::Jump) || walk.jump;
+    keys[340] = on(PAD_BUTTON_B) || act(PadAction::Sneak) || sneak;
+    // (the Nunchuk has no stick click: pushed to the rim sprints. A Classic Controller sprints as LCE: forward twice, the game's own rule)
+    keys[341] = on(PAD_TRIGGER_Z) || (!in.classic && in.ny > 0.92) || walk.sprint;
+    keys[69] = on(PAD_BUTTON_X) || act(PadAction::Inventory);
+    keys[81] = on(PAD_BUTTON_Y) || act(PadAction::Drop);
+    keys[294] = on(PAD_BUTTON_UP) || act(PadAction::Camera);   // F5
+    keys[67] = on(PAD_BUTTON_DOWN) || act(PadAction::Crafting);  // C: crafting (LCE has no offhand to swap to, which F was)
+    keys[256] = on(PAD_BUTTON_START) || act(PadAction::Pause);
+    keys[258] = act(PadAction::Players);  // Tab
+    buttons[0] = in.r || act(PadAction::Attack);
+    buttons[1] = in.l || act(PadAction::Use);
+}
+// Turning: about 270 degrees a second at the rim with the default sensitivity (0.15 degrees a pixel).
+constexpr double kLookPixels = 1800.0;
+static void turnBySticks(int cx, int cy, double lx, double ly, double dt, double& turnX, double& turnY) {
+    turnX += (stickCurve(cx) + lx * std::abs(lx)) * kLookPixels * dt;
+    turnY -= (stickCurve(cy) + ly * std::abs(ly)) * kLookPixels * dt;
+}
+// The Remote turns while it points outside the middle third, faster further out (squared, like the sticks): the
+// pointer-at-the-edge turning of Wii shooters. ponytail: fixed box and speed; a setting when players want another.
+static void turnByPointer(double x, double y, double dt, double& turnX, double& turnY) {
+    const auto edge = [](double u) {  // u -1 .. 1 across the screen
+        const double a = std::clamp((std::abs(u) - 0.33) / 0.62, 0.0, 1.0);
+        return std::copysign(a * a, u);
+    };
+    turnX += edge(x / kWidth * 2.0 - 1.0) * kLookPixels * dt;
+    turnY += edge(y / kHeight * 2.0 - 1.0) * kLookPixels * 0.6 * dt;
+}
+
+// Splitscreen's second player: the second Remote (with a Nunchuk, or a Classic Controller) and the GameCube pad in port 2. While playing it fills
+// in secondPad; in a menu of theirs (secondPad.menu) pollEvents reads this in place of the first player's.
+// ponytail: no gyro, Balance Board, speaker or motor for them, and a MotionPlus with a Nunchuk behind it is not read.
+struct SecondHands {
+    WPADData* remote = nullptr;
+    bool nunchuk = false, classic = false;
+    u16 pad = 0;
+    u32 buttons = 0;
+    double nx = 0.0, ny = 0.0, lx = 0.0, ly = 0.0;
+};
+static SecondHands readSecond(u32 padsThere, bool playing, double dt) {
+    SecondHands now;
+    u32 type = 0;
+    now.remote = WPAD_Probe(WPAD_CHAN_1, &type) == WPAD_ERR_NONE ? WPAD_Data(WPAD_CHAN_1) : nullptr;
+    // (the camera switched on as it connects, and its layout chosen again when what is plugged in changes: as the first Remote's in pollEvents)
+    static bool was = false, layoutDue = false;
+    if (now.remote != nullptr && !was) WPAD_SetDataFormat(WPAD_CHAN_1, WPAD_FMT_BTNS_ACC_IR), WPAD_SetVRes(WPAD_CHAN_1, kWidth, kHeight);
+    was = now.remote != nullptr;
+    static int extensionWas = -1;
+    const int extension = now.remote != nullptr ? now.remote->exp.type : WPAD_EXP_NONE;
+    if (extension != extensionWas || now.remote == nullptr) layoutDue = now.remote != nullptr;
+    extensionWas = now.remote != nullptr ? extension : -1;
+    if (layoutDue && secondRemote != nullptr && (secondRemote->state & 0x400) != 0 && ((secondRemote->state & 0x200) != 0) == (extension != WPAD_EXP_NONE))
+        wiiuse_set_ir_mode(secondRemote), layoutDue = false;
+    now.nunchuk = extension == WPAD_EXP_NUNCHUK, now.classic = extension == WPAD_EXP_CLASSIC;
+    now.pad = PAD_ButtonsHeld(1);
+    now.buttons = now.remote != nullptr ? now.remote->btns_h : 0;
+    if (!now.nunchuk && !now.classic) now.buttons &= 0xFFFF;
+    if (now.nunchuk) stick(now.remote->exp.nunchuk.js, now.nx, now.ny);
+    if (now.classic) {
+        stick(now.remote->exp.classic.ljs, now.nx, now.ny), stick(now.remote->exp.classic.rjs, now.lx, now.ly);
+        if (now.remote->exp.classic.l_shoulder > 0.5f) now.buttons |= pad::kClassicL;
+        if (now.remote->exp.classic.r_shoulder > 0.5f) now.buttons |= pad::kClassicR;
+    }
+    static PadMapper mapper;
+    static SneakLatch latch;
+    static bool playingWas = false;
+    static u16 padIgnoredNow = 0;  // (held when play or a menu began: they count once let go)
+    static u32 ignoredNow = 0, actsBefore = 0;
+    static u16 padBefore = 0;
+    if (playing != playingWas) playingWas = playing, padIgnoredNow = now.pad, ignoredNow = now.buttons, mapper.reset(), latch.reset();
+    padIgnoredNow &= now.pad, ignoredNow &= now.buttons;
+    now.pad &= static_cast<u16>(~padIgnoredNow), now.buttons &= ~ignoredNow;
+    SecondPad& out = secondPad;
+    out.present = now.remote != nullptr || (padsThere & 2) != 0;
+    std::array<bool, 349> keys{};
+    std::array<bool, 8> clicks{};
+    if (playing) {
+        const u32 acts = mapper.update(now.classic ? ControlScheme::Classic : ControlScheme::Standard, now.buttons);
+        const u32 started = acts & ~std::exchange(actsBefore, acts);
+        const u16 padStarted = now.pad & static_cast<u16>(~std::exchange(padBefore, now.pad));
+        const bool sneakTap = (acts & PadMapper::bit(PadAction::SneakToggle)) != 0;
+        const bool r = (now.pad & PAD_TRIGGER_R) != 0 || PAD_TriggerR(1) > 90, l = (now.pad & PAD_TRIGGER_L) != 0 || PAD_TriggerL(1) > 90;
+        playKeys(keys, clicks, {now.pad, PAD_StickX(1), PAD_StickY(1), r, l, now.nx, now.ny, now.classic}, acts, sneakKeyToggles ? sneakTap : latch.update(sneakTap, dt), {});
+        out.wheel += ((started & PadMapper::bit(PadAction::HotbarLeft)) != 0 || (padStarted & PAD_BUTTON_LEFT) != 0) -
+                     ((started & PadMapper::bit(PadAction::HotbarRight)) != 0 || (padStarted & PAD_BUTTON_RIGHT) != 0);
+        turnBySticks(PAD_SubStickX(1), PAD_SubStickY(1), now.lx, now.ly, dt, out.lookX, out.lookY);
+        out.freeAim = now.remote != nullptr && !now.classic;
+        if (out.freeAim && now.remote->ir.valid) {
+            const double x = std::clamp<double>(now.remote->ir.x, 0.0, kWidth - 1.0);
+            double y = std::clamp<double>(now.remote->ir.y, 0.0, kHeight - 1.0);
+            if (splitHalves) y = inOwnHalf(y, kHeight, 1);
+            turnByPointer(x, y, dt, out.lookX, out.lookY);
+            out.aimX = x / (kWidth - 1) * 2.0 - 1.0, out.aimY = y / (kHeight - 1) * 2.0 - 1.0;
+        }
+        static const bool tell = std::getenv("FALCON_TEST_CONTROLS") != nullptr;
+        for (std::size_t k = 0; k < keys.size(); ++k) {
+            if (keys[k] == out.keys[k]) continue;
+            if (keys[k] && out.pressed.size() < 16) out.pressed.push_back(static_cast<int>(k));
+            if (tell) std::printf("[controls] second player: key %d %s\n", static_cast<int>(k), keys[k] ? "down" : "up");
+        }
+        for (std::size_t b = 0; tell && b < clicks.size(); ++b)
+            if (clicks[b] != out.buttons[b]) std::printf("[controls] second player: button %d %s\n", static_cast<int>(b), clicks[b] ? "down" : "up");
+    } else {
+        out.lookX = out.lookY = 0.0, out.wheel = 0, out.pressed.clear();
+    }
+    out.keys = keys, out.buttons = clicks;
+    return now;
+}
+
 void Window::pollEvents() {
     wiiFrames = wiiFrames + 1;
     WPAD_ScanPads();
-    PAD_ScanPads();
+    const u32 padsThere = PAD_ScanPads();
     const auto now = std::chrono::steady_clock::now();
     const double dt = std::min(0.1, std::chrono::duration<double>(now - padLast).count());
     padLast = now;
@@ -547,7 +674,7 @@ void Window::pollEvents() {
         plusGyroCame = false, plusNunchukAt = 0;
     }
     const bool throughPlus = motionPlus && plusNunchukAt != 0 && retraces + 1 - plusNunchukAt < 30;
-    const bool nunchuk = extension == WPAD_EXP_NUNCHUK || throughPlus, classic = extension == WPAD_EXP_CLASSIC;
+    bool nunchuk = extension == WPAD_EXP_NUNCHUK || throughPlus, classic = extension == WPAD_EXP_CLASSIC;
     tendRemote(remote != nullptr, remote != nullptr && !classic && scheme != ControlScheme::Classic, dt);
     u32 rHeld = remote != nullptr ? remote->btns_h : 0;
     if (throughPlus) rHeld = (rHeld & 0xFFFF) | (plusNunchuk.c ? pad::kC : 0) | (plusNunchuk.z ? pad::kZ : 0);
@@ -585,6 +712,9 @@ void Window::pollEvents() {
     held &= static_cast<u16>(~padIgnored);
     remoteIgnored &= rHeld;
     rHeld &= ~remoteIgnored;
+    const SecondHands second = readSecond(padsThere, playing, dt);
+    const bool theirs = !playing && secondPad.menu;  // (the second player's menu: their controllers work it)
+    if (theirs) held = second.pad, rHeld = second.buttons, nunchuk = second.nunchuk, classic = second.classic;
     const u32 rPressed = rHeld & ~remoteHeld;
     remoteHeld = rHeld;
     const auto rOn = [&](u32 mask) { return (rHeld & mask) != 0; };
@@ -593,7 +723,9 @@ void Window::pollEvents() {
     // The walking stick (the Nunchuk's or the Classic Controller's left) and the looking one, and where the Remote points, in TV
     // pixels (-1: off the screen).
     double nx = 0.0, ny = 0.0, lx = 0.0, ly = 0.0;
-    if (throughPlus) {
+    if (theirs) {
+        nx = second.nx, ny = second.ny, lx = second.lx, ly = second.ly;
+    } else if (throughPlus) {
         nx = plusNunchuk.stickX, ny = plusNunchuk.stickY;
         if (std::hypot(nx, ny) < 0.15) nx = ny = 0.0;
     } else if (extension == WPAD_EXP_NUNCHUK) {
@@ -614,7 +746,8 @@ void Window::pollEvents() {
         if (controlSettings.gyroMirror) turnX = -turnX;
         gyroX = std::clamp(gyroX + turnX, -1.0, 1.0), gyroY = std::clamp(gyroY + turnY, -1.0, 1.0);  // (pushed past the edge it stays: turning back is felt at once)
     }
-    const bool byGyro = motionPlus && wantGyro;
+    if (theirs) turnX = turnY = 0.0;
+    const bool byGyro = motionPlus && wantGyro && !theirs;
     // The Balance Board, weighed whatever the screen shows, so it is ready when play starts.
     // Known as a board by libwiiuse's own word (WPAD_Probe's extension). It gets a data format as soon as it answers, as the Remote does
     // (the board's command queue is Falcon's: __wrap_wiiuse_init_cmd_queue).
@@ -648,10 +781,12 @@ void Window::pollEvents() {
         std::printf("[controls] %s: remote %d, nunchuk %d, classic %d, motionplus %d, board %d (weighed %d)\n", controlSchemeName(scheme), remote != nullptr, nunchuk, classic, motionPlus, board,
                     boardWalker.ready());
     }
-    const bool pointing = remote != nullptr && remote->ir.valid && !byGyro && !(playing && scheme == ControlScheme::Classic);
-    const double irX = pointing ? std::clamp<double>(remote->ir.x, 0.0, kWidth - 1.0) : -1.0, irY = pointing ? std::clamp<double>(remote->ir.y, 0.0, kHeight - 1.0) : -1.0;
-    const u16 pressed = PAD_ButtonsDown(0) & held;
-    const int sx = PAD_StickX(0), sy = PAD_StickY(0), cx = PAD_SubStickX(0), cy = PAD_SubStickY(0);
+    const WPADData* const points = theirs ? second.remote : remote;
+    const bool pointing = points != nullptr && points->ir.valid && !byGyro && !(playing && scheme == ControlScheme::Classic);
+    const double irX = pointing ? std::clamp<double>(points->ir.x, 0.0, kWidth - 1.0) : -1.0, irY = pointing ? std::clamp<double>(points->ir.y, 0.0, kHeight - 1.0) : -1.0;
+    const int port = theirs ? 1 : 0;
+    const u16 pressed = PAD_ButtonsDown(port) & held;
+    const int sx = PAD_StickX(port), sy = PAD_StickY(port), cx = PAD_SubStickX(port), cy = PAD_SubStickY(port);
     const bool r = (held & PAD_TRIGGER_R) != 0 || PAD_TriggerR(0) > 90, l = (held & PAD_TRIGGER_L) != 0 || PAD_TriggerL(0) > 90;
 
     std::array<bool, 349> keys{};
@@ -672,37 +807,12 @@ void Window::pollEvents() {
         if (act(PadAction::Recentre)) gyroX = gyroY = 0.0;
         wheelBy = ((started & PadMapper::bit(PadAction::HotbarLeft)) ? 1 : 0) - ((started & PadMapper::bit(PadAction::HotbarRight)) ? 1 : 0);
 
-        keys[87] = sy > 40 || ny > 0.4 || walk.forward;   // W
-        keys[83] = sy < -40 || ny < -0.4 || walk.back;    // S
-        keys[65] = sx < -40 || nx < -0.4 || walk.left;    // A
-        keys[68] = sx > 40 || nx > 0.4 || walk.right;     // D
-        keys[32] = on(PAD_BUTTON_A) || act(PadAction::Jump) || walk.jump;
-        keys[340] = on(PAD_BUTTON_B) || act(PadAction::Sneak) || sneak;
-        // (the Nunchuk has no stick click: pushed to the rim sprints. A Classic Controller sprints as LCE: forward twice, the game's own rule)
-        keys[341] = on(PAD_TRIGGER_Z) || (!classic && ny > 0.92) || walk.sprint;
-        keys[69] = on(PAD_BUTTON_X) || act(PadAction::Inventory);
-        keys[81] = on(PAD_BUTTON_Y) || act(PadAction::Drop);
-        keys[294] = on(PAD_BUTTON_UP) || act(PadAction::Camera);   // F5
-        keys[67] = on(PAD_BUTTON_DOWN) || act(PadAction::Crafting);  // C: crafting (LCE has no offhand to swap to, which F was)
-        keys[256] = on(PAD_BUTTON_START) || act(PadAction::Pause);
-        keys[258] = act(PadAction::Players);  // Tab
-        buttons[0] = r || act(PadAction::Attack);
-        buttons[1] = l || act(PadAction::Use);
-        // Turning: about 270 degrees a second at the rim with the default sensitivity (0.15 degrees a pixel).
-        constexpr double kLookPixels = 1800.0;
-        lookX += (stickCurve(cx) + lx * std::abs(lx)) * kLookPixels * dt;
-        lookY -= (stickCurve(cy) + ly * std::abs(ly)) * kLookPixels * dt;
-        // The Remote turns while it points outside the middle third, faster further out (squared, like the sticks): the
-        // pointer-at-the-edge turning of Wii shooters. ponytail: fixed box and speed; a setting when players want another.
-        const auto edge = [](double u) {  // u -1 .. 1 across the screen
-            const double a = std::clamp((std::abs(u) - 0.33) / 0.62, 0.0, 1.0);
-            return std::copysign(a * a, u);
-        };
-        cursorX = irX, cursorY = irY;
+        playKeys(keys, buttons, {held, sx, sy, r, l, nx, ny, classic}, acts, sneak, walk);
+        turnBySticks(cx, cy, lx, ly, dt, lookX, lookY);
+        cursorX = irX, cursorY = splitHalves && irY >= 0.0 ? inOwnHalf(irY, kHeight, 0) : irY;
         if (byGyro) cursorX = (gyroX * 0.5 + 0.5) * (kWidth - 1), cursorY = (gyroY * 0.5 + 0.5) * (kHeight - 1);
         if (cursorX >= 0.0) {
-            lookX += edge(cursorX / kWidth * 2.0 - 1.0) * kLookPixels * dt;
-            lookY += edge(cursorY / kHeight * 2.0 - 1.0) * kLookPixels * 0.6 * dt;
+            turnByPointer(cursorX, cursorY, dt, lookX, lookY);
             aimX = cursorX / (kWidth - 1) * 2.0 - 1.0, aimY = cursorY / (kHeight - 1) * 2.0 - 1.0;
         }  // (the crosshair is where the cursor is, or stays where it was while the Remote points off the screen: -1)
         freeAim = scheme != ControlScheme::Classic;
@@ -854,7 +964,6 @@ void Window::setIcon(const std::vector<Image>&) {}
 void Window::setIconFromExecutable() {}
 void Window::setFullscreen(bool) {}
 void Window::setVsync(bool vsync) { vsync_ = vsync; }
-std::vector<std::string> Window::videoModes() const { return {"640x480@60 (16bit)"}; }
 bool Window::shiftDown() const { return keyDown(340) || keyDown(344); }  // (GLFW_KEY_LEFT_SHIFT, GLFW_KEY_RIGHT_SHIFT)
 bool Window::keyDown(int glfwKey) const {
     return glfwKey >= 0 && glfwKey < static_cast<int>(simKeys_.size()) && simKeys_[static_cast<std::size_t>(glfwKey)];

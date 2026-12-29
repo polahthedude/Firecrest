@@ -3,8 +3,10 @@
 #include "falcon/platform/dialog.hpp"
 #include "falcon/text/text_layout.hpp"
 #include "falcon/game/menu_background.hpp"
+#include "falcon/game/pack_browser_screen.hpp"
 #include "falcon/game/title_screen.hpp"
 #include "falcon/ui/console_layout.hpp"
+#include "falcon/util/text_util.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -23,7 +25,7 @@ constexpr int kPackRowHeight = 36;
 int consolePackRow() { return secondScreen.roomy() ? 30 : 22; }
 constexpr int kConsoleWords = 32;  // (at the console panel's foot: what the pack pointed at says of itself)
 constexpr int kHeadingHeight = 13;  // (int)(9 * 1.5)
-constexpr int kButtonWidth = 150;
+constexpr int kFooterButton = 110;
 constexpr int kButtonHeight = 20;
 
 int javaRound(double v) { return static_cast<int>(std::floor(v + 0.5)); }
@@ -47,6 +49,25 @@ public:
 
 private:
     std::string title_;
+};
+
+// The console look's way to the packs of Modrinth, over the packs that are here.
+class MorePacksEntry : public ScrollList::Entry {
+public:
+    explicit MorePacksEntry(PackSelectionScreen& screen) : Entry(consolePackRow()), screen_(screen) {}
+
+    void render(GuiGraphics& graphics, const Rect& r, int, int, const ScrollList::RowState& state) override {
+        graphics.fill(r.x + 1, r.y + 1, r.x + r.width - 1, r.y + r.height - 1, 0x40000000u);
+        graphics.textIn("Get More Packs", static_cast<float>(r.x + 5), static_cast<float>(r.y + (r.height - 8) / 2), r.width - 9, state.hovered ? 0xFFFFFF40u : 0xFFFFFFFFu, state.hovered);
+    }
+    ScrollList::ClickOutcome mouseClicked(const Rect&, double, double, int button) override {
+        if (button != 0) return {};
+        screen_.getMore();
+        return {true, true};
+    }
+
+private:
+    PackSelectionScreen& screen_;
 };
 
 // The console look's row: the pack's picture and its name. A press moves it to the other list.
@@ -194,12 +215,7 @@ PackSelectionScreen::PackSelectionScreen(ScreenNavigator& navigator, ScreenServi
       model_((void(services.packs.refresh()), std::make_unique<PackSelectionModel>(services.packs, services.options.resourcePacks))) {}  // (a pack put in a folder while the game ran is there now)
 
 const Texture2D& PackSelectionScreen::iconTexture(const PackInfo& pack, GuiGraphics& graphics) {
-    if (pack.icon && !pack.icon->empty()) {
-        auto it = icons_.find(pack.id);
-        if (it == icons_.end()) it = icons_.emplace(pack.id, Texture2D(*pack.icon, FilterMode::Nearest)).first;
-        return it->second;
-    }
-    return graphics.textures().get("misc/unknown_pack.png");
+    return icons_.get(services_, pack.id, graphics);
 }
 
 bool PackSelectionScreen::matchesFilter(const PackInfo& pack) const {
@@ -211,6 +227,21 @@ bool PackSelectionScreen::matchesFilter(const PackInfo& pack) const {
 
 void PackSelectionScreen::request(Action action, const std::string& packId) {
     pending_.push_back({action, packId});
+}
+
+void PackSelectionScreen::getMore() {
+    navigator_.push(std::make_unique<PackBrowserScreen>(navigator_, services_, packstore::Kind::Resource, [this](const std::filesystem::path& file) {
+        // (the rows point into the list of packs, which is about to be read again)
+        if (availableList_ != nullptr) availableList_->clearEntries();
+        if (selectedList_ != nullptr) selectedList_->clearEntries();
+        pointed = nullptr;
+        const std::vector<std::string> chosen = model_->commitIds();
+        services_.packs.refresh();
+        model_ = std::make_unique<PackSelectionModel>(services_.packs, chosen);
+        const std::string id = "file/" + utf8FromPath(file.filename());
+        if (model_->canSelect(id)) model_->select(id);
+        needsPopulate_ = true;
+    }));
 }
 
 void PackSelectionScreen::applyPending() {
@@ -237,6 +268,7 @@ void PackSelectionScreen::populate() {
                           int& focusIndex) {
         list.clearEntries();
         if (!consoleStyle) list.addEntry<HeadingEntry>(lang.get(titleKey));
+        else if (&list == availableList_) list.addEntry<MorePacksEntry>(*this);
         for (const std::string& id : ids) {
             const PackInfo* pack = services_.packs.find(id);
             if (pack == nullptr || !matchesFilter(*pack)) continue;
@@ -326,16 +358,17 @@ void PackSelectionScreen::init() {
                                            kPackRowHeight, 0, ScrollList::ScrollbarPlacement::InsideRight,
                                            true, true);
 
-    // Footer: Open Pack Folder and Done, 8px apart, centred.
+    // Footer: Open Pack Folder, Get More Packs and Done, 8px apart, centred.
     const int footerY = height_ - footerHeight() + javaRound((footerHeight() - kButtonHeight) / 2.0) + (consoleStyle ? 3 : 0);
-    const auto footer = layout::centeredRow(width_, footerY, {kButtonWidth, kButtonWidth}, 8, kButtonHeight);
+    const auto footer = layout::centeredRow(width_, footerY, {kFooterButton, kFooterButton, kFooterButton}, 8, kButtonHeight);
     if (!consoleStyle) addButton(text("pack.openFolder"), footer[0], [this] {
         const std::filesystem::path dir = services_.packs.packDirectory();
         std::error_code ec;
         std::filesystem::create_directories(dir, ec);  // the game creates it at startup
         openFolderInFileManager(dir.string());
     });
-    addButton(text("gui.done"), consoleStyle ? layout::centeredRow(width_, footerY, {kListWidth}, 0, kButtonHeight)[0] : footer[1], [this] { onClose(); });
+    if (!consoleStyle) addButton("Get More Packs", footer[1], [this] { getMore(); });
+    addButton(text("gui.done"), consoleStyle ? layout::centeredRow(width_, footerY, {kListWidth}, 0, kButtonHeight)[0] : footer[2], [this] { onClose(); });
 
     setFocus(&search);  // typing goes to the search box straight away
     needsPopulate_ = true;

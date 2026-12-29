@@ -43,7 +43,8 @@ public:
     // One game tick. `player` is where the player's feet are (none for a spectator); orbs within 8 blocks fly to `pullHeight` above them
     // (half the eye height).
     void tick(const Level& level, const std::optional<std::array<double, 3>>& player, double pullHeight,
-              const std::function<bool(int chunkX, int chunkZ)>& isChunkRendered = nullptr);
+              const std::function<bool(int chunkX, int chunkZ)>& isChunkRendered = nullptr,
+              const std::optional<std::array<double, 3>>& second = std::nullopt);  // (splitscreen's other player: an orb goes to the nearer)
     [[nodiscard]] std::vector<ExperienceOrb>& orbs() { return orbs_; }
     [[nodiscard]] const std::vector<ExperienceOrb>& orbs() const { return orbs_; }
     void clear() { orbs_.clear(); }

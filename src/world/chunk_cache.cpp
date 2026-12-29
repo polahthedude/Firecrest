@@ -266,7 +266,7 @@ bool ChunkCache::contains(ChunkPos pos) const {
     return entries_.contains(pos);
 }
 
-void ChunkCache::trim(ChunkPos center) {
+void ChunkCache::trim(ChunkPos center, ChunkPos other) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (packedBytes_ <= budget_) return;
     std::vector<std::pair<long long, ChunkPos>> order;
@@ -274,7 +274,8 @@ void ChunkCache::trim(ChunkPos center) {
     for (const auto& [pos, e] : entries_) {
         if (e.held) continue;  // not packed yet: leave it, it is on its way
         const long long dx = pos.x - center.x, dz = pos.z - center.z;
-        order.push_back({dx * dx + dz * dz, pos});
+        const long long ox = pos.x - other.x, oz = pos.z - other.z;
+        order.push_back({std::min(dx * dx + dz * dz, ox * ox + oz * oz), pos});
     }
     std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first > b.first; });  // furthest first
     for (const auto& [d2, pos] : order) {

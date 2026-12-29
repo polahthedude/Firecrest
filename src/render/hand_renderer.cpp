@@ -244,7 +244,7 @@ void HandRenderer::loadSkin() {
 }
 
 HandRenderer::~HandRenderer() {
-    if (PriorityPool* reader = models_.cardReader()) reader->waitIdle();  // (it may be building a model of this one's)
+    models_.waitForReader();  // (it may be building a model of this one's)
     if (armVao_ != 0) gl::DeleteVertexArrays(1, &armVao_);
     if (armVbo_ != 0) gl::DeleteBuffers(1, &armVbo_);
 }

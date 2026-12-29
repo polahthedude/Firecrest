@@ -152,19 +152,10 @@ public:
     [[nodiscard]] int surfaceHeightAt(int x, int z) const;
     // The y of the highest solid block of every column of a chunk (index x + 16 * z), from the same final density the chunk's blocks are made from, so it is exactly the
     // chunk's ground, but without the aquifers, the surface rules, the caves or anything else that follows: about 4 ms a chunk, 16 microseconds a column.
-    // With `layerBottom` and `under`: the first gap under the top within 24 blocks (an overhang, or a cave's roof): the top layer's lowest block and the highest solid block
-    // under the air; both the top when there is none.
     // `adjusted`: with the density adjustment too (the structures' terrain adaptation, when the caller set up what it reads), as the chunk will have it.
-    void surfaceHeights(int chunkX, int chunkZ, std::array<std::int16_t, 256>& out, std::array<std::int16_t, 256>* layerBottom = nullptr,
-                        std::array<std::int16_t, 256>* under = nullptr, bool adjusted = false) const;
-    // The same answer for a column whose ground is one piece (no floating islands), in a fraction of the time: starting from the preliminary surface it probes the
-    // final density upward in doubling steps to where the solid ends, then halves the gap. Flat ground costs two evaluations instead of a scan of thirty.
-    [[nodiscard]] int surfaceHeightQuickAt(int x, int z) const;
-    // The same again, starting from a guess of the height (a neighbour's, say) instead of the preliminary surface, which is only good to a cell of eight blocks: when the guess is right
-    // it costs two evaluations, and when it is a few blocks off, the doubling steps from it find the answer in a handful.
-    [[nodiscard]] int surfaceHeightNear(int x, int z, int guess) const;
+    void surfaceHeights(int chunkX, int chunkZ, std::array<std::int16_t, 256>& out, bool adjusted = false) const;
     // The preliminary surface level of a column (the game's aquifer surface, "find_top_surface"): one evaluation of a function of x and z only, so far cheaper than
-    // surfaceHeightAt, and the terrain's height without the jagged detail that the final density adds (the level LODs far away are drawn from).
+    // surfaceHeightAt, and the terrain's height without the jagged detail that the final density adds.
     [[nodiscard]] int preliminarySurfaceAt(int x, int z) const;
 
     struct Spawn {

@@ -158,11 +158,6 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
     float farPlane = farPlaneFor(drawRadius(renderDistance), camera.y);
     cloudReach_ = static_cast<float>(renderDistance) * 64.0f;
     if (lowMemory_) farPlane = std::max(farPlane, cloudReach_ + 32.0f);  // (nothing is drawn past it there: the clouds must fit)
-    // The far terrain, not underground (no sky reaches the camera: a cave keeps its close haze, and the ground far off does not show past the chunks' rock).
-    int skyHere = 15, blockHere = 0;
-    if (far_) lightAt(static_cast<int>(std::floor(camera.x)), static_cast<int>(std::floor(camera.y)), static_cast<int>(std::floor(camera.z)), skyHere, blockHere);
-    const bool farOn = far_ != nullptr && skyHere > 0;
-    if (farOn) farPlane = std::max(farPlane, FarTerrain::radius() * 16.0f * 1.5f);
     const Matrix4f view = cameraView(camera);
     const Matrix4f viewProj = perspective(camera.fov, aspect, 0.05f, farPlane) * view;
     lastViewProj_ = viewProj;
@@ -210,25 +205,6 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
     gl::BindVertexArray(emptyVao_);
     gl::DrawArrays(gl::TRIANGLES, 0, 3);
 
-    // The levels of detail beyond the loaded chunks, in a pass of their own; then the depth is cleared, so the chunks are drawn over them whatever the LODs predicted.
-    const bool lodsOn = lod_ != nullptr && lodSettings_.enabled;
-    if (lodsOn) {
-        const std::array<float, 3> fogColor = underwater_ ? waterFogColor_ : skyState_.horizon;
-        const std::array<float, 2> envFog = underwater_ ? std::array<float, 2>{waterFogStart_, waterFogEnd_} : std::array<float, 2>{envFogStart_, envFogEnd_};
-        models_.uploadPending();  // the pictures the LODs use may be new
-        if (lightmapBrightness_ != brightness_ || lightmapSkyChanged()) updateLightmap();  // (the chunks below want it the same way)
-        // (The chunks that are drawn: the circle of the render distance, and a ring round it while a zoom is up, see drawable(); the LODs are left out of as much of it as is really there.)
-        lod_->render(view, camera.fov, aspect, camera.x, camera.y, camera.z, renderDistance, fogColor, envFog, lightmapTex_, drawRadius(renderDistance), playerChunkX_.load(), playerChunkZ_.load(),
-                     chunkCircleReady(zoomReach_ > 0 ? renderDistance + 2 : renderDistance));
-        gl::DepthMask(1);
-        gl::Clear(gl::DEPTH_BUFFER_BIT);
-    }
-    if (farOn) {  // (one projection with the chunks: they are nearer, and drawn over it)
-        const auto [start, end] = LodRenderer::fogRange(FarTerrain::radius(), drawRadius(renderDistance));
-        if (lightmapBrightness_ != brightness_ || lightmapSkyChanged()) updateLightmap();
-        far_->render(viewProj, camera.x, camera.y, camera.z, underwater_ ? waterFogColor_ : skyState_.horizon, start, end, fullSkyLight_);
-    }
-
     step.emplace("draw: set-up");
     // The blocks.
     gl::Enable(gl::DEPTH_TEST);
@@ -254,14 +230,8 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
     efog.color = underwater_ ? std::array<float, 3>{waterFogColor_[0], waterFogColor_[1], waterFogColor_[2]} : std::array<float, 3>{skyState_.horizon[0], skyState_.horizon[1], skyState_.horizon[2]};
     efog.envStart = underwater_ ? waterFogStart_ : envFogStart_;
     efog.envEnd = underwater_ ? waterFogEnd_ : envFogEnd_;
-    if (lodsOn || farOn) {  // the haze belongs to the far end of the LODs, not to the edge of the chunks
-        const auto [lodFogStart, lodFogEnd] = LodRenderer::fogRange(farOn ? FarTerrain::radius() : lodSettings_.radiusChunks, drawRadius(renderDistance));
-        gl::Uniform2f(uFogRange_, lodFogStart, lodFogEnd);
-        efog.start = lodFogStart, efog.end = lodFogEnd;
-    } else {
-        gl::Uniform2f(uFogRange_, fogEnd * 0.6f, fogEnd);
-        efog.start = fogEnd * 0.6f, efog.end = fogEnd;
-    }
+    gl::Uniform2f(uFogRange_, fogEnd * 0.6f, fogEnd);
+    efog.start = fogEnd * 0.6f, efog.end = fogEnd;
     keep.fogRange = {efog.start, efog.end};
     models_.uploadPending();  // pictures the workers have loaded since the last frame
     models_.bindTextures(0);
@@ -286,8 +256,8 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
     step.emplace("draw: walk round");
     const Frustum frustum = extractFrustum(viewProj);
     lastViewProj_ = viewProj;
-    lastFrustum_ = frustum;
-    lastCameraPos_ = {camera.x, camera.y, camera.z};
+    if (view_ == 0) lastFrustum_ = frustum, lastCameraPos_ = {camera.x, camera.y, camera.z};
+    else secondFrustum_ = frustum;
     const float reach = (static_cast<float>(shownRadius(renderDistance)) + 1.0f) * 16.0f + 16.0f;
     visible_.clear();
     // Inside solid rock there is no air to walk out of, and the game then draws everything in view (as the game itself does: it turns its
@@ -297,8 +267,8 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
         const Block eyeBlock = level_.block(static_cast<int>(std::floor(camera.x)), static_cast<int>(std::floor(camera.y)), static_cast<int>(std::floor(camera.z)));
         if (blockRegistry().state(eyeBlock).has(kStateOpaqueCube)) occlusionNow = false;
     }
-    if (lowMemory_ && facingTick_++ % 10 == 5) refreshFacing(camera);
-    if (occlusionNow && lowMemory_ && reachTick_++ % 10 == 0) {
+    if (lowMemory_ && view_ == 0 && facingTick_++ % 10 == 5) refreshFacing(camera);  // (for both cameras at once)
+    if (occlusionNow && lowMemory_ && view_ == 0 && reachTick_++ % 10 == 0) {
         // (Standing still in a world that is there already, the walk would find the same again: one a second then, after the few that let go of what went out of reach.)
         const std::array<int, 3> at = {chunkOf(static_cast<int>(std::floor(camera.x))), sectionOf(static_cast<int>(std::floor(camera.y))), chunkOf(static_cast<int>(std::floor(camera.z)))};
         if (at != reachFrom_ || std::exchange(gridChanged_, false)) reachFrom_ = at, sameReach_ = 0;
@@ -308,8 +278,8 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
     if (occlusionNow) collectVisibleByTraversal(camera, &frustum, reach);
     else collectVisibleByScan(camera, frustum, reach);
     if (visibleChunks_.empty()) visibleChunks_.assign(static_cast<std::size_t>(gridSize_ * gridSize_), {});
-    ++visibleStamp_;
-    for (const VisibleSection& v : visible_) visibleChunks_[gridIndex(v.chunkX, 0, v.chunkZ) / kSectionCount] = {ChunkPos{v.chunkX, v.chunkZ}, visibleStamp_};
+    if (view_ == 0) ++visibleStamp_;
+    for (const VisibleSection& v : visible_) visibleChunks_[plainColumn(v.chunkX, v.chunkZ)] = {ChunkPos{v.chunkX, v.chunkZ}, visibleStamp_};
     // Water and the like are drawn farthest first (they blend over what is behind them).
     translucentOrder_.clear();
     for (const VisibleSection& v : visible_) {
@@ -483,12 +453,13 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
             falcon::log::line("OpenGL error 0x%04X after drawing the world (%s)\n", error, useMultiDraw_ ? "multi-draw" : "one draw per section");
         }
     }
-    stats_.sectionsDrawn = static_cast<int>(visible_.size());
-    stats_.drawCalls = drawCalls;
-    stats_.drawCommands = drawCommands;
+    if (view_ == 0) stats_.sectionsDrawn = stats_.drawCalls = stats_.drawCommands = 0, stats_.quadsDrawn = 0;
+    stats_.sectionsDrawn += static_cast<int>(visible_.size());
+    stats_.drawCalls += drawCalls;
+    stats_.drawCommands += drawCommands;
     stats_.occlusionCulling = occlusionNow;
     stats_.multiDraw = useMultiDraw_;
-    stats_.quadsDrawn = quads;
+    stats_.quadsDrawn += quads;
     // The GPU timer covers this pass; endFrame() closes it after the outline too.
 }
 
@@ -504,13 +475,7 @@ void WorldRenderer::setGrid(const SectionKey& key, const GpuSection* section, st
 // at the cone's edge have their neighbours, and is not complete itself (it would show as dark slivers along the cone's sides).
 bool WorldRenderer::drawable(int chunkX, int chunkZ) const {
     const int dx = chunkX - playerChunkX_.load(), dz = chunkZ - playerChunkZ_.load();
-    if (zoomReach_ <= 0) {
-        // With LODs the chunks end exactly where the LODs begin: a ring of chunks beyond the render distance (there for the light, the mesh of the chunks inside it) was drawn on top of
-        // its LOD, and its translucent sea showed the LOD's sea under it, a lighter band round the chunks.
-        if ((lod_ == nullptr || !lodSettings_.enabled) && far_ == nullptr) return true;
-        const int r = std::max(lastRadius_, 0);
-        return dx * dx + dz * dz <= r * r;
-    }
+    if (zoomReach_ <= 0) return true;
     const int r = std::max(lastRadius_, 0) + 2;
     return dx * dx + dz * dz <= r * r || inZoom(ChunkPos{chunkX, chunkZ}, false);
 }
@@ -566,7 +531,7 @@ void WorldRenderer::collectVisibleByTraversal(const Camera& camera, const Frustu
     const double cameraY = camera.y;
     if (cameraY >= static_cast<double>(kMaxY) || cameraY < static_cast<double>(kMinY)) {
         // A camera above the world (or below it) is in no section: the walk cannot start in the one it is nearest to, which may be nowhere near the view (from 600 blocks up and looking
-        // ahead, the section straight below is far outside it, and the walk died there: every chunk went, the LODs stayed). The game does the same as this: it starts from the top
+        // ahead, the section straight below is far outside it, and the walk died there: every chunk went). The game does the same as this: it starts from the top
         // layer (the bottom one) wherever it is in view and in range, each entered from the open side.
         const bool above = cameraY >= static_cast<double>(kMaxY);
         const int layer = above ? kSectionCount - 1 : 0;
@@ -686,7 +651,6 @@ void WorldRenderer::updateLightmap() {
                 const float lift = (1.0f - inverted * inverted * inverted * inverted) / m;
                 for (float& c : color) c = c + (c * lift - c) * gamma;
             }
-            if (b == 0 && s == 15) fullSkyLight_ = {color[0], color[1], color[2]};
             float* texel = &texels[(b * 16 + s) * 4];
             texel[0] = color[0];
             texel[1] = color[1];
@@ -1001,7 +965,7 @@ void WorldRenderer::drawHeldKept(const Matrix4f& mvp, std::uint32_t id, const st
 
 // A section counts as reached for a few walks after the last one that got to it, so the edge of what the camera can reach does not let
 // meshes go and ask for them again with every step. Before the first walk everything counts as reached.
-bool WorldRenderer::reachedRecently(const SectionKey& key) const {
+bool WorldRenderer::reachedRecently(const SectionKey& key) {
     static constexpr std::uint32_t kGrace = 3;  // walks (one every 10 frames)
     if (reachStamp_ == 0 || key.y < 0 || key.y >= kSectionCount) return true;
     return reachStamp_ - gridReach_[gridIndex(key.x, key.y, key.z)] <= kGrace;
@@ -1010,24 +974,33 @@ bool WorldRenderer::reachedRecently(const SectionKey& key) const {
 unsigned WorldRenderer::facingHidden(const SectionKey& key, int sections) const {
     static const bool all = std::getenv("FALCON_FULL_MESHES") != nullptr;  // (to compare)
     if (!viewKnown_ || all) return 0;
-    const std::array<int, 3> away = {key.x - viewSection_[0], key.y - viewSection_[1], key.z - viewSection_[2]};
-    unsigned hidden = 0;
-    for (unsigned axis = 0; axis < 3; ++axis) {  // (east, west, up, down, south, north)
-        if (away[axis] >= sections) hidden |= 1u << (axis * 2);
-        if (away[axis] <= -sections) hidden |= 2u << (axis * 2);
-    }
-    return hidden;
+    const auto hiddenFrom = [&](const std::array<std::atomic<int>, 3>& view) {
+        const std::array<int, 3> away = {key.x - view[0], key.y - view[1], key.z - view[2]};
+        unsigned hidden = 0;
+        for (unsigned axis = 0; axis < 3; ++axis) {  // (east, west, up, down, south, north)
+            if (away[axis] >= sections) hidden |= 1u << (axis * 2);
+            if (away[axis] <= -sections) hidden |= 2u << (axis * 2);
+        }
+        return hidden;
+    };
+    if (!second_) return hiddenFrom(viewSection_);
+    // (a camera too far off to draw the section has no say)
+    const int far = wantedRadius_.load() + 2;
+    const auto near = [&](const std::array<std::atomic<int>, 3>& view) { return std::max(std::abs(key.x - view[0]), std::abs(key.z - view[2])) <= far; };
+    const bool a = near(viewSection_), b = near(secondView_);
+    return a && b ? hiddenFrom(viewSection_) & hiddenFrom(secondView_) : b ? hiddenFrom(secondView_) : hiddenFrom(viewSection_);
 }
 
 void WorldRenderer::refreshFacing(const Camera& camera) {
     viewSection_[0] = chunkOf(static_cast<int>(std::floor(camera.x)));
     viewSection_[1] = sectionOf(static_cast<int>(std::floor(camera.y)));
     viewSection_[2] = chunkOf(static_cast<int>(std::floor(camera.z)));
+    if (second_) secondView_[0] = secondChunkX_.load(), secondView_[1] = sectionOf(static_cast<int>(std::floor(secondCamera_.y))), secondView_[2] = secondChunkZ_.load();
     viewKnown_ = true;
     for (auto& [key, section] : sections_) {
         if ((section.leftOut & ~facingHidden(key, 2)) != 0) {  // coming near: made again, 15 blocks before any of it can be seen
             if (meshPending_.contains(key)) continue;
-            const int dx = key.x - viewSection_[0], dz = key.z - viewSection_[2];
+            const auto [dx, dz] = fromNearest(key.x, key.z);
             requestSectionMesh(key, static_cast<float>(dx * dx + dz * dz));
         } else if (const unsigned hidden = facingHidden(key, 3) & ~section.leftOut; hidden != 0) {
             dropFacing(section, hidden);
@@ -1077,6 +1050,10 @@ void WorldRenderer::refreshReach(const Camera& camera, float reach) {
     if (gridReach_.empty()) gridReach_.assign(gridStamp_.size(), 0);
     ++reachStamp_;
     for (const TraversalNode& node : traversal_) gridReach_[node.cell] = reachStamp_;
+    if (second_) {
+        collectVisibleByTraversal(secondCamera_, nullptr, reach);
+        for (const TraversalNode& node : traversal_) gridReach_[node.cell] = reachStamp_;
+    }
 
     // Out of reach for a while: the mesh goes, how the section's faces connect stays.
     for (auto it = sections_.begin(); it != sections_.end();) {
@@ -1102,24 +1079,25 @@ void WorldRenderer::refreshReach(const Camera& camera, float reach) {
     if (arenaCapacity_ - (arenaUsed_ - arenaDead_) < arenaCapacity_ / 32 && roomRetryAfter_ != std::chrono::steady_clock::time_point{}) {
         furthest = 0;
         for (const auto& [k, s] : sections_) {
-            const int dx = k.x - cx, dy = k.y - cy, dz = k.z - cz;
-            if (s.arenaVerts > 0) furthest = std::max(furthest, dx * dx + dy * dy + dz * dz);
+            if (s.arenaVerts > 0) furthest = std::max(furthest, distanceTo(k));
         }
     }
     std::vector<std::pair<float, SectionKey>> back;
     for (auto it = deferred_.begin(); it != deferred_.end();) {
-        const int fx = it->x - cx, fy = it->y - cy, fz = it->z - cz;
-        if (!reachedRecently(*it) || (furthest != std::numeric_limits<int>::max() && fx * fx + fy * fy + fz * fz + 1 >= furthest)) {
+        if (!reachedRecently(*it) || (furthest != std::numeric_limits<int>::max() && distanceTo(*it) + 1 >= furthest)) {
             ++it;
             continue;
         }
         const SectionKey key = *it;
         it = deferred_.erase(it);
-        const int dx = key.x - cx, dy = key.y - cy, dz = key.z - cz;
-        const float ox = static_cast<float>(key.x * 16 - camera.x), oy = static_cast<float>(kMinY + key.y * 16 - camera.y), oz = static_cast<float>(key.z * 16 - camera.z);
-        const bool inView = lastFrustum_.mayContain({ox, oy, oz}, {ox + 16.0f, oy + 16.0f, oz + 16.0f});
-        const bool touching = std::max({std::abs(dx), std::abs(dy), std::abs(dz)}) <= 1;
-        back.emplace_back(static_cast<float>(dx * dx + dy * dy + dz * dz) - (touching ? 1.0e5f : 0.0f) + (inView || touching ? 0.0f : 1.0e4f), key);
+        const auto seenBy = [&](const Frustum& frustum, const Camera& from) {
+            const float ox = static_cast<float>(key.x * 16 - from.x), oy = static_cast<float>(kMinY + key.y * 16 - from.y), oz = static_cast<float>(key.z * 16 - from.z);
+            return frustum.mayContain({ox, oy, oz}, {ox + 16.0f, oy + 16.0f, oz + 16.0f});
+        };
+        const bool inView = seenBy(lastFrustum_, camera) || (second_ && seenBy(secondFrustum_, secondCamera_));
+        const auto beside = [&key](int x, int y, int z) { return std::max({std::abs(key.x - x), std::abs(key.y - y), std::abs(key.z - z)}) <= 1; };
+        const bool touching = beside(cx, cy, cz) || (second_ && beside(secondChunkX_, secondSection_, secondChunkZ_));
+        back.emplace_back(static_cast<float>(distanceTo(key)) - (touching ? 1.0e5f : 0.0f) + (inView || touching ? 0.0f : 1.0e4f), key);
     }
     std::sort(back.begin(), back.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(6);

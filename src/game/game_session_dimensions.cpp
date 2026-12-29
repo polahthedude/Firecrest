@@ -77,6 +77,7 @@ bool GameSession::prepareDimension(int dimension) {
         auto pipeline = WorldPipeline::create(*generator, *registry_, dataRoot_, services_.gameDir / "falcon_cache", info_.seed, pipelineError, info_.neighbours);
         if (pipeline) {
             dim.pipeline = pipeline;
+            dim.game = gameChunksOf(dimension, &generator->biomes());
             dim.makeChunk = withLoot(dimension, [pipeline](int x, int z, worldgen::ChunkExtras& extras) { return pipeline->generate(x, z, extras); });
         } else {
             falcon::log::line("the %s's features could not be read (%s): using the old decoration\n", dimension == 1 ? "Nether" : "End", pipelineError.c_str());
@@ -102,10 +103,11 @@ void GameSession::readDimension(int dimension) {
     // What the player left there before.
     WorldSave saved;
     std::string readError;
-    if (info_.madeByFalcon && readWorldSave(dimensionSavePath(dimension), saved, *dim.edits, *registry_, readError)) {
+    if (info_.keepsSave() && readWorldSave(dimensionSavePath(dimension), saved, *dim.edits, *registry_, readError)) {
         dim.items = std::move(saved.items);
         dim.containers = std::move(saved.containers);
         dim.mobs = std::move(saved.mobs);
+        if (dim.game) dim.game->takenFromNbt(saved.taken), dim.game->entitiesTakenFromNbt(saved.takenMobs);
     }
 }
 
@@ -136,7 +138,8 @@ bool GameSession::preparePackDimension(int dimension) {
             // ponytail: a biome's own colour is taken for a flat dimension, which has one; a noise one keeps its type's.
             if (const auto own = biomeAmbientColor(dataRoot_, flat->biome)) dim.rules.ambientColor = own;
             dim.flatBiomes = biomes, dim.flatBiome = biome == worldgen::kNoBiome ? 0 : biome;
-            dim.makeChunk = [terrain, flat, biomes](int x, int z, worldgen::ChunkExtras&) { return terrain->generate(x, z); };
+            dim.game = gameChunksOf(dimension, biomes.get());
+            dim.makeChunk = withLoot(dimension, [terrain, flat, biomes](int x, int z, worldgen::ChunkExtras&) { return terrain->generate(x, z); });
             dim.edits = std::make_shared<WorldEdits>();
             dim.edits->nameBiomes(worldgen::biomeNamesOf(*biomes));
             readDimension(dimension);
@@ -153,6 +156,7 @@ bool GameSession::preparePackDimension(int dimension) {
     auto pipeline = WorldPipeline::create(*generator, *registry_, dataRoot_, services_.gameDir / "falcon_cache", info_.seed, error, info_.neighbours);
     if (pipeline) {
         dim.pipeline = pipeline;
+        dim.game = gameChunksOf(dimension, &generator->biomes());
         dim.makeChunk = withLoot(dimension, [pipeline](int x, int z, worldgen::ChunkExtras& extras) { return pipeline->generate(x, z, extras); });
     } else {
         falcon::log::line("the features of %s could not be read (%s): bare terrain\n", id.c_str(), error.c_str());
@@ -169,6 +173,9 @@ void GameSession::stashDimension() {
     DimensionState& dim = dims_[static_cast<std::size_t>(dimension_)];
     poiIndex_.clear();  // (the villagers' index is of this dimension's blocks)
     dim.items = itemEntities_.items();
+    for (const ItemEntity& m : markers_) {
+        if (!m.gone()) dim.items.push_back(m);
+    }
     if (mobSim_) {  // the player's thrown tridents are kept as items lying where they are (ponytail: not as tridents in flight or stuck)
         for (const Projectile& p : mobSim_->projectiles()) {
             if (p.item.isEmpty() || !p.pickup || p.age > 100000) continue;
@@ -312,15 +319,20 @@ void GameSession::arrive(int dimension, double x, double y, double z, bool porta
     if (mount_ != 0 && mountComes_) sendMount(dimension);
     mount_ = 0;
     stashDimension();
+    if (const auto& game = dims_[static_cast<std::size_t>(dimension_)].game) {  // (chests still to be rolled: when the player is back)
+        for (const auto& [l, waited] : pendingLoot_) game->giveBack({chunkOf(l.x), chunkOf(l.z)});
+        pendingLoot_.clear();
+    }
     dimension_ = dimension;
     DimensionState& dim = dims_[static_cast<std::size_t>(dimension)];
     itemEntities_.clear();
+    markers_.clear();
     catalysts_.clear(), vibrations_.clear();  // (of the world that is left)
     orbs_.clear();
     blockTicks_.clear();  // (the ticks waiting were the old dimension's places)
     storages_.fromNbt(dim.containers);  // (a dimension not yet visited: none; the list is what stashDimension kept)
     wantHeadSkins();
-    for (const ItemEntity& item : dim.items) itemEntities_.items().push_back(item);
+    for (const ItemEntity& item : dim.items) placeKept(item);
     if (physics_) physics_->reset();
     fluids_.reset();
     lavaFluids_.reset();
@@ -341,7 +353,6 @@ void GameSession::arrive(int dimension, double x, double y, double z, bool porta
     world.makeChunk = dim.makeChunk;
     world.edits = dim.edits;
     world.skylight = dim.rules.skylight;
-    world.lods = dimension == 0;
     renderer_.enterDimension(std::move(world));
     renderer_.setEdits(dim.edits);
     edits_ = dim.edits;  // (the world's edits as far as the rest of the session goes: the debug screen, the saving)

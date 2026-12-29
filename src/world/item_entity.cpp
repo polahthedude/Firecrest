@@ -96,7 +96,7 @@ void ItemEntities::tick(const Level& level, const std::function<bool(int chunkX,
         if (here.has(kStateWater)) e.vy = bubbleColumnPush(level, e.box(), e.vy).value_or(e.vy);
         const bool moved = blockFloor(e.xo) != blockFloor(e.x) || blockFloor(e.yo) != blockFloor(e.y) || blockFloor(e.zo) != blockFloor(e.z);
         if ((tickCount_ + e.id) % (moved ? 2 : 40) == 0) mergeWithNeighbours(e);
-        ++e.age;
+        if (e.age != -32768) ++e.age;  // (ItemEntity.INFINITE_LIFETIME: a data pack's item that stays)
         if (e.age >= ItemEntity::kLifetimeTicks || e.y < static_cast<double>(kMinY) - 64.0) e.stack = ItemStack();
     }
     items_.erase(std::remove_if(items_.begin(), items_.end(), [](const ItemEntity& e) { return e.stack.isEmpty(); }), items_.end());

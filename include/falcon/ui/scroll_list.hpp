@@ -72,6 +72,7 @@ public:
         return ref;
     }
     void clearEntries();
+    void keepEntries(std::size_t first);  // the first so many stay, the rest go
     [[nodiscard]] std::size_t entryCount() const { return entries_.size(); }
 
     // Moves/resizes the list (e.g. after a window resize); the scroll position is re-clamped.

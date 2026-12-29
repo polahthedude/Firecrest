@@ -3,7 +3,7 @@
 # Firecrest
 
 
-An open-source client for **Minecraft: Java Edition 26.4.1**, written in C++. It runs on **Windows** and on a homebrewed **Nintendo Wii**. A **New Nintendo 3DS** version is in the works: it plays, but there is no download yet (`ports/3ds`).
+An open-source client for **Minecraft: Java Edition 26.4.1**, written in C++. It runs on **Windows**, on a homebrewed **Nintendo Wii** and on a homebrewed **New Nintendo 3DS** or New 2DS XL.
 
 > **Firecrest is in beta.** Expect bugs and missing features, report them with an issue or fix it yourself and open a pull request.
 
@@ -15,7 +15,7 @@ An open-source client for **Minecraft: Java Edition 26.4.1**, written in C++. It
 
 - **Singleplayer:** Almost complete parity with 26.4.1, with optimizations made per-platform.
 - **Multiplayer:** servers with `online-mode=false`. Servers that check accounts need a sign-in, which is not available yet.
-- **Resource packs:** find them on Modrinth in Firecrest Builder and put them on your console's card.
+- **Resource packs and data packs:** find them on Modrinth in the game itself ("Get More Packs"), or in Firecrest Builder, which puts them on your console's card.
 - **On the Wii:** console-style menus, with a Wii Remote and Nunchuk, a Classic Controller, a GameCube controller, or a Remote and the Balance Board.
 
 Not ready yet: account sign-in and mods. Firecrest Builder puts resource packs and data packs on the console's card; most data packs work (`docs/data-packs.md` says what does not). The Wii is slower than a PC (shocker), and while chunk generation is heavily optimized, it's still a little slow.

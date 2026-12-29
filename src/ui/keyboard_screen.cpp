@@ -1,5 +1,7 @@
 #include "falcon/ui/keyboard_screen.hpp"
 
+#include "falcon/ui/menu_colors.hpp"
+
 #include "falcon/platform/control_schemes.hpp"
 #include "falcon/platform/second_screen.hpp"
 #include "falcon/util/text_util.hpp"
@@ -35,9 +37,9 @@ protected:
         if (sign_ == Sign::Space) {
             drawBackground(g);
         } else {
-            g.fill(x, y, x + width, y + height, 0xFF6A5C40u);
-            g.fill(x, y, x + width, y + height - 1, 0xFFC8B68Cu);
-            g.fill(x + 1, y + 1, x + width, y + height - 1, on ? 0xFF8F9CF0u : lit ? 0xFFC8B060u : 0xFF9F8F6Cu);
+            g.fill(x, y, x + width, y + height, menuColors.keyDark);
+            g.fill(x, y, x + width, y + height - 1, menuColors.keyLight);
+            g.fill(x + 1, y + 1, x + width, y + height - 1, on ? 0xFF8F9CF0u : lit ? 0xFFC8B060u : menuColors.key);
         }
         const int glyph = glyph_.empty() ? 0 : padGlyphWidth(glyph_, classic, true) + 2, middle = y + height / 2;
         int at = x + (width - glyph - kWidth) / 2;
@@ -87,7 +89,7 @@ protected:
             }
         }
         if (sign_ == Sign::Delete)
-            for (int i = 0; i < 6; ++i) g.fill(10 + i, 8 + i, 12 + i, 9 + i, 0xFF6A5C40u), g.fill(15 - i, 8 + i, 17 - i, 9 + i, 0xFF6A5C40u);
+            for (int i = 0; i < 6; ++i) g.fill(10 + i, 8 + i, 12 + i, 9 + i, menuColors.keyDark), g.fill(15 - i, 8 + i, 17 - i, 9 + i, menuColors.keyDark);
         g.popPose();
     }
 
@@ -317,11 +319,11 @@ void KeyboardScreen::render(GuiGraphics& graphics, int mouseX, int mouseY, const
     const Rect& p = panel_;
     graphics.fill(p.x + 1, p.y, p.x + p.width - 1, p.y + p.height, 0xFF000000u & 0xC0FFFFFFu);
     graphics.fill(p.x, p.y + 1, p.x + p.width, p.y + p.height - 1, 0x60000000u);
-    graphics.fill(p.x + 1, p.y + 1, p.x + p.width - 1, p.y + p.height - 1, 0xB8C6C6C6u);
-    graphics.fill(p.x + 1, p.y + 1, p.x + p.width - 1, p.y + 3, 0xC0FFFFFFu);
-    graphics.fill(p.x + 1, p.y + 3, p.x + 3, p.y + p.height - 1, 0xC0FFFFFFu);
-    graphics.fill(p.x + 3, p.y + p.height - 3, p.x + p.width - 1, p.y + p.height - 1, 0xA0555555u);
-    graphics.fill(p.x + p.width - 3, p.y + 3, p.x + p.width - 1, p.y + p.height - 3, 0xA0555555u);
+    graphics.fill(p.x + 1, p.y + 1, p.x + p.width - 1, p.y + p.height - 1, withAlphaOf(0xB8000000u, menuColors.panel));
+    graphics.fill(p.x + 1, p.y + 1, p.x + p.width - 1, p.y + 3, withAlphaOf(0xC0000000u, menuColors.light));
+    graphics.fill(p.x + 1, p.y + 3, p.x + 3, p.y + p.height - 1, withAlphaOf(0xC0000000u, menuColors.light));
+    graphics.fill(p.x + 3, p.y + p.height - 3, p.x + p.width - 1, p.y + p.height - 1, withAlphaOf(0xA0000000u, menuColors.dark));
+    graphics.fill(p.x + p.width - 3, p.y + 3, p.x + p.width - 1, p.y + p.height - 3, withAlphaOf(0xA0000000u, menuColors.dark));
     consoleWell(graphics, well_.x, well_.y, well_.width, well_.height);
     const std::string title = target_.title ? target_.title() : "Keyboard";
     if (!open()) {
@@ -329,7 +331,7 @@ void KeyboardScreen::render(GuiGraphics& graphics, int mouseX, int mouseY, const
         graphics.pushPose();
         graphics.pose().translate(static_cast<float>(p.x + p.width / 2) - scale * static_cast<float>(graphics.textWidth(title)) / 2.0f, static_cast<float>(p.y + 10) - 4.0f * scale);
         graphics.pose().scale(scale);
-        graphics.text(title, 0.0f, 0.0f, 0xFF303030u, false);
+        graphics.text(title, 0.0f, 0.0f, menuColors.pack ? menuColors.ink : 0xFF303030u, false);
         graphics.popPose();
     }
     if (hasBar()) {  // the text on its bar, the caret where it is
@@ -365,7 +367,7 @@ void KeyboardScreen::render(GuiGraphics& graphics, int mouseX, int mouseY, const
             if (on && word == who) note = meaning;
         }
     }
-    if (!note.empty()) graphics.textIn(note, static_cast<float>(p.x + 8), static_cast<float>(wordsTop_ + kWordRows * kWordH + 2), p.width - 16, 0xFF303030u, /*pointed=*/true, false);
+    if (!note.empty()) graphics.textIn(note, static_cast<float>(p.x + 8), static_cast<float>(wordsTop_ + kWordRows * kWordH + 2), p.width - 16, menuColors.pack ? menuColors.ink : 0xFF303030u, /*pointed=*/true, false);
 }
 
 }  // namespace falcon

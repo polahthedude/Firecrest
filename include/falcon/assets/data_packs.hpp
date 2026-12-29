@@ -37,6 +37,7 @@ public:
     // Every file of a folder ("function", "tags/function") in every namespace: "ns:path" -> the packs' texts of it, the lowest first (what a
     // pack's filter takes away is gone).
     [[nodiscard]] std::map<std::string, std::vector<std::string>> files(std::string_view folder, std::string_view ending) const;
+    [[nodiscard]] std::vector<std::string> names(std::string_view folder, std::string_view ending) const;  // of the same, sorted, without reading any
     [[nodiscard]] std::optional<std::string> read(const std::string& ns, const std::string& rel) const;  // the highest pack's
 private:
     std::shared_ptr<const Stack> stack_;

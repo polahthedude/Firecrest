@@ -403,6 +403,34 @@ std::uint16_t BlockModels::layerSoon(const std::string& texture) const {
     return layer;
 }
 
+void BlockModels::readSoon() const {
+    cardReader_->submit(1.0f, [this] {  // (after what is asked for to be seen now)
+        std::string name;
+        {
+            const std::lock_guard<std::mutex> lock(textureMutex_);
+            if (soon_.empty() || readingHeld_) return;
+            name = *soon_.begin();
+        }
+        try {
+            (void)layerFor(name);
+        } catch (const std::bad_alloc&) {  // (its old picture stays)
+            log::line("no memory for the picture %s\n", name.c_str());
+            const std::lock_guard<std::mutex> lock(textureMutex_);
+            soon_.erase(name);
+        }
+        readSoon();
+    });
+}
+
+void BlockModels::waitForReader() const {
+    if (!cardReader_) return;
+    readingHeld_ = true;
+    cardReader_->waitIdle();
+    readingHeld_ = false;
+    const std::lock_guard<std::mutex> lock(textureMutex_);
+    if (!soon_.empty()) readSoon();
+}
+
 BlockModels::Layer BlockModels::readUnlocked(const std::string& name, std::unique_lock<std::mutex>& lock) const {
     for (;;) {
         const std::uint64_t before = picturesChanged_;
@@ -581,6 +609,7 @@ bool BlockModels::reload(const ResourceManager& next) {
         }
     }
     const bool all = changed;
+    try {  // (no memory for the lists of what changed: all of it has, then)
     // The biomes' colour maps: kept from the start (or read again when asked for, FALCON_LOW_MEM), so a pack's were never seen.
     bool colours = false;
     for (const char* map : {"grass", "foliage", "dry_foliage"}) colours = colours || moved(locationOf(map, "textures/colormap/", ".png"));
@@ -593,6 +622,11 @@ bool BlockModels::reload(const ResourceManager& next) {
     for (const auto& [name, layer] : layerOf_) {
         const std::string file = name.substr(0, name.find_first_of("@#"));
         if (layer == 0 || (!all && (pictures_.count(file) != 0 || (!moved(locationOf(file, "textures/", ".png")) && !moved(locationOf(file, "textures/", ".png.mcmeta")))))) continue;
+        if (cardReader_) {  // (its 600 pictures one by one behind the game, which stood still for seconds; what is baked before one is there reads it itself)
+            soon_.insert(name);
+            changed = true;  // (it may be of another kind: the chunks are built again)
+            continue;
+        }
         const RenderType was = layerTypes_[layer];
         (void)makeLayer(name, layer);
         changed = changed || layerTypes_[layer] != was;
@@ -606,6 +640,10 @@ bool BlockModels::reload(const ResourceManager& next) {
     }
     entityTextureSizes_.clear();
     if (!changed) return false;
+    if (cardReader_ && !soon_.empty()) readSoon();
+    } catch (const std::bad_alloc&) {
+        changed = true;
+    }
     // A chunk may be being built from what was baked before: that goes at the next change of packs, long after.
     for (std::size_t i = 0; i < registry_.stateCount(); ++i) slots_[i].store(nullptr);
     retired_ = std::move(owned_);

@@ -21,6 +21,8 @@ enum class StorageKind : std::uint8_t { None, Chest, EnderChest, Barrel, Shulker
 
 // The kind of a block by its name ("chest", "trapped_chest", "barrel", "red_shulker_box", "hopper", "dropper", "blast_furnace" ...); None for any other block.
 [[nodiscard]] StorageKind storageKindOf(std::string_view blockName);
+// The same with the blocks that keep something but no slots of things a hopper reaches: signs, banners, spawners, campfires, pots ...
+[[nodiscard]] StorageKind blockEntityKindOf(std::string_view blockName);
 [[nodiscard]] int storageSlotCount(StorageKind kind);
 // The slot of a chiseled bookshelf under a point of its front face, as Horizon (hit_slot) works it out: u across the face in 0..1 (0 at its left as one faces it), y up in 0..1; slots 0-2 are the top row.
 [[nodiscard]] int chiseledBookshelfSlot(double u, double y);
@@ -94,6 +96,21 @@ private:
     Container& second_;
 };
 
+// The powers a beacon gives (BeaconBlockEntity.BEACON_EFFECTS): four tiers, an effect's name and its number in the mob_effect registry + 1 (BeaconMenu.encodeEffect).
+struct BeaconPower {
+    const char* name;
+    int code;
+};
+inline constexpr BeaconPower kBeaconTiers[4][2] = {{{"speed", 1}, {"haste", 3}}, {{"resistance", 11}, {"jump_boost", 8}}, {{"strength", 5}, {}}, {{"regeneration", 10}, {}}};
+[[nodiscard]] inline const char* beaconPowerName(int code) {
+    for (const auto& tier : kBeaconTiers) {
+        for (const BeaconPower& p : tier) {
+            if (p.name != nullptr && p.code == code) return p.name;
+        }
+    }
+    return nullptr;
+}
+
 // What a furnace keeps besides its three slots (AbstractFurnaceBlockEntity): the fuel burning, the cooking, and the recipes it has made that the player is owed experience for.
 struct FurnaceState {
     int litTimeRemaining = 0;  // ticks of burning left
@@ -124,6 +141,7 @@ struct BlockStorage {
     // A campfire: how long each of its four foods has cooked, and how long it takes. A spawner: timer[0] is the ticks to its next go (its mob is data's "id").
     std::array<int, 4> timer{}, timerTotal{};
     float spin = 0.0f, spinO = 0.0f;  // a spawner's mob turning in its cage, degrees now and a tick ago; not saved
+    std::int64_t was = 0;  // what it held as it came with the world (storageSum; 0: put there since): the same still, and the game's files need not hear of it
     NbtTag data = NbtTag::compound();  // a sign's text ({front_text, back_text, is_waxed}), a banner's {patterns}, a decorated pot's {sherds: back, left, right, front item ids}
 };
 
@@ -142,6 +160,9 @@ void setSpawnerMob(NbtTag& data, const std::string& id);
 [[nodiscard]] std::string containerComponent(SimpleContainer& items);
 [[nodiscard]] std::vector<std::pair<int, ItemStack>> containerContents(const ItemStack& stack);
 
+// One of BlockStorages::toNbt's compounds as a number, never 0; without a spawner's countdown, and its own mark.
+[[nodiscard]] std::int64_t storageSum(const NbtTag& storage);
+
 class BlockStorages {
 public:
     using Pos = std::array<int, 3>;
@@ -157,8 +178,10 @@ public:
     // A list of compounds ({x, y, z, kind, items, furnace}); fromNbt replaces everything with what such a list holds (a stack of an item this game does not know is skipped).
     [[nodiscard]] NbtTag toNbt() const;
     void fromNbt(const NbtTag& list);
+    void markAsWas(const Pos& pos);  // BlockStorage::was, as it is now
 
 private:
+    [[nodiscard]] static NbtTag oneToNbt(const Pos& pos, BlockStorage& storage);
     std::map<Pos, std::unique_ptr<BlockStorage>> storages_;
 };
 

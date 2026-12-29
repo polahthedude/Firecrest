@@ -28,7 +28,13 @@ std::FILE* openFile(const fs::path& file, const char* mode) {
 }
 
 std::mutex gPackMutex;
-std::shared_ptr<IconFile> gPackIcons;
+std::shared_ptr<const PackPictures> gPackIcons;
+
+std::uint64_t hashOf(const std::string& s) {  // (FNV-1a)
+    std::uint64_t h = 14695981039346656037ull;
+    for (const char c : s) h = (h ^ static_cast<unsigned char>(c)) * 1099511628211ull;
+    return h;
+}
 
 }  // namespace
 
@@ -48,6 +54,7 @@ std::shared_ptr<IconFile> IconFile::open(const fs::path& path) {
     bool ok = std::fread(magic, 1, 4, f) == 4 && (std::memcmp(magic, "FIC1", 4) == 0 || std::memcmp(magic, "FIC2", 4) == 0) && u32(size) && u32(count) && size > 0 && size <= 64 && count < 100000;
     const bool packed = magic[3] == '2';
     std::uint64_t end = 0;  // where the last picture ends, from where they start
+    if (ok) out->index_.reserve(count);
     for (std::uint32_t i = 0; ok && i < count; ++i) {
         unsigned char len[2];
         std::string k;
@@ -62,9 +69,10 @@ std::shared_ptr<IconFile> IconFile::open(const fs::path& path) {
         if (!ok) break;
         const std::uint16_t length = static_cast<std::uint16_t>(packed ? len[0] | len[1] << 8 : 0);
         end = std::max<std::uint64_t>(end, static_cast<std::uint64_t>(offset) + (length != 0 ? length : size * size * 4));
-        out->index_.emplace(std::move(k), At{offset, length});
+        out->index_.push_back(At{hashOf(k), offset, length});
     }
     if (!ok) return nullptr;
+    std::sort(out->index_.begin(), out->index_.end(), [](const At& a, const At& b) { return a.key < b.key; });
     out->size_ = static_cast<int>(size);
     out->pixels_ = std::ftell(f);
     if (std::fseek(f, 0, SEEK_END) != 0 || static_cast<std::uint64_t>(std::ftell(f)) < static_cast<std::uint64_t>(out->pixels_) + end) return nullptr;  // (cut off)
@@ -78,15 +86,21 @@ IconFile::~IconFile() {
     if (file_ != nullptr) std::fclose(file_);
 }
 
+const IconFile::At* IconFile::find(const std::string& key) const {
+    const std::uint64_t hash = hashOf(key);
+    const auto it = std::lower_bound(index_.begin(), index_.end(), hash, [](const At& at, std::uint64_t h) { return at.key < h; });
+    return it != index_.end() && it->key == hash ? &*it : nullptr;
+}
+
 bool IconFile::read(const std::string& key, Image& out) {
-    const auto it = index_.find(key);
-    if (it == index_.end()) return false;
+    const At* const found = find(key);
+    if (found == nullptr) return false;
     Image image;
     image.width = image.height = size_;
     image.rgba.resize(static_cast<std::size_t>(size_) * static_cast<std::size_t>(size_) * 4);
     const std::lock_guard<std::mutex> lock(mutex_);
     constexpr long kWindow = 32 * 1024;
-    const At& b = it->second;
+    const At& b = *found;
     const long at = pixels_ + static_cast<long>(b.offset), length = b.length != 0 ? b.length : static_cast<long>(image.rgba.size());
     if (at < windowAt_ || at + length > windowAt_ + static_cast<long>(window_.size())) {
         long from = at / kWindow * kWindow;
@@ -103,12 +117,19 @@ bool IconFile::read(const std::string& key, Image& out) {
     return true;
 }
 
-void setPackIcons(std::shared_ptr<IconFile> file) {
-    const std::lock_guard<std::mutex> lock(gPackMutex);
-    gPackIcons = std::move(file);
+std::shared_ptr<IconFile> PackPictures::file(const std::string& key) const {
+    const auto it = std::find_if(files.begin(), files.end(), [&](const auto& f) { return f->has(key); });
+    return it != files.end() ? *it : nullptr;
 }
 
-std::shared_ptr<IconFile> packIcons() {
+std::string packIconFile(const std::string& stamp) { return iconCacheName({stamp}, kPackIconSize, "26.4.1/1"); }  // (another number when the pictures change)
+
+void setPackIcons(std::shared_ptr<const PackPictures> pictures) {
+    const std::lock_guard<std::mutex> lock(gPackMutex);
+    gPackIcons = std::move(pictures);
+}
+
+std::shared_ptr<const PackPictures> packIcons() {
     const std::lock_guard<std::mutex> lock(gPackMutex);
     return gPackIcons;
 }

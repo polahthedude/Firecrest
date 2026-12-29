@@ -204,12 +204,15 @@ public:
     explicit ClimateSampler(const NoiseRouter& router);
     // Climate.Sampler.sample(qx, qy, qz): the functions at block (qx*4, qy*4, qz*4), each quantised.
     [[nodiscard]] climate::TargetPoint sample(int qx, int qy, int qz);
+    // The same for `count` quarts of a column from qy up, worked out together.
+    void sampleColumn(int qx, int qy, int qz, int count, climate::TargetPoint* out);
     // Same, but the six raw float values (T, H, C, E, D, W) at a block position.
     void sampleFloats(int x, int y, int z, float out[6]);
 
 private:
     const NoiseRouter* router_;
     DensityEvaluator evaluator_;
+    std::vector<float> column_;
 };
 
 // ---------------------------------------------------------------------------------------------------------------

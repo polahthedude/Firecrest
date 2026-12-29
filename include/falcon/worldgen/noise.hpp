@@ -45,6 +45,9 @@ public:
     // sum[r] = sum[r] + amplitude * get(c, heights[r]) for every r of `rows` (a bit each): one noise's 256-byte table for a whole column at a time
     // stays in a small cache, and heights in the same cell of the noise look their gradients up once.
     void addRows(const Column& c, const Height* heights, std::uint64_t rows, float amplitude, float* sum) const;
+    // The least and the most get() is anywhere in a box (from the first of each axis to the second), for about the cost of a few samples: the corners of a cell
+    // are planes there and what blends them runs one way. A box over more than two cells of an axis: what it can be anywhere.
+    void range(const double (&x)[2], const double (&y)[2], const double (&z)[2], float& lo, float& hi) const;
     // The furthest from 0 get() can be. A sample is the smoothed mean of the gradients at its cell's corners, each at most the sum of the two larger distances to that
     // corner along the axes: 1.0364 at the most (a search in steps of 1/200, with 0.0375 for what can lie between them; testNoiseBounds). The rest is room for rounding.
     static constexpr float kMost = 1.08f;
@@ -104,6 +107,9 @@ public:
     // The same with the y half worked out once too, for heights that come back column after column.
     void heights(double y, PerlinNoise::Height* layers) const;
     [[nodiscard]] float get(const PerlinNoise::Column* layers, const PerlinNoise::Height* heights) const;
+
+    // The least and the most get() is at the blocks of a box, both ends of each axis among them.
+    void range(double x0, double x1, double y0, double y1, double z0, double z1, float& lo, float& hi) const;
 
     struct OctaveInfo {
         int octave;

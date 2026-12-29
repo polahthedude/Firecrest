@@ -8,6 +8,7 @@
 // A draw with any other program is skipped (and counted: the log says how many), as is any draw into a frame buffer object.
 #include "frame_times.hpp"
 #include "falcon/gfx/gl.hpp"
+#include "falcon/platform/control_schemes.hpp"
 
 #include <gccore.h>
 #include <ogc/lwp_watchdog.h>
@@ -405,24 +406,6 @@ GLuint vertexArray = 0;
 
 std::unordered_map<GLenum, GLuint> otherBuffers;  // (COPY_READ_BUFFER, COPY_WRITE_BUFFER, ...)
 
-// The far terrain's tiles (render/far_terrain.hpp) as GX display lists, made from their buffer at the first draw after it was written.
-struct FarList {
-    void* list = nullptr;
-    u32 size = 0;
-    bool textured = false, resolved = false;
-    // (textured) the quads in groups of one picture: where each group's picture address is set, and the picture (-2: the grass mosaic, the texture on unit 1)
-    std::vector<std::pair<u32, s16>> groups;
-    u32 split = 0;  // (textured) the bytes of the mosaic's groups, first in the list (drawn with a picture of their own size)
-};
-std::unordered_map<GLuint, FarList> farLists;
-void dropFarList(GLuint buffer) {
-    if (auto it = farLists.find(buffer); it != farLists.end()) {
-        GX_DrawDone();  // (the GPU may still be reading it, from the frame before: freed under it, it hung the Wii)
-        std::free(it->second.list);
-        farLists.erase(it);
-    }
-}
-
 // The world's meshes are drawn from their own buffers: a draw's quads (the arena's PackedVertex, 64 bytes a quad) are rewritten where
 // they are, the first time, as a GX display list of the same 64 bytes, and the range is called. The quad's list: TX_SETIMAGE3_I0 (its
 // picture's address, a BP write of 5 bytes), GX_QUADS in GX_VTXFMT2, and 4 corners of 14 bytes: position (s16, 1/1024ths), tint
@@ -499,7 +482,6 @@ bool makeListQuad(u8* q, const std::vector<Texture>& layers) {
 // When a texture array's buffers go, every rewritten quad holding one of their addresses gets its layer's number back instead (found
 // again when it is next drawn): the inventory's item icons add block pictures, and a full array is replaced by a bigger one.
 void unresolvePictures() {
-    for (auto& [name, list] : farLists) list.resolved = !list.textured;  // (the far terrain's quads: their addresses set again at their next draw)
     std::unordered_map<u32, u32> layerOf;
     for (auto& [name, a] : textureArrays)
         for (std::size_t i = 0; i < a.layers.size(); ++i)
@@ -573,7 +555,6 @@ void letGo(GLuint name, Bytes& b) {  // b's storage freed, or kept as the spare
 }
 
 void APIENTRY bufferData(GLenum target, GLsizeiptr size, const void* data, GLenum) {
-    dropFarList(boundName(target));
     if (listBuffers.count(boundName(target)) != 0) waitForGpu();
     Bytes& b = boundBuffer(target);
     unread.erase(boundName(target));
@@ -605,7 +586,6 @@ void APIENTRY bufferSubData(GLenum target, GLintptr offset, GLsizeiptr size, con
 }
 void APIENTRY deleteBuffers(GLsizei n, const GLuint* names) {
     for (GLsizei i = 0; i < n; ++i) {
-        dropFarList(names[i]);
         unread.erase(names[i]);
         if (listBuffers.erase(names[i]) != 0) waitForGpu();
         if (auto b = buffers.find(names[i]); b != buffers.end()) letGo(names[i], b->second), buffers.erase(b);
@@ -682,7 +662,7 @@ struct AttributeReader {
 };
 
 // ---- shaders and programs: known by their "// vk:" name; uniforms kept by name ----
-enum class Kind { Unknown, Gui, Panorama, World, Sky, Entity, Lines, Cracks, Blur, Far };
+enum class Kind { Unknown, Gui, Panorama, World, Sky, Entity, Lines, Cracks, Blur };
 std::unordered_map<GLuint, std::string> shaderNames;
 struct Program {
     Kind kind = Kind::Unknown;
@@ -728,7 +708,7 @@ void APIENTRY linkProgram(GLuint program) {
     attached.erase(program);
     p.kind = p.name == "gui" ? Kind::Gui : p.name == "panorama" ? Kind::Panorama : p.name == "world" ? Kind::World : p.name == "sky" ? Kind::Sky
            : p.name == "entity" || p.name == "arm" ? Kind::Entity : p.name == "lines" ? Kind::Lines : p.name == "cracks" ? Kind::Cracks : p.name == "blur" ? Kind::Blur
-           : p.name == "far" ? Kind::Far : Kind::Unknown;
+           : Kind::Unknown;
 }
 void APIENTRY deleteProgram(GLuint program) { programs.erase(program); }
 void APIENTRY useProgram(GLuint program) { currentProgram = program, ++stateSerial; }
@@ -1908,167 +1888,6 @@ void drawLines(const Program& p, GLenum mode, int first, int count) {
     GX_SetCullMode(GX_CULL_NONE);
 }
 
-// The far program (render/far_terrain.cpp): quads, 16 bytes a vertex (x, y, z, layer, u, v as shorts in blocks, the place from uOffset;
-// r, g, b, a), fogged by distance and times uLight. A tile of pictures (layer >= 0) is laid out as the world's quads are (makeListQuad):
-// 64 bytes a quad, its picture's address and 4 corners of 14 bytes, the addresses set again when the picture array is replaced; a tile
-// of colours is one GX_QUADS. Each tile is called as a display list of its own, made once; its buffer's bytes then go.
-void drawFar(const Program& p, GLsizei count) {
-    const VertexArray& va = vertexArrays[vertexArray];
-    const GLuint name = va.attributes[0].buffer;
-    auto vertices = buffers.find(name);
-    auto pictures = textureArrays.find(boundArray[0]);
-    const auto value = [&](const char* uniform) -> const float* {
-        const int at = p.uniform(uniform);
-        return at >= 0 ? p.values[static_cast<std::size_t>(at)].data() : nullptr;
-    };
-    const float *viewProjection = value("uViewProj"), *where = value("uOffset"), *fogColor = value("uFogColor"), *fogRange = value("uFogRange"), *light = value("uLight");
-    if (vertices == buffers.end() || viewProjection == nullptr || where == nullptr) return;
-    FarList& list = farLists[name];
-    if (list.list == nullptr) {
-        const std::size_t quads = std::min<std::size_t>(static_cast<std::size_t>(count) / 6, vertices->second.size() / 64);
-        const u8* v = vertices->second.data();
-        s16 firstLayer = -1;
-        if (quads != 0) std::memcpy(&firstLayer, v + 6, 2);
-        list.textured = firstLayer != -1;
-        // A textured tile: its quads sorted by picture (the mosaic's first), each picture's run one group: the picture's address (a BP write, set at the first
-        // draw), then its quads (GX_QUADS, 14 bytes a corner: x y z, r g b a, u v); 56 bytes a quad.
-        std::vector<u32> order;
-        const auto layerOf = [&](u32 k) {
-            s16 l;
-            std::memcpy(&l, v + static_cast<std::size_t>(k) * 64 + 6, 2);
-            return l;
-        };
-        u32 room = (static_cast<u32>(quads) * 4 * 12 + 3 * (static_cast<u32>(quads) * 4 / 65532 + 1) + 63) & ~31u;
-        if (list.textured) {
-            order.resize(quads);
-            for (std::size_t k = 0; k < quads; ++k) order[k] = static_cast<u32>(k);
-            std::stable_sort(order.begin(), order.end(), [&](u32 a, u32 b) { return layerOf(a) < layerOf(b); });
-            room = 0;
-            for (std::size_t k = 0; k < quads;) {
-                std::size_t n = 1;
-                while (k + n < quads && n < 16383 && layerOf(order[k + n]) == layerOf(order[k])) ++n;
-                list.groups.emplace_back(room, layerOf(order[k]));
-                room += 8 + static_cast<u32>(n) * 56;
-                k += n;
-                if (layerOf(order[k - 1]) == -2 && (k == quads || layerOf(order[k]) != -2)) list.split = room = (room + 31) & ~31u;  // (the mosaic's part ends on 32 bytes)
-            }
-            room = (room + 31) & ~31u;
-        }
-        if (quads == 0 || (list.list = memalign(32, room)) == nullptr) {  // (nothing, or no memory: not drawn, asked again next frame)
-            list.groups.clear();
-            farLists.erase(name);
-            return;
-        }
-        if (list.textured) {
-            u8* base = static_cast<u8*>(list.list);
-            std::memset(base, 0, room);  // (GX_NOP where it is padded)
-            std::size_t k = 0;
-            for (std::size_t g = 0; g < list.groups.size(); ++g) {
-                u8* q = base + list.groups[g].first;
-                const u32 end = g + 1 < list.groups.size() ? list.groups[g + 1].first : room;
-                std::size_t n = 0;
-                while (k + n < quads && n < 16383 && layerOf(order[k + n]) == list.groups[g].second && 8 + (n + 1) * 56 <= end - list.groups[g].first) ++n;
-                q[0] = 0x61, q[5] = GX_QUADS | GX_VTXFMT4, q[6] = static_cast<u8>((n * 4) >> 8), q[7] = static_cast<u8>(n * 4);
-                u8* o = q + 8;
-                for (std::size_t m = 0; m < n; ++m) {
-                    const u8* in = v + static_cast<std::size_t>(order[k + m]) * 64;
-                    for (int c = 0; c < 4; ++c, o += 14) {
-                        const u8* corner = in + c * 16;
-                        std::memcpy(o, corner, 6);           // x, y, z
-                        std::memcpy(o + 6, corner + 12, 4);  // r, g, b, a
-                        std::memcpy(o + 10, corner + 8, 4);  // u, v
-                    }
-                }
-                k += n;
-            }
-            list.size = room;
-            list.resolved = false;
-        } else {
-            DCInvalidateRange(list.list, room);
-            GX_BeginDispList(list.list, room);
-            for (std::size_t start = 0; start < quads; start += 16383) {
-                const std::size_t n = std::min<std::size_t>(16383, quads - start);
-                GX_Begin(GX_QUADS, GX_VTXFMT3, static_cast<u16>(n * 4));
-                for (std::size_t i = start * 4; i < (start + n) * 4; ++i) {
-                    const u8* at = v + i * 16;
-                    s16 x, y, z;
-                    std::memcpy(&x, at, 2), std::memcpy(&y, at + 2, 2), std::memcpy(&z, at + 4, 2);
-                    GX_Position3s16(x, y, z);
-                    GX_Color4u8(at[12], at[13], at[14], at[15]);
-                    GX_TexCoord2u8(0, 0);
-                }
-                GX_End();
-            }
-            list.size = GX_EndDispList();
-            if (list.size == 0) {
-                std::free(list.list);
-                farLists.erase(name);
-                return;
-            }
-            list.resolved = true;
-        }
-        Bytes().swap(vertices->second);  // (the list is all that is drawn: the bytes are not kept twice; a new bufferData makes the list again)
-    }
-    Texture* sample = nullptr;  // (any layer: the quads change the picture's address only)
-    Texture* mosaic = nullptr;
-    if (auto it = textures.find(bound[1]); it != textures.end() && it->second.data != nullptr) mosaic = &it->second;
-    if (list.textured) {
-        if (pictures == textureArrays.end()) return;
-        for (Texture& layer : pictures->second.layers)
-            if (layer.data != nullptr) {
-                sample = &layer;
-                break;
-            }
-        if (sample == nullptr) return;
-        if (!list.resolved) {  // each group's picture's address (again, after the array was replaced)
-            for (const auto& [offset, layer] : list.groups) {
-                const auto l = static_cast<std::size_t>(layer);
-                const u8* data = layer == -2 ? (mosaic != nullptr ? mosaic->data : nullptr) : l < pictures->second.layers.size() ? pictures->second.layers[l].data : nullptr;
-                if (data == nullptr) return;  // (not drawn until every picture is there)
-                const u32 bp = 0x94u << 24 | static_cast<u32>(MEM_VIRTUAL_TO_PHYSICAL(data)) >> 5;
-                std::memcpy(static_cast<u8*>(list.list) + offset + 1, &bp, 4);
-            }
-            DCFlushRange(list.list, list.size);
-            list.resolved = true;
-        }
-    }
-    loadViewProjection(viewProjection);
-    loadOffsetView(where);
-    applyDrawState();
-    GX_SetCullMode(GX_CULL_NONE);
-    GX_SetAlphaCompare(GX_GREATER, 25, GX_AOP_AND, GX_ALWAYS, 0);  // (the far shader's discard: the cut-out pictures, a grass side's overlay and the plants)
-    if (sample != nullptr && loadTexture(*sample)) {
-        GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR0A0);
-        GX_SetTevOp(GX_TEVSTAGE0, GX_MODULATE);
-    } else if (list.textured) {
-        return;
-    } else {
-        colourOnly();
-    }
-    // Stage 1: times the light of the full sky (the night).
-    const float l[4] = {light != nullptr ? light[0] : 1.0f, light != nullptr ? light[1] : 1.0f, light != nullptr ? light[2] : 1.0f, 1.0f};
-    const u32 lc = packColor(l);
-    GX_SetNumTevStages(2);
-    GX_SetTevKColor(GX_KCOLOR0, GXColor{static_cast<u8>(lc >> 24), static_cast<u8>(lc >> 16), static_cast<u8>(lc >> 8), 255});
-    GX_SetTevKColorSel(GX_TEVSTAGE1, GX_TEV_KCSEL_K0);
-    GX_SetTevOrder(GX_TEVSTAGE1, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLORNULL);
-    GX_SetTevColorIn(GX_TEVSTAGE1, GX_CC_ZERO, GX_CC_CPREV, GX_CC_KONST, GX_CC_ZERO);
-    GX_SetTevAlphaIn(GX_TEVSTAGE1, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, GX_CA_APREV);
-    GX_SetTevColorOp(GX_TEVSTAGE1, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV);
-    GX_SetTevAlphaOp(GX_TEVSTAGE1, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV);
-    if (fogColor != nullptr && fogRange != nullptr) setFog(fogColor, fogRange[0], fogRange[1], 0.0f, 0.0f);
-    if (list.textured && list.split != 0) {  // (the mosaic's quads, then the rest with the block pictures' size again)
-        const u32 split = list.split;
-        if (mosaic != nullptr && loadTexture(*mosaic)) GX_CallDispList(list.list, split);
-        if (split < list.size && loadTexture(*sample)) GX_CallDispList(static_cast<u8*>(list.list) + split, list.size - split);
-    } else {
-        GX_CallDispList(list.list, list.size);
-    }
-    GX_SetNumTevStages(1);
-    GX_SetTevOp(GX_TEVSTAGE0, GX_MODULATE);
-    GX_SetFog(GX_FOG_NONE, 0, 0, 0, 0, GXColor{0, 0, 0, 0});
-}
-
 // The cracks program: the destroy stage's picture alone (the blend multiplies it into what is there), texels under 0.01 alpha dropped.
 void drawCracks(const Program& p, int first, int count) {
     const VertexArray& va = vertexArrays[vertexArray];
@@ -2100,10 +1919,6 @@ void APIENTRY drawElements(GLenum mode, GLsizei count, GLenum type, const void* 
     Spend spend{9};
     if (mode == TRIANGLES && framebuffer == 0 && it != programs.end() && it->second.kind == Kind::World) {
         drawWorld(it->second, count, type, offset, 0, false);
-        return;
-    }
-    if (mode == TRIANGLES && framebuffer == 0 && it != programs.end() && it->second.kind == Kind::Far) {
-        drawFar(it->second, count);
         return;
     }
     if (mode != TRIANGLES || it == programs.end() || it->second.kind != Kind::Panorama) {
@@ -2153,6 +1968,7 @@ void* consoleFramebuffer = nullptr;  // (main's text console: it becomes the fir
 bool consoleHidden = false;  // (game.cpp's writeOut: the log still goes to the card, not to the screen)
 
 static void showNext(u32);
+static u32 holdAtLeast = 1;  // (FALCON_FPS_CAP=30: 2, every frame stays two retraces, evenly, and the time left over is the workers')
 
 // The game is over (it failed): its last picture goes, and the text console gets the screen.
 void* takeScreenForText() {
@@ -2214,14 +2030,6 @@ void startVideo(int& width, int& height) {
     GX_SetVtxAttrFmt(GX_VTXFMT2, GX_VA_CLR0, GX_CLR_RGB, GX_RGB565, 0);
     GX_SetVtxAttrFmt(GX_VTXFMT2, GX_VA_TEX0, GX_TEX_ST, GX_S16, 10);
     GX_SetVtxAttrFmt(GX_VTXFMT2, GX_VA_TEX1, GX_TEX_ST, GX_U8, 6);
-    // The far terrain's lists: whole blocks, a colour, no picture.
-    GX_SetVtxAttrFmt(GX_VTXFMT3, GX_VA_POS, GX_POS_XYZ, GX_S16, 3);  // (eighths of a block)
-    GX_SetVtxAttrFmt(GX_VTXFMT3, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
-    GX_SetVtxAttrFmt(GX_VTXFMT3, GX_VA_TEX0, GX_TEX_ST, GX_U8, 0);
-    // ... and with pictures: whole blocks, a colour, where on the picture (blocks: it repeats).
-    GX_SetVtxAttrFmt(GX_VTXFMT4, GX_VA_POS, GX_POS_XYZ, GX_S16, 3);
-    GX_SetVtxAttrFmt(GX_VTXFMT4, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
-    GX_SetVtxAttrFmt(GX_VTXFMT4, GX_VA_TEX0, GX_TEX_ST, GX_S16, 3);  // (eighths)
     GX_SetNumChans(1);
     GX_SetChanCtrl(GX_COLOR0A0, GX_DISABLE, GX_SRC_REG, GX_SRC_VTX, GX_LIGHTNULL, GX_DF_NONE, GX_AF_NONE);
     GX_SetNumTexGens(1);
@@ -2232,6 +2040,7 @@ void startVideo(int& width, int& height) {
     width = screenWidth;
     height = screenHeight;
     GX_SetDrawSyncCallback([](u16 token) { framesDrawn = framesDrawn + static_cast<u16>(token - static_cast<u16>(framesDrawn)); });  // (its low 16 bits)
+    if (const char* cap = std::getenv("FALCON_FPS_CAP")) holdAtLeast = static_cast<u32>(std::clamp(60 / std::max(1, std::atoi(cap)), 1, 6));
     VIDEO_SetPreRetraceCallback(showNext);
 }
 
@@ -2297,7 +2106,7 @@ void applyGamma(float g) {
 static u32 heldFor = 0;
 static FrameTimes times;
 static void showNext(u32) {
-    ++heldFor;
+    if (++heldFor < std::max(holdAtLeast, falcon::splitHalves ? 2u : 1u)) return;  // (two players: an even 30 a second, not 60 and 30 by turns)
     if (framesDrawn == framesShown) {
         if (framesMade == framesShown) ++times.lateCpu;
         else ++times.lateGpu;

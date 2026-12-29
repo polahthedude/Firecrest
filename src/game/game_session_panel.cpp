@@ -1,6 +1,7 @@
 #include "falcon/game/game_session.hpp"
 
 #include "falcon/game/item_render.hpp"
+#include "falcon/ui/menu_colors.hpp"
 #include "falcon/platform/second_screen.hpp"
 #include "falcon/ui/touch_panel.hpp"
 
@@ -12,14 +13,14 @@
 namespace falcon {
 
 namespace {
-constexpr std::uint32_t kBody = 0xFF6F6F6Fu, kLight = 0xFFFFFFFFu, kFace = 0xFFC6C6C6u, kShade = 0xFF555555u, kDark = 0xFF2B2B2Bu;
+constexpr std::uint32_t kDark = 0xFF2B2B2Bu;
 
 void bevel(GuiGraphics& g, const Rect& r) {
     const int x1 = r.x + r.width, y1 = r.y + r.height;
     g.fill(r.x, r.y, x1, y1, 0xFF000000u);
-    g.fill(r.x + 1, r.y + 1, x1 - 1, y1 - 1, kShade);
-    g.fill(r.x + 1, r.y + 1, x1 - 3, y1 - 3, kLight);
-    g.fill(r.x + 3, r.y + 3, x1 - 3, y1 - 3, kFace);
+    g.fill(r.x + 1, r.y + 1, x1 - 1, y1 - 1, menuColors.dark);
+    g.fill(r.x + 1, r.y + 1, x1 - 3, y1 - 3, menuColors.light);
+    g.fill(r.x + 3, r.y + 3, x1 - 3, y1 - 3, menuColors.panel);
 }
 }  // namespace
 
@@ -68,16 +69,16 @@ bool GameSession::renderTouchPanel(GuiGraphics& g, double millis, bool fresh) {
     g.renderer().begin(secondScreen.width, secondScreen.height, 1);
     g.beginFrame(secondScreen.width, secondScreen.height, secondScreen.width, secondScreen.height);
     g.setTimeMillis(millis);
-    g.fill(0, 0, 320, 240, kBody);
+    g.fill(0, 0, 320, 240, menuColors.pack ? menuColors.shut : 0xFF6F6F6Fu);
 
     // The hotbar, its items at twice their size.
     const bool items = info_.gameType != 3;  // (a spectator has none)
     g.fill(0, 0, 320, 37, 0xFF000000u);
     for (int i = 0; i < 9; ++i) {
         const Rect r = slot(i);
-        g.fill(r.x, r.y, r.x + r.width, r.y + r.height, kShade);
-        g.fill(r.x + 1, r.y + 1, r.x + r.width, r.y + r.height, 0xFFA0A0A0u);
-        g.fill(r.x + 1, r.y + 1, r.x + r.width - 1, r.y + r.height - 1, 0xFF8B8B8Bu);
+        g.fill(r.x, r.y, r.x + r.width, r.y + r.height, menuColors.dark);
+        g.fill(r.x + 1, r.y + 1, r.x + r.width, r.y + r.height, menuColors.pack ? menuColors.slotLight : 0xFFA0A0A0u);
+        g.fill(r.x + 1, r.y + 1, r.x + r.width - 1, r.y + r.height - 1, menuColors.slot);
         if (!items) continue;
         g.pushPose();
         g.pose().translate(static_cast<float>(r.x + 1), static_cast<float>(r.y + 1)).scale(2.0f);
@@ -95,7 +96,7 @@ bool GameSession::renderTouchPanel(GuiGraphics& g, double millis, bool fresh) {
             ++x0, ++y0, --x1, --y1;
         }
     }
-    g.fill(0, 37, 320, 43, kFace);
+    g.fill(0, 37, 320, 43, menuColors.panel);
     g.fill(0, 43, 320, 44, 0xFF000000u);
 
     g.fill(kCoordinates.x, kCoordinates.y, kCoordinates.x + kCoordinates.width, kCoordinates.y + kCoordinates.height, kDark);
@@ -103,8 +104,8 @@ bool GameSession::renderTouchPanel(GuiGraphics& g, double millis, bool fresh) {
     g.text(where, static_cast<float>((320 - g.textWidth(where)) / 2), static_cast<float>(kCoordinates.y + 6), 0xFFFFFFFFu);
 
     if (const ItemStack& off = inventory_.offhand(); items && !off.isEmpty()) {
-        g.fill(kOffhand.x, kOffhand.y, kOffhand.x + 20, kOffhand.y + 20, kShade);
-        g.fill(kOffhand.x + 1, kOffhand.y + 1, kOffhand.x + 19, kOffhand.y + 19, 0xFF8B8B8Bu);
+        g.fill(kOffhand.x, kOffhand.y, kOffhand.x + 20, kOffhand.y + 20, menuColors.dark);
+        g.fill(kOffhand.x + 1, kOffhand.y + 1, kOffhand.x + 19, kOffhand.y + 19, menuColors.slot);
         drawItemStack(g, itemIcons_, off, kOffhand.x + 2, kOffhand.y + 2);
     }
 
@@ -145,7 +146,7 @@ bool GameSession::renderTouchPanel(GuiGraphics& g, double millis, bool fresh) {
         bevel(g, r);
         const int cx = r.x + r.width / 2, cy = r.y + r.height / 2;
         if (i == 2) {
-            for (const int x : {cx - 9, cx + 3}) g.fill(x, cy - 10, x + 7, cy + 10, 0xFF404040u);
+            for (const int x : {cx - 9, cx + 3}) g.fill(x, cy - 10, x + 7, cy + 10, menuColors.ink);
         } else if (const auto& item = i == 0 ? chest : table) {
             g.pushPose();
             g.pose().translate(static_cast<float>(cx - 16), static_cast<float>(cy - 16)).scale(2.0f);

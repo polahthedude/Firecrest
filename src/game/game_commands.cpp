@@ -1,28 +1,19 @@
 // The commands of the game that Falcon can run: the typed text is parsed with the game's own command tree (command_tree.hpp), then the commands that mean something
 // in a world without a server are carried out. The ones that need what Falcon does not have (advancements, teams, bossbars ...) say so.
 #include "falcon/assets/data_packs.hpp"
+#include "falcon/world/game_entities.hpp"
+#include "falcon/world/game_world.hpp"
 #include "command_runner.hpp"
 #include "falcon/util/log.hpp"
 #include "falcon/world/villager_trades.hpp"
 #include "falcon/world/world_pipeline.hpp"
 
+#include <array>
+#include <chrono>
+
 namespace falcon {
 
 // The block entity a block keeps its data in: a container's, or a sign's, a banner's, a pot's (what /data and /setblock reach).
-StorageKind blockEntityKindOf(std::string_view name) {
-    if (const StorageKind k = storageKindOf(name); k != StorageKind::None) return k;
-    if (name.ends_with("_sign")) return StorageKind::Sign;
-    if (name.ends_with("_banner")) return StorageKind::Banner;
-    if (name == "spawner") return StorageKind::Spawner;
-    if (name == "campfire" || name == "soul_campfire") return StorageKind::Campfire;
-    if (name == "player_head" || name == "player_wall_head") return StorageKind::Skull;
-    if (name == "vault") return StorageKind::Vault;
-    if (name.ends_with("command_block")) return StorageKind::Command;
-    if (name == "structure_block") return StorageKind::Structure;
-    if (name == "jigsaw") return StorageKind::Jigsaw;
-    return name == "decorated_pot" ? StorageKind::Pot : StorageKind::None;
-}
-
 namespace {
 // The game rules the game has, with the values a new world starts with.
 const std::map<std::string, std::string>& gameRuleDefaults() {
@@ -382,7 +373,7 @@ void CommandRunner::lootCommand() {
         const std::array<int, 3> at = {static_cast<int>(p.x), static_cast<int>(p.y), static_cast<int>(p.z)};
         items = s.loot_->drops(s.renderer_.level().block(at[0], at[1], at[2]), tool, s.rng_, &at);
     } else {  // kill: the entity's loot table, as if the one running it had killed it (it is not killed)
-        const std::vector<Found> found = entities(selector(arg("target")));
+        const std::vector<Found> found = entities(*selector(arg("target")));
         if (found.empty()) return fail(tr("argument.entity.notfound.entity"));
         if (found.size() > 1) return fail(tr("argument.entity.toomany"));
         const Mob* m = found[0].mob != 0 && s.mobSim_ ? s.mobSim_->find(found[0].mob) : nullptr;
@@ -535,9 +526,10 @@ std::optional<CommandRunner::DataTarget> CommandRunner::dataTarget(const std::st
         (void)s.masterData(t.pos[0], t.pos[1], t.pos[2]);  // (a command, structure or jigsaw block nobody opened yet: its defaults)
         return t;
     }
-    const Selector sel = selector(text);
+    const SelectorPtr selRead = selector(text);
+    const Selector& sel = *selRead;
     if (!selectorOptionsKnown(sel)) return std::nullopt;
-    const std::vector<Found> found = entities(sel);
+    const std::vector<Found> found = entities(sel, true);
     if (found.empty()) {
         fail(tr("argument.entity.notfound.entity"));
         return std::nullopt;
@@ -549,12 +541,40 @@ std::optional<CommandRunner::DataTarget> CommandRunner::dataTarget(const std::st
     t.kind = 'e';
     t.mob = found[0].mob;
     const Mob* m = t.mob != 0 && s.mobSim_ ? s.mobSim_->find(t.mob) : nullptr;
-    t.name = m == nullptr ? s.services_.playerName : tr("entity.minecraft." + std::string(m->species->id));
+    t.name = t.mob >= kItem ? nameOf(t.mob) : m == nullptr ? s.services_.playerName : tr("entity.minecraft." + std::string(m->species->id));
+    return t;
+}
+
+// The same of an item lying about. (All of it, whatever is asked for: it is small, but for the item's own.)
+NbtTag CommandRunner::itemNbt(const ItemEntity& e, const NbtTag* only) {
+    const auto real = [](NbtTag::Type type, double v) {
+        NbtTag t;
+        t.type = type;
+        t.real = v;
+        return t;
+    };
+    const auto three = [&](double a, double b, double c) { return NbtTag::ofList({real(NbtTag::Type::Double, a), real(NbtTag::Type::Double, b), real(NbtTag::Type::Double, c)}); };
+    NbtTag t = NbtTag::compound();
+    std::vector<NbtTag> tags;
+    for (const std::string& tag : e.tags) tags.push_back(NbtTag::ofString(tag));
+    t.put("Tags", NbtTag::ofList(std::move(tags)));
+    t.put("Pos", three(e.x, e.y, e.z)).put("Motion", three(e.vx, e.vy, e.vz)).put("Rotation", NbtTag::ofList({real(NbtTag::Type::Float, e.yaw), real(NbtTag::Type::Float, e.pitch)}));
+    if (e.marker) {
+        t.put("id", NbtTag::ofString("minecraft:marker"));
+        if (only == nullptr || only->contains("data")) t.put("data", *e.marker);
+        return t;
+    }
+    t.put("id", NbtTag::ofString("minecraft:item")).put("Age", NbtTag::ofInteger(NbtTag::Type::Short, e.age)).put("PickupDelay", NbtTag::ofInteger(NbtTag::Type::Short, e.pickupDelay));
+    t.put("Health", NbtTag::ofInteger(NbtTag::Type::Short, e.health)).put("Fire", NbtTag::ofInteger(NbtTag::Type::Short, e.burn)).put("OnGround", NbtTag::ofBool(e.onGround));
+    if (only == nullptr || only->contains("Item")) {
+        t.put("Item", gameItem(e.stack));
+    }
     return t;
 }
 
 // What an entity's saveWithoutId gives, for the parts Falcon keeps.
-NbtTag CommandRunner::entityNbt(bool isPlayer, const Mob* m) {
+NbtTag CommandRunner::entityNbt(bool isPlayer, const Mob* m, const NbtTag* only) {
+    const auto want = [&](const char* key) { return only == nullptr || only->type != NbtTag::Type::Compound || only->contains(key); };
     const auto dbl = [](double v) {
         NbtTag t;
         t.type = NbtTag::Type::Double;
@@ -577,37 +597,42 @@ NbtTag CommandRunner::entityNbt(bool isPlayer, const Mob* m) {
         }
         return t;
     };
-    std::vector<NbtTag> tags;
-    for (const std::string& tag : isPlayer ? s.playerTags_ : m->tags) tags.push_back(NbtTag::ofString(tag));
     NbtTag t = NbtTag::compound();
     if (isPlayer) {
         const Player& p = s.player_;
-        t.put("Pos", list({dbl(p.x), dbl(p.y), dbl(p.z)})).put("Motion", list({dbl(p.vx), dbl(p.vy), dbl(p.vz)})).put("Rotation", list({flt(p.yaw), flt(p.pitch)}));
+        if (want("Pos")) t.put("Pos", list({dbl(p.x), dbl(p.y), dbl(p.z)}));
+        if (want("Motion")) t.put("Motion", list({dbl(p.vx), dbl(p.vy), dbl(p.vz)}));
+        if (want("Rotation")) t.put("Rotation", list({flt(p.yaw), flt(p.pitch)}));
         t.put("Health", flt(s.vitals_.health)).put("FoodLevel", NbtTag::ofInteger(NbtTag::Type::Int, s.vitals_.food)).put("foodSaturationLevel", flt(s.vitals_.saturation));
         t.put("XpLevel", NbtTag::ofInteger(NbtTag::Type::Int, s.vitals_.level)).put("XpP", flt(s.vitals_.progress));
         t.put("SelectedItemSlot", NbtTag::ofInteger(NbtTag::Type::Int, s.inventory_.selected)).put("OnGround", NbtTag::ofBool(p.onGround));
         t.put("Air", NbtTag::ofInteger(NbtTag::Type::Short, s.airSupply_)).put("playerGameType", NbtTag::ofInteger(NbtTag::Type::Int, s.info_.gameType));
         static const char* const kDims[3] = {"minecraft:overworld", "minecraft:the_nether", "minecraft:the_end"};
         t.put("Dimension", NbtTag::ofString(kDims[std::clamp(s.dimension_, 0, 2)]));
-        std::vector<NbtTag> inv;
-        for (int k = 0; k < 36; ++k) {
-            if (!s.inventory_.item(k).isEmpty()) inv.push_back(item(s.inventory_.item(k), k));
+        if (want("SelectedItem") && !s.inventory_.selectedItem().isEmpty()) t.put("SelectedItem", item(s.inventory_.selectedItem(), -1));
+        if (want("Inventory")) {
+            std::vector<NbtTag> inv;
+            for (int k = 0; k < 36; ++k) {
+                if (!s.inventory_.item(k).isEmpty()) inv.push_back(item(s.inventory_.item(k), k));
+            }
+            t.put("Inventory", list(std::move(inv)));
         }
-        t.put("Inventory", list(std::move(inv)));
         NbtTag equipment = NbtTag::compound();
         static const std::pair<const char*, int> kWorn[5] = {{"head", Inventory::kHead}, {"chest", Inventory::kChest}, {"legs", Inventory::kLegs}, {"feet", Inventory::kFeet}, {"offhand", Inventory::kOffhand}};
         for (const auto& [slot, index] : kWorn) {
-            if (!s.inventory_.item(index).isEmpty()) equipment.put(slot, item(s.inventory_.item(index), -1));
+            if (want("equipment") && !s.inventory_.item(index).isEmpty()) equipment.put(slot, item(s.inventory_.item(index), -1));
         }
-        t.put("equipment", std::move(equipment));
+        if (want("equipment")) t.put("equipment", std::move(equipment));
     } else {
         t.put("id", NbtTag::ofString("minecraft:" + std::string(m->species->id)));
-        t.put("Pos", list({dbl(m->x), dbl(m->y), dbl(m->z)})).put("Motion", list({dbl(m->vx), dbl(m->vy), dbl(m->vz)})).put("Rotation", list({flt(m->yaw), flt(0.0)}));
+        if (want("Pos")) t.put("Pos", list({dbl(m->x), dbl(m->y), dbl(m->z)}));
+        if (want("Motion")) t.put("Motion", list({dbl(m->vx), dbl(m->vy), dbl(m->vz)}));
+        if (want("Rotation")) t.put("Rotation", list({flt(m->yaw), flt(0.0)}));
         t.put("Health", flt(m->health)).put("OnGround", NbtTag::ofBool(m->onGround)).put("Age", NbtTag::ofInteger(NbtTag::Type::Int, m->growth));
         t.put("Fire", NbtTag::ofInteger(NbtTag::Type::Short, m->burn)).put("PersistenceRequired", NbtTag::ofBool(m->persistent));
         if (!m->customName.empty()) t.put("CustomName", NbtTag::ofString(m->customName)).put("CustomNameVisible", NbtTag::ofBool(m->customNameVisible));
         if (m->noAi) t.put("NoAI", NbtTag::ofBool(true));
-        if (m->cartItems) {
+        if (m->cartItems && want("Items")) {
             std::vector<NbtTag> held;
             for (int i = 0; i < m->cartItems->size(); ++i) {
                 if (!m->cartItems->item(i).isEmpty()) held.push_back(item(m->cartItems->item(i), i));
@@ -621,12 +646,37 @@ NbtTag CommandRunner::entityNbt(bool isPlayer, const Mob* m) {
         NbtTag equipment = NbtTag::compound();
         static const char* const kGear[6] = {"head", "chest", "legs", "feet", "mainhand", "offhand"};
         for (std::size_t g = 0; g < 6; ++g) {
+            if (!want("equipment")) break;
             if (const ItemStack worn = gearStack(*m, g); !worn.isEmpty()) equipment.put(kGear[g], item(worn, -1));
         }
-        t.put("equipment", std::move(equipment));
+        if (want("equipment")) t.put("equipment", std::move(equipment));
     }
-    t.put("Tags", list(std::move(tags)));
+    if (want("Tags")) {
+        std::vector<NbtTag> tags;
+        for (const std::string& tag : isPlayer ? s.playerTags_ : m->tags) tags.push_back(NbtTag::ofString(tag));
+        t.put("Tags", list(std::move(tags)));
+    }
     return t;
+}
+
+NbtTag* CommandRunner::storageOf(const DataTarget& t) {
+    if (t.kind != 's') return nullptr;
+    for (auto& [id, data] : s.commandStorage_.fields) {
+        if (id == t.id) return &data;
+    }
+    return nullptr;
+}
+
+NbtTag& CommandRunner::lookAt(const DataTarget& t, NbtTag& room, const NbtPath* path) {
+    if (NbtTag* const kept = storageOf(t)) return *kept;
+    if (t.kind == 'e' && path != nullptr && !path->firstKey().empty()) {
+        const Mob* const m = t.mob != 0 && s.mobSim_ ? s.mobSim_->find(t.mob) : nullptr;
+        NbtTag only = NbtTag::compound();
+        only.put(path->firstKey(), NbtTag());
+        if (const ItemEntity* const e = itemOf(t.mob)) return room = itemNbt(*e, &only);
+        return room = entityNbt(m == nullptr, m, &only);
+    }
+    return room = readData(t);
 }
 
 NbtTag CommandRunner::readData(const DataTarget& t) {
@@ -653,15 +703,16 @@ NbtTag CommandRunner::readData(const DataTarget& t) {
         }
         return out;
     }
+    if (const ItemEntity* const e = itemOf(t.mob)) return itemNbt(*e);
     const Mob* m = t.mob != 0 && s.mobSim_ ? s.mobSim_->find(t.mob) : nullptr;
     return entityNbt(m == nullptr, m);
 }
 
 // Puts changed data back: all of a storage; a block entity's Items and its other data; a mob's Pos, Motion, Rotation, Health, Age, Fire,
 // PersistenceRequired and Tags. The player's data cannot be changed (the game's "Unable to modify player data").
-bool CommandRunner::writeData(const DataTarget& t, const NbtTag& data) {
+bool CommandRunner::writeData(const DataTarget& t, NbtTag data) {
     if (t.kind == 's') {
-        s.commandStorage_.put(t.id, data);
+        s.commandStorage_.put(t.id, std::move(data));
         return true;
     }
     if (t.kind == 'b') {
@@ -687,14 +738,32 @@ bool CommandRunner::writeData(const DataTarget& t, const NbtTag& data) {
         s.renderer_.remeshBlock(t.pos[0], t.pos[1], t.pos[2]);  // (a sign's text, a banner's patterns)
         return true;
     }
+    const auto three = [&](const char* key, double& a, double& b, double& c) {
+        if (const NbtTag* l = data.get(key); l != nullptr && l->items.size() == 3) a = nbtNumber(l->items[0]), b = nbtNumber(l->items[1]), c = nbtNumber(l->items[2]);
+    };
+    if (ItemEntity* const e = itemOf(t.mob)) {
+        three("Pos", e->x, e->y, e->z);
+        three("Motion", e->vx, e->vy, e->vz);
+        const auto number = [&](const char* key, int& to) {
+            if (const NbtTag* n = data.get(key)) to = static_cast<int>(nbtNumber(*n));
+        };
+        number("Age", e->age), number("PickupDelay", e->pickupDelay), number("Health", e->health), number("Fire", e->burn);
+        if (const NbtTag* r = data.get("Rotation"); r != nullptr && r->items.size() == 2) e->yaw = static_cast<float>(nbtNumber(r->items[0])), e->pitch = static_cast<float>(nbtNumber(r->items[1]));
+        if (const NbtTag* own = data.get("data"); own != nullptr && e->marker) *e->marker = *own;
+        if (const NbtTag* stack = data.get("Item"); stack != nullptr && !e->marker) {
+            if (ItemStack made = stackFromGame(*stack); !made.isEmpty()) e->stack = std::move(made);
+        }
+        if (const NbtTag* tags = data.get("Tags")) {
+            e->tags.clear();
+            for (const NbtTag& tag : tags->items) e->tags.push_back(tag.text);
+        }
+        return true;
+    }
     Mob* m = t.mob != 0 && s.mobSim_ ? s.mobSim_->find(t.mob) : nullptr;
     if (m == nullptr) {
         fail(tr("commands.data.entity.invalid"));
         return false;
     }
-    const auto three = [&](const char* key, double& a, double& b, double& c) {
-        if (const NbtTag* l = data.get(key); l != nullptr && l->items.size() == 3) a = nbtNumber(l->items[0]), b = nbtNumber(l->items[1]), c = nbtNumber(l->items[2]);
-    };
     three("Pos", m->x, m->y, m->z);
     three("Motion", m->vx, m->vy, m->vz);
     if (const NbtTag* r = data.get("Rotation"); r != nullptr && !r->items.empty()) m->yaw = static_cast<float>(nbtNumber(r->items[0]));
@@ -729,7 +798,9 @@ void CommandRunner::dataCommand() {
     if (kinds.empty()) return;
     const auto target = dataTarget(kinds[0], arg("target"));
     if (!target) return;
-    NbtTag data = readData(*target);
+    NbtTag room;
+    // (a storage is changed where it is: a pack keeps all it knows in one and writes to it many times a tick, and each time it was copied whole three times)
+    NbtTag* const kept = storageOf(*target);
     const auto modifiedMessage = [&] {
         if (target->kind == 's') return say(tr("commands.data.storage.modified", {target->id}));
         if (target->kind == 'b') return say(tr("commands.data.block.modified", {std::to_string(target->pos[0]), std::to_string(target->pos[1]), std::to_string(target->pos[2])}));
@@ -742,7 +813,8 @@ void CommandRunner::dataCommand() {
     };
     if (has("get")) {
         if (find("path") == nullptr) {
-            const std::string text = toSnbt(data);
+            const NbtTag& data = lookAt(*target, room);
+            const std::string text = silent() ? std::string() : toSnbt(data);
             result = static_cast<int>(data.fields.size());
             if (target->kind == 's') return say(tr("commands.data.storage.query", {target->id, text}));
             if (target->kind == 'b') return say(tr("commands.data.block.query", {std::to_string(target->pos[0]), std::to_string(target->pos[1]), std::to_string(target->pos[2]), text}));
@@ -750,7 +822,7 @@ void CommandRunner::dataCommand() {
         }
         const auto path = pathOf(arg("path"));
         if (!path) return;
-        const std::vector<NbtTag*> found = path->get(data);
+        const std::vector<NbtTag*> found = path->get(lookAt(*target, room, &*path));
         if (found.empty()) return fail(tr("arguments.nbtpath.nothing_found", {path->text()}));
         if (found.size() > 1) return fail(tr("commands.data.get.multiple"));
         const NbtTag& tag = *found[0];
@@ -766,40 +838,41 @@ void CommandRunner::dataCommand() {
         // getSingleTag: a number's value, a string's length, a list's or compound's size
         result = tag.isNumber() ? static_cast<int>(std::floor(nbtNumber(tag))) : tag.type == NbtTag::Type::String ? static_cast<int>(tag.text.size())
                  : tag.type == NbtTag::Type::List ? static_cast<int>(tag.items.size()) : static_cast<int>(tag.fields.size() + tag.numbers.size());
-        const std::string text = toSnbt(tag);
+        const std::string text = silent() ? std::string() : toSnbt(tag);
         if (target->kind == 's') return say(tr("commands.data.storage.query", {target->id, text}));
         if (target->kind == 'b') return say(tr("commands.data.block.query", {std::to_string(target->pos[0]), std::to_string(target->pos[1]), std::to_string(target->pos[2]), text}));
         return say(tr("commands.data.entity.query", {target->name, text}));
     }
-    // CompoundTag.merge: compounds into compounds, everything else replaced
-    const std::function<void(NbtTag&, const NbtTag&)> merge = [&](NbtTag& into, const NbtTag& from) {
+    // CompoundTag.merge: compounds into compounds, everything else replaced. Whether that changed anything.
+    const std::function<bool(NbtTag&, const NbtTag&)> merge = [&](NbtTag& into, const NbtTag& from) {
+        bool changed = false;
         for (const auto& [key, value] : from.fields) {
             bool done = false;
             for (auto& [k, v] : into.fields) {
                 if (k != key) continue;
-                if (v.type == NbtTag::Type::Compound && value.type == NbtTag::Type::Compound) merge(v, value);
-                else v = value;
+                if (v.type == NbtTag::Type::Compound && value.type == NbtTag::Type::Compound) changed = merge(v, value) || changed;
+                else if (!(v == value)) v = value, changed = true;
                 done = true;
             }
-            if (!done) into.fields.emplace_back(key, value);
+            if (!done) into.fields.emplace_back(key, value), changed = true;
         }
+        return changed;
     };
     if (has("merge") && find("targetPath") == nullptr) {
         const auto patch = parseSnbt(arg("nbt"));
         if (!patch) return fail("Invalid NBT");
-        const std::string before = toSnbt(data);
-        merge(data, *patch);
-        if (toSnbt(data) == before) return fail(tr("commands.data.merge.failed"));
-        if (!writeData(*target, data)) return;
+        NbtTag& data = kept != nullptr ? *kept : (room = readData(*target));
+        if (!merge(data, *patch)) return fail(tr("commands.data.merge.failed"));
+        if (kept == nullptr && !writeData(*target, std::move(room))) return;
         return modifiedMessage();
     }
     if (has("remove")) {
         const auto path = pathOf(arg("path"));
         if (!path) return;
-        const int removed = path->remove(data);
+        const int removed = path->remove(kept != nullptr ? *kept : (room = readData(*target)));
         if (removed == 0) return fail(tr("arguments.nbtpath.nothing_found", {path->text()}));
         result = removed;
-        if (!writeData(*target, data)) return;
+        if (kept == nullptr && !writeData(*target, std::move(room))) return;
         return modifiedMessage();
     }
     // modify <targetPath> (set|merge|append|prepend|insert <index>) (value <nbt> | from <kind> <source> [<sourcePath>] | string <kind> <source> [<sourcePath> [<start> [<end>]]])
@@ -814,14 +887,14 @@ void CommandRunner::dataCommand() {
         if (kinds.size() < 2) return;
         const auto source = dataTarget(kinds[1], arg("source"));
         if (!source) return;
-        NbtTag sourceData = readData(*source);
+        NbtTag sourceRoom;
         if (find("sourcePath") != nullptr) {
             const auto sp = pathOf(arg("sourcePath"));
             if (!sp) return;
-            for (NbtTag* v : sp->get(sourceData)) values.push_back(*v);
+            for (NbtTag* v : sp->get(lookAt(*source, sourceRoom, &*sp))) values.push_back(*v);
             if (values.empty()) return fail(tr("arguments.nbtpath.nothing_found", {sp->text()}));
         } else {
-            values.push_back(sourceData);
+            values.push_back(lookAt(*source, sourceRoom));
         }
         if (has("string")) {  // (the text of each, cut from start to end)
             for (NbtTag& v : values) {
@@ -837,27 +910,40 @@ void CommandRunner::dataCommand() {
     } else {
         return unsupported("/data modify ... " + (literals.empty() ? std::string() : literals.back()));
     }
-    const std::string before = toSnbt(data);
-    if (has("set")) {
-        for (NbtTag* at : targetPath->getOrCreate(data)) *at = values.front();
-    } else if (has("merge")) {
-        for (NbtTag* at : targetPath->getOrCreate(data)) {
-            if (at->type == NbtTag::Type::End) *at = NbtTag::compound();
-            if (at->type != NbtTag::Type::Compound || values.front().type != NbtTag::Type::Compound) return fail(tr("commands.data.modify.expected_object", {toSnbt(values.front())}));
-            merge(*at, values.front());
+    // The change made to the tags at the path; nullopt: refused (nothing was changed yet, or in a copy).
+    const auto change = [&](const std::vector<NbtTag*>& all) -> std::optional<bool> {
+        bool changed = false;
+        for (NbtTag* at : all) {
+            if (has("set")) {
+                if (!(*at == values.front())) *at = values.front(), changed = true;
+            } else if (has("merge")) {
+                if (at->type == NbtTag::Type::End) *at = NbtTag::compound(), changed = true;
+                if (at->type != NbtTag::Type::Compound || values.front().type != NbtTag::Type::Compound) return fail(tr("commands.data.modify.expected_object", {toSnbt(values.front())})), std::nullopt;
+                changed = merge(*at, values.front()) || changed;
+            } else {  // append, prepend, insert <index>
+                if (at->type == NbtTag::Type::End) at->type = NbtTag::Type::List, changed = true;
+                if (at->type != NbtTag::Type::List) return fail(tr("commands.data.modify.expected_list", {toSnbt(*at)})), std::nullopt;
+                int index = has("append") ? static_cast<int>(at->items.size()) : has("prepend") ? 0 : std::atoi(arg("index").c_str());
+                if (index < 0) index += static_cast<int>(at->items.size()) + 1;
+                if (index < 0 || index > static_cast<int>(at->items.size())) return fail(tr("commands.data.modify.invalid_index", {std::to_string(index)})), std::nullopt;
+                at->items.insert(at->items.begin() + index, values.begin(), values.end());
+                changed = changed || !values.empty();
+            }
         }
-    } else {  // append, prepend, insert <index>
-        for (NbtTag* at : targetPath->getOrCreate(data)) {
-            if (at->type == NbtTag::Type::End) at->type = NbtTag::Type::List;
-            if (at->type != NbtTag::Type::List) return fail(tr("commands.data.modify.expected_list", {toSnbt(*at)}));
-            int index = has("append") ? static_cast<int>(at->items.size()) : has("prepend") ? 0 : std::atoi(arg("index").c_str());
-            if (index < 0) index += static_cast<int>(at->items.size()) + 1;
-            if (index < 0 || index > static_cast<int>(at->items.size())) return fail(tr("commands.data.modify.invalid_index", {std::to_string(index)}));
-            at->items.insert(at->items.begin() + index, values.begin(), values.end());
+        return changed;
+    };
+    if (kept != nullptr && targetPath->onlyKeys()) {
+        if (const std::vector<NbtTag*> there = targetPath->get(*kept); there.size() == 1) {
+            const std::optional<bool> changed = change(there);
+            if (!changed) return;
+            return *changed ? modifiedMessage() : fail(tr("commands.data.merge.failed"));
         }
     }
-    if (toSnbt(data) == before) return fail(tr("commands.data.merge.failed"));
-    if (!writeData(*target, data)) return;
+    const NbtTag before = kept != nullptr ? NbtTag() : readData(*target);
+    room = kept != nullptr ? *kept : before;
+    if (!change(targetPath->getOrCreate(room))) return;
+    if (room == (kept != nullptr ? *kept : before)) return fail(tr("commands.data.merge.failed"));
+    if (!writeData(*target, std::move(room))) return;
     modifiedMessage();
 }
 
@@ -912,10 +998,7 @@ void CommandRunner::teamCommand() {
         return say(tr("commands.team.list.members.success", {shown(*t), std::to_string(t->members.size()), all}));
     }
     if (has("join")) {  // (no members: whoever runs it)
-        std::vector<Holder> who;
-        if (find("members") != nullptr) who = holders(arg("members"));
-        else if (const Mob* m = src.mob != 0 && s.mobSim_ ? s.mobSim_->find(src.mob) : nullptr) who.push_back({mobHolder(*m), tr("entity.minecraft." + std::string(m->species->id))});
-        else who.push_back({s.services_.playerName, s.services_.playerName});
+        const std::vector<Holder> who = holders(find("members") != nullptr ? arg("members") : "@s");
         if (who.empty()) return;
         for (const Holder& h : who) {
             b.leaveTeam(h.name);
@@ -972,19 +1055,18 @@ void CommandRunner::teamCommand() {
 
 // TagCommand: add <name>, remove <name>, list for the entities the selector finds (the player and the mobs).
 void CommandRunner::tagCommand() {
-    const Selector sel = selector(arg("targets"));
+    const SelectorPtr selRead = selector(arg("targets"));
+    const Selector& sel = *selRead;
     if (!selectorOptionsKnown(sel)) return;
-    const std::vector<Found> found = entities(sel);
+    const std::vector<Found> found = entities(sel, true);
     if (found.empty()) return fail(tr("argument.entity.notfound.entity"));
     const auto tagsOf = [&](const Found& f) -> std::vector<std::string>* {
         if (f.mob == 0) return &s.playerTags_;
+        if (ItemEntity* e = itemOf(f.mob)) return &e->tags;
         Mob* m = s.mobSim_ ? s.mobSim_->find(f.mob) : nullptr;
         return m != nullptr ? &m->tags : nullptr;
     };
-    const auto nameOf = [&](const Found& f) {
-        const Mob* m = f.mob != 0 && s.mobSim_ ? s.mobSim_->find(f.mob) : nullptr;
-        return m == nullptr ? s.services_.playerName : tr("entity.minecraft." + std::string(m->species->id));
-    };
+    const auto nameOf = [&](const Found& f) { return this->nameOf(f.mob); };
     const std::string tag = arg("name");
     if (has("add") || has("remove")) {
         const bool adding = has("add");
@@ -1020,10 +1102,18 @@ void CommandRunner::tagCommand() {
 
 void CommandRunner::kill() {
     const std::string text = find("targets") != nullptr ? arg("targets") : "@s";
-    const Selector sel = selector(text);
+    const SelectorPtr selRead = selector(text);
+    const Selector& sel = *selRead;
     if (!selectorOptionsKnown(sel)) return;
     int killed = 0;
     std::string lastName;
+    if ((sel.kind == 's' && src.mob >= kItem) || sel.kind == 'e' || sel.kind == 'n') {
+        std::vector<Found> found = entities(sel, true);
+        std::erase_if(found, [](const Found& f) { return f.mob < kItem; });
+        for (const Found& f : found) {
+            if (ItemEntity* item = itemOf(f.mob)) lastName = nameOf(f.mob), item->stack = ItemStack(), item->marker.reset(), ++killed;
+        }
+    }
     const bool asMob = sel.kind == 's' && src.mob != 0;  // (/execute as a mob run kill @s)
     const bool everything = sel.kind == 'e' || sel.kind == 'n';
     const auto limitIt = sel.options.find("limit");
@@ -1048,12 +1138,6 @@ void CommandRunner::kill() {
         }
     }
     if (everything) {
-        for (ItemEntity& item : s.itemEntities_.items()) {
-            if (item.stack.isEmpty() || killed >= limit || !typePasses(sel, "item") || !distancePasses(sel, item.x, item.y, item.z)) continue;
-            item.stack = ItemStack();
-            ++killed;
-            lastName = tr("entity.minecraft.item");
-        }
         if (s.physics_) {
             if (typePasses(sel, "tnt")) {
                 const int n = s.physics_->killTnt([&](const PrimedTnt& e) { return killed < limit && distancePasses(sel, e.x, e.y, e.z); });
@@ -1097,9 +1181,10 @@ void CommandRunner::teleport() {
     std::vector<int> who;
     if (find("targets") == nullptr) who.push_back(src.mob);
     else {
-        const Selector sel = selector(arg("targets"));
+        const SelectorPtr selRead = selector(arg("targets"));
+        const Selector& sel = *selRead;
         if (!selectorOptionsKnown(sel)) return;
-        for (const Found& e : entities(sel)) who.push_back(e.mob);
+        for (const Found& e : entities(sel, true)) who.push_back(e.mob);
         if (who.empty()) return fail(tr("argument.entity.notfound.entity"));
     }
     if (who[0] < 0) return fail(tr("permissions.requires.entity"));
@@ -1111,7 +1196,7 @@ void CommandRunner::teleport() {
         target = position(arg("location"), false);
         if (!target.ok) return;
     } else {
-        const auto dest = oneEntity(arg("destination"));
+        const auto dest = oneEntity(arg("destination"), true);
         if (!dest) return;
         target = {dest->x, dest->y, dest->z, true};
         yaw = dest->yaw, pitch = dest->pitch;
@@ -1129,7 +1214,7 @@ void CommandRunner::teleport() {
         if (!at.ok) return;
         std::tie(yaw, pitch) = facingRotation({target.x, target.y, target.z}, {at.x, at.y, at.z});
     } else if (find("facingEntity") != nullptr) {
-        const auto seen = oneEntity(arg("facingEntity"));
+        const auto seen = oneEntity(arg("facingEntity"), true);
         if (!seen) return;
         std::tie(yaw, pitch) = facingRotation({target.x, target.y, target.z}, {seen->x, arg("facingAnchor") == "eyes" ? seen->eyeY : seen->y, seen->z});
     }
@@ -1159,7 +1244,7 @@ void CommandRunner::setblock() {
     const Block old = s.renderer_.level().block(x, y, z);
     const std::string mode = has("destroy") ? "destroy" : has("keep") ? "keep" : "replace";
     if (mode == "keep" && !s.registry_->isAir(old)) return fail(tr("commands.setblock.failed"));
-    if (mode == "destroy" && !s.registry_->isAir(old)) s.breakBlockAt(x, y, z, false);
+    if (mode == "destroy" && !s.registry_->isAir(old)) s.breakBlockAt(x, y, z, false, false);
     if (old == *block && mode != "destroy") return fail(tr("commands.setblock.failed"));
     s.setBlock(x, y, z, *block);
     if (const Block placed = *block; s.support_ && s.support_->isLowerHalf(placed)) s.renderer_.setBlock(x, y + 1, z, s.support_->upperHalf(placed));  // (a tall plant or a door is two blocks)
@@ -1170,7 +1255,7 @@ void CommandRunner::setblock() {
             if (const auto target = dataTarget("block", std::to_string(x) + " " + std::to_string(y) + " " + std::to_string(z))) {
                 NbtTag data = readData(*target);
                 for (const auto& [key, value] : patch->fields) data.put(key, value);
-                (void)writeData(*target, data);
+                (void)writeData(*target, std::move(data));
             }
         }
     }
@@ -1210,7 +1295,7 @@ void CommandRunner::fillBlocks() {
                 else if (mode == "keep" && !s.registry_->isAir(old)) continue;
                 else if (mode == "replace" && !filter.empty() && !matches(old, filter)) continue;
                 if (old == now) continue;
-                if (mode == "destroy" && !s.registry_->isAir(old)) s.breakBlockAt(x, y, z, false);
+                if (mode == "destroy" && !s.registry_->isAir(old)) s.breakBlockAt(x, y, z, false, false);
                 if (s.setBlock(x, y, z, now)) ++changed;
             }
         }
@@ -1289,7 +1374,8 @@ void CommandRunner::effectCommand() {
     std::string id = arg("effect");
     if (id.rfind("minecraft:", 0) == 0) id.erase(0, 10);
     {  // mobs among the targets (@e, @n, @s run as a mob): each gets it (Mobs::addEffect) or loses it
-        const Selector sel = selector(arg("targets"));
+        const SelectorPtr selRead = selector(arg("targets"));
+        const Selector& sel = *selRead;
         if (!selectorOptionsKnown(sel)) return;
         int changed = 0, mobs = 0;
         bool player = false;
@@ -1554,7 +1640,8 @@ void CommandRunner::stopSoundCommand() {
 // player about) or off the one ridden; a mob (@e, @n) onto another mob, or off it.
 void CommandRunner::rideCommand() {
     // A mob as the rider (@e / @n): it mounts the vehicle mob or gets off (RideCommand: not itself, not its own rider, the mount free).
-    if (const Selector rs = selector(arg("target")); (rs.kind == 'e' || rs.kind == 'n') && s.mobSim_) {
+    if (const SelectorPtr rsRead = selector(arg("target")); (rsRead->kind == 'e' || rsRead->kind == 'n') && s.mobSim_) {
+        const Selector& rs = *rsRead;
         if (!selectorOptionsKnown(rs)) return;
         const auto first = [&](const Selector& sel, int not1) -> Mob* {
             Mob* best = nullptr;
@@ -1579,7 +1666,8 @@ void CommandRunner::rideCommand() {
         }
         if (Mob* under = rider->vehicle != 0 ? s.mobSim_->find(rider->vehicle) : nullptr)
             return fail(tr("commands.ride.already_riding", {riderName, tr("entity.minecraft." + std::string(under->species->id))}));
-        const Selector vs = selector(arg("vehicle"));
+        const SelectorPtr vsRead = selector(arg("vehicle"));
+        const Selector& vs = *vsRead;
         if (vs.kind == 's' || vs.kind == 'p' || vs.kind == 'a' || vs.kind == 'r') return fail(tr("commands.ride.mount.failure.cant_ride_players"));
         Mob* mount = first(vs, rider->id);
         if (mount == nullptr) return fail(tr("argument.entity.notfound.entity"));
@@ -1598,7 +1686,8 @@ void CommandRunner::rideCommand() {
         return say(tr("commands.ride.dismount.success", {who, name}));
     }
     if (riding != nullptr) return fail(tr("commands.ride.already_riding", {who, tr("entity.minecraft." + std::string(riding->species->id))}));
-    const Selector sel = selector(arg("vehicle"));
+    const SelectorPtr selRead = selector(arg("vehicle"));
+    const Selector& sel = *selRead;
     if (!selectorOptionsKnown(sel)) return;
     if (s.mobSim_ && s.sleepTicks_ < 0 && (sel.kind == 'e' || sel.kind == 'n')) {
         const Mob* best = nullptr;
@@ -1663,7 +1752,7 @@ void CommandRunner::randomCommand() {
 
 // RotateCommand: turns the player or a mob to a rotation, or toward a place or an entity.
 void CommandRunner::rotateCommand() {
-    const std::vector<Found> found = entities(selector(arg("target")));
+    const std::vector<Found> found = entities(*selector(arg("target")), true);
     if (found.empty()) return fail(tr("argument.entity.notfound.entity"));
     if (found.size() > 1) return fail(tr("argument.entity.toomany"));
     const Found& who = found[0];
@@ -1680,7 +1769,7 @@ void CommandRunner::rotateCommand() {
             if (!at.ok) return;
             to[0] = at.x, to[1] = at.y, to[2] = at.z;
         } else {
-            const std::vector<Found> seen = entities(selector(arg("facingEntity")));
+            const std::vector<Found> seen = entities(*selector(arg("facingEntity")), true);
             if (seen.size() != 1) return fail(tr(seen.empty() ? "argument.entity.notfound.entity" : "argument.entity.toomany"));
             to[0] = seen[0].x, to[1] = find("facingAnchor") != nullptr && arg("facingAnchor") == "eyes" ? seen[0].eyeY : seen[0].y, to[2] = seen[0].z;
         }
@@ -1692,6 +1781,11 @@ void CommandRunner::rotateCommand() {
     if (who.mob == 0) {
         s.player_.yaw = yaw, s.player_.pitch = pitch;
         return say(tr("commands.rotate.success", {s.services_.playerName}));
+    }
+    if (ItemEntity* e = itemOf(who.mob)) {
+        e->yaw = yaw;
+        if (e->marker) e->pitch = pitch;
+        return say(tr("commands.rotate.success", {nameOf(who.mob)}));
     }
     Mob* m = s.mobSim_ ? s.mobSim_->find(who.mob) : nullptr;
     if (m == nullptr) return;
@@ -1935,13 +2029,23 @@ void CommandRunner::summon() {
             std::size_t q = nbt.find_first_of("\"'", n);
             if (q != std::string::npos) {
                 const std::size_t e = nbt.find(nbt[q], q + 1);
-                if (e != std::string::npos) id = nbt.substr(q + 1, e - q - 1);
+                if (e != std::string::npos) id = stripNamespace(nbt.substr(q + 1, e - q - 1));
             }
         }
         if (const std::size_t c = nbt.find("count:"); c != std::string::npos) count = std::max(1, std::atoi(nbt.c_str() + c + 6));
         const auto item = itemRegistry().find(id);
         if (!item || *item == Item::Air) return fail("Unknown item '" + id + "'");
-        s.itemEntities_.spawn(ItemStack(*item, count), at.x, at.y, at.z, 0.0, 0.0, 0.0, 10, s.randomFloat() * 6.2831855f);
+        const int made = s.itemEntities_.spawn(ItemStack(*item, count), at.x, at.y, at.z, 0.0, 0.0, 0.0, 10, s.randomFloat() * 6.2831855f).id;
+        if (auto given = parseSnbt(arg("nbt", "{}"))) {
+            std::erase_if(given->fields, [](const auto& f) { return f.first == "Pos"; });  // (SummonCommand: where it was told, whatever the data says)
+            (void)writeData({'e', kItem + made, {}, {}, {}}, std::move(*given));
+        }
+    } else if (entity == "marker") {
+        const int made = addMarker(at.x, at.y, at.z);
+        if (auto given = parseSnbt(arg("nbt", "{}"))) {
+            std::erase_if(given->fields, [](const auto& f) { return f.first == "Pos"; });
+            (void)writeData({'e', made, {}, {}, {}}, std::move(*given));
+        }
     } else if (entity == "experience_orb") {
         const std::size_t v = nbt.find("Value:");
         s.orbs_.spawn(at.x, at.y, at.z, v == std::string::npos ? 0 : std::max(0, std::atoi(nbt.c_str() + v + 6)));
@@ -2094,7 +2198,7 @@ void CommandRunner::summon() {
                 for (const char* key : {"Tags", "Motion", "Rotation"}) {
                     if (const NbtTag* v = given->get(key)) rest.put(key, *v);
                 }
-                if (!rest.fields.empty()) (void)writeData({'e', mob->id, {}, {}, {}}, rest);
+                if (!rest.fields.empty()) (void)writeData({'e', mob->id, {}, {}, {}}, std::move(rest));
             }
         }
     } else {
@@ -2178,7 +2282,8 @@ std::optional<std::vector<CommandRunner::Slots>> CommandRunner::slotsOf(const st
         owners.push_back({-1, pos, {}});
         if (group == "container") range(owners[0], 0, s.storages_.ensure(pos, kind).items.size());
     } else {
-        const Selector sel = selector(target);
+        const SelectorPtr selRead = selector(target);
+        const Selector& sel = *selRead;
         if (!selectorOptionsKnown(sel)) return std::nullopt;
         for (const Found& e : entities(sel)) {
             Slots o{e.mob, {}, {}};
@@ -2251,7 +2356,7 @@ void CommandRunner::itemReplace() {
     const auto owners = slotsOf(arg("target"), block, arg("slots"), false);
     if (!owners) return;
     if (std::all_of(owners->begin(), owners->end(), [](const Slots& o) { return o.list.empty(); })) return fail(tr("commands.item.target.no_such_slot", {arg("slots")}));
-    std::optional<nlohmann::json> modifier;
+    std::shared_ptr<const nlohmann::json> modifier;
     if (find("modifier") != nullptr) {
         modifier = dataArgument("item_modifier", arg("modifier"));
         if (!modifier || !s.loot_) return fail(tr("argument.resource_or_id.no_such_element", {withNamespace(arg("modifier")), "minecraft:item_modifier"}));
@@ -2568,9 +2673,10 @@ void CommandRunner::execute(const CommandParse& parse, const std::string& text) 
         std::vector<Context> next;
         for (const Context& c : contexts) {
             src = c.src;
-            const Selector sel = selector(selectorText);
+            const SelectorPtr selRead = selector(selectorText);
+            const Selector& sel = *selRead;
             if (!selectorOptionsKnown(sel)) return false;
-            for (const Found& e : entities(sel)) {
+            for (const Found& e : entities(sel, true)) {
                 Context n = c;
                 change(n.src, e);
                 next.push_back(std::move(n));
@@ -2595,9 +2701,10 @@ void CommandRunner::execute(const CommandParse& parse, const std::string& text) 
                 else tag = NbtTag::ofInteger(st.type == "byte" ? NbtTag::Type::Byte : st.type == "short" ? NbtTag::Type::Short : st.type == "long" ? NbtTag::Type::Long : NbtTag::Type::Int,
                                              static_cast<std::int64_t>(std::floor(v)));
                 if (const auto path = NbtPath::parse(st.path)) {
-                    NbtTag data = readData(*st.data);
-                    for (NbtTag* at : path->getOrCreate(data)) *at = tag;
-                    (void)writeData(*st.data, data);
+                    NbtTag room;
+                    NbtTag* const kept = storageOf(*st.data);
+                    for (NbtTag* at : path->getOrCreate(kept != nullptr ? *kept : (room = readData(*st.data)))) *at = tag;
+                    if (kept == nullptr) (void)writeData(*st.data, std::move(room));
                 }
             }
         }
@@ -2618,9 +2725,10 @@ void CommandRunner::execute(const CommandParse& parse, const std::string& text) 
             return matches(s.renderer_.level().block(static_cast<int>(p.x), static_cast<int>(p.y), static_cast<int>(p.z)), word(i + 3)) ? 1 : 0;
         }
         if (kind == "entity") {
-            const Selector sel = selector(word(i + 2));
+            const SelectorPtr selRead = selector(word(i + 2));
+            const Selector& sel = *selRead;
             if (!selectorOptionsKnown(sel)) return std::nullopt;
-            return static_cast<int>(entities(sel).size());
+            return static_cast<int>(entities(sel, true).size());
         }
         if (kind == "dimension") return s.dimensionIndex(word(i + 2)) == (src.dimension >= 0 ? src.dimension : s.dimension_) ? 1 : 0;
         if (kind == "data") {  // data <entity|block|storage> <target> <path>: how many tags the path finds
@@ -2631,8 +2739,8 @@ void CommandRunner::execute(const CommandParse& parse, const std::string& text) 
                 fail(tr("arguments.nbtpath.node.invalid"));
                 return std::nullopt;
             }
-            NbtTag data = readData(*target);
-            return static_cast<int>(path->get(data).size());
+            NbtTag room;
+            return static_cast<int>(path->get(lookAt(*target, room, &*path)).size());
         }
         if (kind == "biome") {  // a biome or a #tag
             const Pos p = position(word(i + 2), true);
@@ -2787,6 +2895,7 @@ void CommandRunner::execute(const CommandParse& parse, const std::string& text) 
                 const Pos p = position(word(i + 1), false);
                 if (!p.ok) return;
                 c.src.x = p.x, c.src.y = p.y, c.src.z = p.z;
+                c.src.eyes = false;  // (ExecuteCommand: withAnchor(FEET). A ray of steps would go up by the eyes' height at each)
             }
             i += 2;
         } else if (w == "positioned") {  // over <heightmap>: up or down to the top of that heightmap there (Level.getHeight)
@@ -2806,7 +2915,8 @@ void CommandRunner::execute(const CommandParse& parse, const std::string& text) 
             for (Context& c : contexts) {
                 const int x = static_cast<int>(std::floor(c.src.x)), z = static_cast<int>(std::floor(c.src.z));
                 int top = kMinY;
-                for (int y = kMaxY - 1; y >= kMinY && s.renderer_.level().isLoaded(x, z); --y) {
+                const Chunk* const chunk = s.renderer_.level().chunk({chunkOf(x), chunkOf(z)});
+                for (int y = chunk != nullptr ? chunk->top(x & 15, z & 15) - 1 : kMinY - 1; y >= kMinY; --y) {
                     if (counts(s.renderer_.level().block(x, y, z))) {
                         top = y + 1;
                         break;
@@ -2838,8 +2948,12 @@ void CommandRunner::execute(const CommandParse& parse, const std::string& text) 
             i += 2;
         } else if (w == "summon") {  // a new mob at each context's place becomes its executor
             const std::string id = stripNamespace(word(i + 1));
-            if (!s.mobSim_ || mobSpecies(id) == nullptr) return unsupported("/execute summon " + id);
+            if (id != "marker" && (!s.mobSim_ || mobSpecies(id) == nullptr)) return unsupported("/execute summon " + id);
             for (Context& c : contexts) {
+                if (id == "marker") {
+                    c.src.mob = addMarker(c.src.x, c.src.y, c.src.z);
+                    continue;
+                }
                 if (Mob* m = s.mobSim_->spawn(id, c.src.x, c.src.y, c.src.z, true)) c.src.mob = m->id;
             }
             i += 2;
@@ -2955,25 +3069,79 @@ void CommandRunner::execute(const CommandParse& parse, const std::string& text) 
     }
 }
 
+namespace {
+// FALCON_PROFILE_COMMANDS=1: what each command costs by itself (what it ran left out), the dearest every ten seconds.
+class CommandCost {
+public:
+    explicit CommandCost(const std::string& text) {
+        static const bool wanted = std::getenv("FALCON_PROFILE_COMMANDS") != nullptr;
+        if (!wanted) return;
+        text_ = &text, ++depth, outer_ = inside, inside = 0.0, began_ = std::chrono::steady_clock::now();
+    }
+    ~CommandCost() {
+        if (text_ == nullptr) return;
+        const auto now = std::chrono::steady_clock::now();
+        const double all = std::chrono::duration<double, std::milli>(now - began_).count();
+        auto& [ms, times] = costs[*text_];
+        ms += all - inside, ++times;
+        inside = outer_ + all;
+        if (--depth > 0) return;
+        inside = 0.0;
+        if (now - told > std::chrono::seconds(10)) {
+            std::array<const std::pair<const std::string, std::pair<double, int>>*, 14> dear{};  // (no copies: a console with packs has no memory to spare for them)
+            double sum = 0.0;
+            for (const auto& entry : costs) {
+                sum += entry.second.first;
+                const auto* one = &entry;
+                for (auto& place : dear) {
+                    if (one != nullptr && (place == nullptr || place->second.first < one->second.first)) std::swap(place, one);
+                }
+            }
+            log::line("[command profile] %.0f ms in %zu commands\n", sum, costs.size());
+            for (const auto* one : dear) {
+                if (one != nullptr) log::line("[command profile]   %.1f ms, %d times: %.150s\n", one->second.first, one->second.second, one->first.c_str());
+            }
+            costs.clear(), told = now;
+        }
+    }
+    CommandCost(const CommandCost&) = delete;
+    CommandCost& operator=(const CommandCost&) = delete;
+
+private:
+    const std::string* text_ = nullptr;
+    double outer_ = 0.0;
+    std::chrono::steady_clock::time_point began_;
+    static inline int depth = 0;
+    static inline double inside = 0.0;  // ms, of the commands run by the one that is running
+    static inline std::chrono::steady_clock::time_point told;
+    static inline std::map<std::string, std::pair<double, int>> costs;
+};
+}  // namespace
+
 void CommandRunner::perform(GameSession& s, const std::string& text, const Source* from, int* result, bool* ok, Frame* frame) {
+    const CommandCost cost(text);
     if (result != nullptr) *result = 0;
     if (ok != nullptr) *ok = false;
     if (!s.commands_) {
         s.addChatMessage(std::string(kSection) + "cThe game's command list is missing, so Firecrest cannot run commands");
         return;
     }
-    CommandContext context = s.commandContext();
-    if (frame != nullptr) context.cheats = true;  // (functions run as a game master, whatever the world allows its player)
-    const CommandParse parse = parseCommand(*s.commands_, context, text);
+    const auto read = [&] {
+        CommandContext context = s.commandContext();
+        if (frame != nullptr) context.cheats = context.upToRun = true;  // (functions run as a game master, whatever the world allows its player)
+        auto parse = std::make_shared<const CommandParse>(parseCommand(*s.commands_, context, text));
+        // ponytail: the game does not load a function with a mistake in it at all; here that line is left out
+        if (!parse->complete && frame != nullptr && frame->said == nullptr) falcon::log::line("function line \"%s\": %s\n", text.c_str(), parse->error.c_str());
+        return parse;
+    };
+    const auto kept = frame != nullptr ? CommandCache::of(CommandCache::of(s).lines, text, read) : read();
+    const CommandParse& parse = *kept;
     if (!parse.complete) {
         if (frame != nullptr && frame->said != nullptr) {  // (a command block keeps the mistake as its output)
             *frame->said = std::string(kSection) + "c" + (parse.error.rfind("command.", 0) == 0 ? s.services_.language.get(parse.error) : parse.error);
             return;
         }
-        if (frame != nullptr) {  // ponytail: the game does not load a function with a mistake in it at all; here that line is left out
-            falcon::log::line("function line \"%s\": %s\n", text.c_str(), parse.error.c_str());
-            return;
-        }
+        if (frame != nullptr) return;
         // The game's own report: the error in red, then the command up to the mistake with a marker at it.
         const std::string message = parse.error.rfind("command.", 0) == 0 ? s.services_.language.get(parse.error) : parse.error;
         s.addChatMessage(std::string(kSection) + "c" + message);
@@ -3140,7 +3308,7 @@ void GameSession::hurtFrom(int id) {
 // names it, and its weapon when that has a name of its own; anything else names the mob that hit the player in the last five seconds.
 void GameSession::tellDeath() {
     std::string key = std::string("death.attack.") + hurtCause_;
-    std::vector<std::string> values = {services_.playerName};
+    std::vector<std::string> values = {seatName()};
     const std::string_view cause = hurtCause_;
     CombatLog::Words fell = cause == "fall" ? combat_.fell() : CombatLog::Words{};
     if (!fell.key.empty()) {

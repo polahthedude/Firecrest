@@ -234,21 +234,6 @@ void Window::setVsync(bool vsync) {
     }
 }
 
-std::vector<std::string> Window::videoModes() const {
-    std::vector<std::string> labels;
-    GLFWmonitor* monitor = glfwGetPrimaryMonitor();
-    if (monitor == nullptr) return labels;
-    int count = 0;
-    const GLFWvidmode* modes = glfwGetVideoModes(monitor, &count);
-    for (int i = 0; i < count; ++i) {
-        char label[64];
-        std::snprintf(label, sizeof(label), "%dx%d@%d (%dbit)", modes[i].width, modes[i].height, modes[i].refreshRate,
-                      modes[i].redBits + modes[i].greenBits + modes[i].blueBits);
-        labels.emplace_back(label);
-    }
-    return labels;
-}
-
 Window::~Window() {
     for (GLFWcursor* cursor : cursors_) {
         if (cursor != nullptr) glfwDestroyCursor(cursor);

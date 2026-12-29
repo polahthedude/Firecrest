@@ -1305,7 +1305,7 @@ void setDeep(int uniform, const Deep& deep) {
 bool isPerspective(const float* m) { return m[3] != 0.0f || m[7] != 0.0f || m[11] != 0.0f; }
 
 // A camera's depth is kept as the distance along its view (the PICA's w-buffer), in this many blocks: as fine far off as near, and what the GPU's
-// own fog is looked up by (see depthFog). ponytail: what is farther is not told apart by depth; LODs would need more.
+// own fog is looked up by (see depthFog). ponytail: what is farther is not told apart by depth.
 constexpr float kFarthest = 256.0f;
 
 u32 packColour(float r, float g, float b, float a) {  // (the first in the lowest byte)

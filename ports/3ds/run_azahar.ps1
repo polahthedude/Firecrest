@@ -35,10 +35,10 @@ if ($Program -eq "game") {
     Copy-Item "$From\icons.bin" $card
     if ($Fresh -or -not (Test-Path "$card\game")) {
         Copy-Folder "game" "/MIR"
-        # A console's options: render distance 2, no far terrain
+        # A console's options: render distance 2
         $options = "$card\game\falcon_options.txt"
         if (Test-Path $options) {
-            $kept = [IO.File]::ReadAllLines($options) -replace '^renderDistance:.*', 'renderDistance:2' -replace '^lodsEnabled:.*', 'lodsEnabled:false'
+            $kept = [IO.File]::ReadAllLines($options) -replace '^renderDistance:.*', 'renderDistance:2'
             [IO.File]::WriteAllLines($options, $kept)
         }
     }

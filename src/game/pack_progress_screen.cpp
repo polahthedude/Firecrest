@@ -1,5 +1,7 @@
 #include "falcon/game/pack_progress_screen.hpp"
 
+#include "falcon/ui/menu_colors.hpp"
+
 #include "falcon/text/text_layout.hpp"
 #include "falcon/ui/console_layout.hpp"
 #include "falcon/ui/widgets.hpp"
@@ -57,7 +59,7 @@ void PackProgressScreen::render(GuiGraphics& graphics, int mouseX, int mouseY, c
     middle(text("resourcePack.title"), p.y + 10);
     middle(line, p.y + 28);
     const int bx = p.x + 16, bw = p.width - 32, by = p.y + 44;
-    graphics.fill(bx - 1, by - 1, bx + bw + 1, by + 9, consoleStyle ? 0xFF373737u : 0xFFFFFFFFu);
+    graphics.fill(bx - 1, by - 1, bx + bw + 1, by + 9, consoleStyle ? menuColors.slotDark : 0xFFFFFFFFu);
     graphics.fill(bx, by, bx + bw, by + 8, 0xFF101010u);
     graphics.fill(bx, by, bx + static_cast<int>(part * static_cast<float>(bw)), by + 8, 0xFF58A03Cu);
     if (now.stage == PackIcons::Stage::Failed && !loading) {
@@ -65,8 +67,10 @@ void PackProgressScreen::render(GuiGraphics& graphics, int mouseX, int mouseY, c
         if (!why.empty()) middle(why.front(), by + 14);
     } else if (!done_) {
         middle("You can hide this and keep playing", by + 14);
-    } else if (now.stage == PackIcons::Stage::Done && now.total > 0) {
-        middle(std::to_string(now.total) + " item icons" + (now.cached ? ", kept from before" : ""), by + 14);
+    } else if (now.missing) {
+        middle("Firecrest Builder can make its item icons", by + 14);
+    } else if (now.stage == PackIcons::Stage::Done && now.total > 0 && !now.cached) {
+        middle(std::to_string(now.total) + " item icons", by + 14);
     }
     Screen::render(graphics, mouseX, mouseY, time);
     if (done_ && leaveWhenDone_ && time.millis - doneAt_ > 3000.0) onClose();

@@ -1,4 +1,5 @@
 #include "falcon/assets/data_packs.hpp"
+#include "falcon/assets/file_bundle.hpp"
 #include "falcon/world/recipes.hpp"
 #include "falcon/util/replace_file.hpp"
 #include "falcon/assets/snbt.hpp"
@@ -60,8 +61,7 @@ bool ItemTags::contains(std::string_view name) const {
 ItemTags ItemTags::load(const fs::path& gameDataDir, const ItemRegistry& items, std::string& error) {
     ItemTags out;
     const fs::path root = gameDataDir / "data" / "minecraft" / "tags" / "item";
-    std::error_code ec;
-    if (!fs::is_directory(root, ec)) {
+    if (!bundle::isFolder(root)) {
         error = "no item tags in " + root.string();
         return out;
     }
@@ -962,9 +962,8 @@ std::shared_ptr<const RecipeManager> RecipeManager::loadFromGameData(const fs::p
     const auto fingerprint = RecipeBuilder::fingerprintOf(dir, items);
     const fs::path cachePath = cacheDir / "recipes.cache";
     // (The cache is of the game's own files: with data packs they are read anew, but a card that has only the cache keeps to it.)
-    std::error_code none;
     const bool packs = datapacks::active();
-    if ((!packs || !fs::is_directory(dir / "data" / "minecraft" / "recipe", none)) && fingerprint && RecipeBuilder::readCache(cachePath, *fingerprint, *manager)) {
+    if ((!packs || !bundle::isFolder(dir / "data" / "minecraft" / "recipe")) && fingerprint && RecipeBuilder::readCache(cachePath, *fingerprint, *manager)) {
         manager->fromGameData_ = true;
         manager->fromCache_ = true;
         return manager;
@@ -973,8 +972,7 @@ std::shared_ptr<const RecipeManager> RecipeManager::loadFromGameData(const fs::p
     std::string tagError;
     manager->tags_ = ItemTags::load(dir, items, tagError);
     const fs::path root = dir / "data" / "minecraft" / "recipe";
-    std::error_code ec;
-    if (!fs::is_directory(root, ec)) {
+    if (!bundle::isFolder(root)) {
         error = "no recipes in " + root.string();
         return nullptr;
     }

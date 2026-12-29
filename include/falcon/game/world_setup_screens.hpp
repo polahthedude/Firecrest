@@ -1,5 +1,6 @@
 #pragma once
 
+#include "falcon/game/pack_textures.hpp"
 #include "falcon/game/game_options_screen.hpp"
 #include "falcon/game/progress_screens.hpp"
 #include "falcon/gfx/texture.hpp"
@@ -48,7 +49,7 @@ private:
     std::string caption_;
     std::vector<std::string> ids_;  // the game's own look first
     int at_ = 0, first_ = 0;
-    std::map<std::string, Texture2D> pictures_;  // (of those that have been in sight)
+    PackTextures pictures_;
 };
 
 // What Create World and Load Save share.

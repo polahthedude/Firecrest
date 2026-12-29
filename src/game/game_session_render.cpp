@@ -173,6 +173,22 @@ void GameSession::renderLocalMobs(const std::array<double, 3>& camPos) {
         if (m.customName == "Dinnerbone" || m.customName == "Grumm") pose.upsideDown = m.height;
         if (m.customName == "jeb_") pose.rainbow = static_cast<float>(std::fmod(pose.ageTicks, 400.0)) + static_cast<float>(m.id % 16) * 25.0f;
         pose.casting = m.casting > 0;
+        // The weapon as it is used, and the picture of it (items/bow.json, crossbow.json: a bow 20 ticks to full, a crossbow 25).
+        std::string drawnWeapon;
+        const std::string_view who = m.species->id;
+        const bool hunting = m.target != 0 || m.targetMob != 0;
+        if (m.mainHand == "bow" && (m.species->traits & kMobArcher) != 0) {  // (SkeletonRenderer.getArmPose, Illusioner.getArmPose)
+            if (hunting) pose.aim = MobPose::Aim::Bow;
+            if (m.drawTicks >= 0) drawnWeapon = m.drawTicks < 13 ? "item/bow_pulling_0" : m.drawTicks < 18 ? "item/bow_pulling_1" : "item/bow_pulling_2";
+        } else if (m.mainHand == "crossbow" && (who == "pillager" || who == "piglin")) {  // (Pillager.getArmPose, Piglin.getArmPose)
+            const bool loaded = m.drawTicks >= 1000, winding = m.drawTicks >= 0 && !loaded;
+            if (winding) pose.aim = MobPose::Aim::CrossbowCharge, pose.crossbowTicks = static_cast<float>(m.drawTicks) + partial;
+            else if (loaded || who == "pillager") pose.aim = MobPose::Aim::CrossbowHold;
+            if (loaded) drawnWeapon = "item/crossbow_arrow";
+            else if (winding) drawnWeapon = m.drawTicks < 15 ? "item/crossbow_pulling_0" : "item/crossbow_pulling_1";
+        } else if (hunting && (who == "skeleton" || who == "stray" || who == "bogged" || who == "parched" || who == "wither_skeleton")) {
+            pose.aim = MobPose::Aim::Blade;
+        }
         pose.swing = m.armSwing > 0 ? (static_cast<float>(6 - m.armSwing) + partial) / 6.0f : 0.0f;
         pose.glowing = m.effects.level("glowing") >= 0;
         pose.outlineOnly = pose.glowing && m.effects.level("invisibility") >= 0;
@@ -456,7 +472,7 @@ void GameSession::renderLocalMobs(const std::array<double, 3>& camPos) {
                                  at[2] + off[2] + std::cos(sway + pose.ageTicks * 0.7) * 0.025};
                 BodyHands hands;
                 mobs_->render(viewProj, camPos, m.species->id, pose, &hands);
-                if (held && hands.valid) hand_.renderItemInHand(renderer_, viewProj, ItemStack(*held, 1), hands.right, false, sky, block);
+                if (held && hands.valid) hand_.renderItemInHand(renderer_, viewProj, ItemStack(*held, 1), hands.right, false, sky, block, drawnWeapon);
             }
             continue;
         }
@@ -474,7 +490,7 @@ void GameSession::renderLocalMobs(const std::array<double, 3>& camPos) {
         if (const auto item = itemRegistry().find(m.mainHand); item && hands.valid) {
             const ItemStack held(*item, 1);
             const ItemDials::At at{m.x, m.z, m.yaw};  // (a compass in its hand points from where it stands)
-            hand_.renderItemInHand(renderer_, viewProj, held, hands.right, false, sky, block, itemIcons_.dials.model(held, &at, m.id));
+            hand_.renderItemInHand(renderer_, viewProj, held, hands.right, false, sky, block, drawnWeapon.empty() ? itemIcons_.dials.model(held, &at, m.id) : drawnWeapon);
         }
         if (const ItemStack second = gearStack(m, 5); !second.isEmpty() && hands.valid) hand_.renderItemInHand(renderer_, viewProj, second, hands.left, true, sky, block);
         if (const auto item = itemRegistry().find(m.mainHand); item && !hands.valid && hands.hasHead && std::string_view(m.species->id) == "fox")
@@ -589,11 +605,54 @@ void GameSession::measureNearest(const Camera& cam) {
     stereo.nearest = nearestLater(stereo.nearest, static_cast<float>(nearest), static_cast<float>(seconds));
 }
 
+void GameSession::moveSecondCamera() {
+    if (!joined_) return;
+    const Seated second(*this, 1);
+    (void)renderer_.setSecondCamera(camera());
+}
+
 void GameSession::renderWorld(int framebufferWidth, int framebufferHeight) {
+    const Seated first(*this, 0);
+    if (!ready_ || !joined_) return renderView(camera(), framebufferWidth, framebufferHeight);
+    struct Whole {  // (the whole screen again, whatever is thrown in between)
+        WorldRenderer& renderer;
+        int width, height;
+        ~Whole() {
+            renderer.setView(0);
+            gl::Disable(gl::SCISSOR_TEST);
+            gl::Viewport(0, 0, width, height);
+        }
+    } whole{renderer_, framebufferWidth, framebufferHeight};
+    const int h = framebufferHeight / 2;
+    for (int view = 0; view < 2; ++view) {
+        const int y = view == 1 ? 0 : h;  // (from the bottom)
+        gl::Viewport(0, y, framebufferWidth, h);
+        gl::Enable(gl::SCISSOR_TEST);
+        gl::Scissor(0, y, framebufferWidth, h);
+        renderer_.setView(view);
+        const Seated player(*this, view);
+        renderView(camera(), framebufferWidth, h);
+    }
+}
+
+void GameSession::drawOwnBody(const std::array<double, 3>& camPos) {
+    BodyPose pose = selfPose();
+    int sky = 15, block = 0;
+    renderer_.lightAtWithCarried(static_cast<int>(std::floor(pose.position[0])), static_cast<int>(std::floor(pose.position[1] + 1.0)), static_cast<int>(std::floor(pose.position[2])), sky, block);
+    pose.light = entityLightColor(sky, block, static_cast<float>(services_.options.gamma));
+    BodyHands hands;
+    body_->render(renderer_.viewProjection(), camPos, pose, &hands);
+    if (burnTicks_ > 0 && mobs_ && info_.gameType != 3) {  // (the player's flames, seen from outside)
+        const Aabb box = player_.boundingBox();
+        mobs_->renderFlame(renderer_.viewProjection(), camPos, pose.position, static_cast<float>(box.maxX - box.minX), static_cast<float>(box.maxY - box.minY), pose.ageTicks);
+    }
+    drawSelfItems(renderer_.viewProjection(), hands, sky, block);
+}
+
+void GameSession::renderView(const Camera& cam, int framebufferWidth, int framebufferHeight) {
     const FramePart part(FramePart::kModels);
     SlowSteps steps;
     const auto drew = [](const char* what) { if (gpuPart != nullptr) gpuPart(what); };
-    const Camera cam = camera();
     {  // What the compasses and clocks drawn this frame point at (the HUD and the menus after the world use it too)
         ItemDials::World& w = itemIcons_.dials.world;
         w.gameTime = gameTime_, w.dimension = remote_ ? remoteDimension_ : dimension_, w.x = player_.x, w.z = player_.z, w.yaw = player_.yaw;
@@ -663,6 +722,7 @@ void GameSession::renderWorld(int framebufferWidth, int framebufferHeight) {
     renderer_.render(cam, framebufferWidth, framebufferHeight, renderDistance());
     steps.done("models: (the blocks)");
     drew("blocks");
+    if (joined_) tagView_ = renderer_.viewProjection();
     if (!ready_) renderer_.renderTranslucent();
     if (ready_ && target_) renderer_.drawSelection(cam, framebufferWidth, framebufferHeight, target_->x, target_->y, target_->z, services_.options.highContrastBlockOutline);
     if (ready_ && digPos_ && destroyStage(digProgress_) >= 0) renderer_.drawBreakOverlay(cam, framebufferWidth, framebufferHeight, (*digPos_)[0], (*digPos_)[1], (*digPos_)[2], destroyStage(digProgress_));
@@ -846,18 +906,12 @@ void GameSession::renderWorld(int framebufferWidth, int framebufferHeight) {
             const long long millis = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
             particles_.renderBorder(renderer_, cam, {border_.minX(), border_.maxX(), border_.minZ(), border_.maxZ(), renderDistance() * 16.0, rgb, millis});
         }
-        if (perspective_ != 0 && body_ && info_.gameType != 3) {  // F5: the player seen from outside
-            BodyPose pose = selfPose();
-            int sky = 15, block = 0;
-            renderer_.lightAtWithCarried(static_cast<int>(std::floor(pose.position[0])), static_cast<int>(std::floor(pose.position[1] + 1.0)), static_cast<int>(std::floor(pose.position[2])), sky, block);
-            pose.light = entityLightColor(sky, block, static_cast<float>(services_.options.gamma));
-            BodyHands hands;
-            body_->render(renderer_.viewProjection(), camPos, pose, &hands);
-            if (burnTicks_ > 0 && mobs_ && info_.gameType != 3) {  // (the player's flames, seen from outside)
-                const Aabb box = player_.boundingBox();
-                mobs_->renderFlame(renderer_.viewProjection(), camPos, pose.position, static_cast<float>(box.maxX - box.minX), static_cast<float>(box.maxY - box.minY), pose.ageTicks);
+        if (body_ && info_.gameType != 3) {
+            if (perspective_ != 0) drawOwnBody(camPos);  // F5: the player seen from outside
+            if (joined_) {
+                const Seated other(*this, 1 - seat_);
+                if (!dead_) drawOwnBody(camPos);
             }
-            drawSelfItems(renderer_.viewProjection(), hands, sky, block);
         }
     }
     if (ready_ && hook_) {  // FishingHookRenderer: the line, 16 black pieces sagging from the rod to the hook
@@ -968,11 +1022,12 @@ BodyPose GameSession::selfPose() {
     }
     pose.ageTicks = playerAgeTicks_ + partialTick_;
     pose.parts = services_.options.modelParts;
-    wearOwnSkin(pose);
+    if (seat_ != 0) pose.skin = 5;  // (ponytail: one of the default skins; the arm in their own view is the first player's)
+    else wearOwnSkin(pose);
     pose.swimAmount = swimAmountOld_ + (swimAmount_ - swimAmountOld_) * t;
     pose.visuallySwimming = player_.isVisuallySwimming();
     if (player_.fallFlying) poseGliding(pose, static_cast<float>(player_.fallFlyTicks) + t, player_.yaw, player_.pitch, player_.vx, player_.vy, player_.vz);
-    pose.cape = capeFor(localCapeHash_);
+    pose.cape = seat_ == 0 ? capeFor(localCapeHash_) : nullptr;
     if (pose.cape != nullptr) {
         const float flown = static_cast<float>(player_.fallFlyTicks) + t;
         const CapeAngles angles = capeAngles(cloak_, t, player_.xo, player_.x, player_.yo, player_.y, player_.zo, player_.z, bodyYawOld_, bodyYaw_, player_.fallFlying ? std::clamp(flown * flown / 100.0f, 0.0f, 1.0f) : 0.0f);
@@ -1068,10 +1123,6 @@ std::vector<std::string> GameSession::debugLines() const {
     lines.push_back(format("Time: %lld (day %lld), moon phase %d", dayTime_ % daycycle::kTicksPerDay, dayTime_ / daycycle::kTicksPerDay, daycycle::moonPhase(dayTime_)));
     lines.push_back(format("RAM: %.0f MB  block data %.1f MB", megabytes(processWorkingSetBytes()), megabytes(s.levelBytes)));
     lines.push_back(format("GPU: meshes %.1f MB, textures %.2f MB", megabytes(s.meshBytes), megabytes(s.textureBytes)));
-    if (services_.options.lodsEnabled && renderer_.lodStats().tilesLoaded + renderer_.lodStats().tilesBuilding > 0) {
-        const LodStats lod = renderer_.lodStats();
-        lines.push_back(format("LODs: %d tiles drawn of %d (%d building), %d levels, %.1f MB", lod.tilesDrawn, lod.tilesLoaded, lod.tilesBuilding, lod.levels, lod.megabytes));
-    }
     lines.push_back(format("Chunk cache: %zu chunks, %.1f MB", s.cachedChunks, megabytes(s.cacheBytes)));
     (void)eye;
     return lines;
@@ -1167,7 +1218,7 @@ void GameSession::renderLoading(GuiGraphics& g, int guiWidth, int guiHeight, flo
     renderMenuBackground(g, services_.panorama, services_.options, guiWidth, guiHeight, deltaTicks);
     if (consoleStyle) {
         drawConsoleLoading(g, guiWidth, guiHeight, "Initializing world",
-                           loadingNote.empty() ? services_.language.get("multiplayer.downloadingTerrain") : loadingNote, smoothedProgress_);
+                           loadingNote.empty() ? std::string("Building terrain") : loadingNote, opening_ ? kPrepareShare + (1.0f - kPrepareShare) * smoothedProgress_ : smoothedProgress_);
         return;
     }
 
@@ -1274,6 +1325,17 @@ void GameSession::renderToasts(GuiGraphics& g, int guiWidth, double nowMillis) {
 }
 
 void GameSession::renderHud(GuiGraphics& g, int guiWidth, int guiHeight, bool chatFocused) {
+    const Seated first(*this, 0);
+    if (!joined_ || !ready_) return drawHud(g, guiWidth, guiHeight, chatFocused);
+    for (int half = 0; half < 2; ++half) {
+        const Seated player(*this, half);
+        g.beginHalf(half);
+        drawHud(g, g.guiWidth(), g.guiHeight(), chatFocused && half == 0);
+        g.endHalf();
+    }
+}
+
+void GameSession::drawHud(GuiGraphics& g, int guiWidth, int guiHeight, bool chatFocused) {
     chatFocused = chatFocused || chatOpen;
     const bool onlyChat = consoleStyle && (chatFocused || sleeping());  // (LCE puts the rest of the HUD away while one types, and in bed)
     renderEffects(g, guiWidth);
@@ -1317,7 +1379,7 @@ void GameSession::renderHud(GuiGraphics& g, int guiWidth, int guiHeight, bool ch
         drawNameTags(g, screenWidth, screenHeight, camera());
     }
     g.endWholeScreen();
-    if (consoleStyle && services_.options.controlHints && !hudHidden_ && !secondScreen.menu && !onlyChat) {  // LCE: what the buttons do, under the hotbar
+    if (consoleStyle && services_.options.controlHints && !hudHidden_ && !secondScreen.menu && !onlyChat && !joined_) {  // LCE: what the buttons do, under the hotbar
         refreshHints();
         drawConsolePrompts(g, hints_, guiWidth, guiHeight, controlSettings.scheme == ControlScheme::Classic);
         guiHeight -= kConsolePromptRow;
@@ -1350,6 +1412,15 @@ void GameSession::renderHud(GuiGraphics& g, int guiWidth, int guiHeight, bool ch
         g.popPose();
         if (info_.gameType == 3) drawSpectatorMenu(g, guiWidth, guiHeight);
     }
+    if (seat_ != 0) {  // (the rest is said once, on the first player's half)
+        if (dead_) {
+            const std::string says = services_.language.get("deathScreen.title"), again = services_.language.get("deathScreen.respawn") + ": " + services_.language.get("key.jump");
+            g.text(says, static_cast<float>((guiWidth - g.textWidth(says)) / 2), static_cast<float>(guiHeight / 2 - 34), 0xFFFF5555u);
+            g.text(again, static_cast<float>((guiWidth - g.textWidth(again)) / 2), static_cast<float>(guiHeight / 2 - 18), 0xFFFFFFFFu);
+        }
+        return;
+    }
+    if (other_ && !joined_ && secondPad.present && !hudHidden_) g.text(std::string(kSecondName) + ": press + to join", 52.0f, 6.0f, 0xFFFFFFFFu);
     drawPlayerList(g, guiWidth);
 
     if (showDebug_) drawDebugScreen(g, guiWidth);

@@ -57,17 +57,17 @@ private:
     std::vector<std::function<void()>> sync_;  // each row, brought in line with its option
 };
 
-// The console look's Game Options page (LCE's): how the game plays, then the pages that have no place of their own in its menus.
-class ConsoleGameOptionsScreen : public GameOptionsScreen {
+// The console look's Effects page: what moves, bends or flashes the picture, and how strongly.
+class ConsoleEffectsScreen : public GameOptionsScreen {
 public:
-    ConsoleGameOptionsScreen(ScreenNavigator& navigator, ScreenServices& services)
-        : GameOptionsScreen(navigator, services, "Game Options") {}
+    ConsoleEffectsScreen(ScreenNavigator& navigator, ScreenServices& services)
+        : GameOptionsScreen(navigator, services, "Effects") {}
 
 protected:
     void addOptions() override;
 };
 
-// The console look's User Interface page: the screen, the HUD's text and marks, and how strong the effects over the picture are.
+// The console look's User Interface page: the screen, the HUD, its text and the menus.
 class ConsoleInterfaceScreen : public GameOptionsScreen {
 public:
     ConsoleInterfaceScreen(ScreenNavigator& navigator, ScreenServices& services)

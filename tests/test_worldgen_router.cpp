@@ -512,6 +512,66 @@ void testRouter(const std::filesystem::path& worldgen) {
         }
     }
 
+    // The other shapes data packs write (tall worlds, cells of two heights, a lerp of two terrains, noises at every block beside them, what is the same all the way up a column),
+    // and whole columns of functions moved differently at every height: the plain way's numbers.
+    {
+        const auto noise = [](const char* name, double xz, double y, const std::string& more = {}) {
+            return "{\"type\":\"minecraft:noise\",\"noise\":\"minecraft:" + std::string(name) + "\",\"xz_scale\":" + std::to_string(xz) + ",\"y_scale\":" + std::to_string(y) + more + "}";
+        };
+        const auto two = [](const char* type, const std::string& l, const std::string& r) { return std::string("{\"type\":\"minecraft:") + type + "\",\"left\":" + l + ",\"right\":" + r + "}"; };
+        const auto one = [](const char* type, const std::string& in) { return std::string("{\"type\":\"minecraft:") + type + "\",\"input\":" + in + "}"; };
+        const auto cell = [](int height, const std::string& in) { return "{\"type\":\"minecraft:interpolated\",\"cell_size_xz\":4,\"cell_size_y\":" + std::to_string(height) + ",\"input\":" + in + "}"; };
+        const std::string down = R"({"type":"minecraft:gradient","axis":"y","from_coordinate":-64,"to_coordinate":360,"from_value":1.5,"to_value":-1.5})";
+        const std::string low = cell(8, two("add", down, noise("cave_cheese", 1, 0.6))), high = cell(4, two("sub", noise("gravel", 0.6, 0.8), one("abs", down)));
+        const std::string terrain = std::string("{\"type\":\"minecraft:lerp\",\"alpha\":") + R"({"type":"minecraft:clamp","min":0,"max":1,"input":)" + two("mul", noise("continentalness", 0.5, 0), "2") + "},\"first\":" + low + ",\"second\":" + high + "}";
+        const std::string shape = two("max", one("half_negative", one("cube", terrain)), two("sub", noise("pillar", 2.1, 0.4), "0.9"));
+        const std::string moved = noise("temperature", 0.25, 0.3, ",\"shift_x\":" + noise("ridge", 0.2, 0.5) + ",\"shift_y\":0,\"shift_z\":\"minecraft:shift_z\"");
+        const std::string flat = noise("vegetation", 0.25, 0.25, R"(,"shift_x":"minecraft:shift_x","shift_y":0,"shift_z":"minecraft:shift_z")");
+        const std::string spline = R"({"type":"minecraft:spline","spline":{"coordinate":)" + flat + R"(,"points":[{"location":-0.4,"value":-1.0,"derivative":0.2},{"location":0.0,"value":{"coordinate":)" + moved +
+                                   R"(,"points":[{"location":-0.2,"value":0.1,"derivative":0.0},{"location":0.3,"value":0.9,"derivative":-0.5}]},"derivative":0.4},{"location":0.5,"value":1.0,"derivative":0.0}]}})";
+        DensityGraphBuilder builder(std::make_shared<RandomState>(777, worldgen));
+        std::vector<int> ids;
+        for (const std::string& text : {shape, moved, flat, spline, down, noise("continentalness", 0.5, 0)}) {
+            JsonValue json;
+            std::string error;
+            CHECK(parseJson(text, json, error));
+            ids.push_back(builder.addJson(json));
+            CHECK(ids.back() >= 0);
+        }
+        const auto graph = builder.build();
+        CHECK(graph != nullptr);
+        if (graph != nullptr) {
+            int wrong = 0;
+            const DensityFunction f = graph->function(ids[0]);
+            for (int n = 0; n < 10; ++n) {
+                DensityVolume v;
+                v.sizeX = 16, v.sizeY = n % 3 == 0 ? 384 : n % 3 == 1 ? 256 : 128, v.sizeZ = 16, v.minX = (n * n * 131 - 4000) * 16, v.minY = n % 3 == 0 ? -64 : 0, v.minZ = (n % 2 ? n : n * -977) * 16;
+                std::vector<float> plain(v.size()), some(v.size());
+                f.fillVolumePlainly(v, plain.data());
+                f.fillVolume(v, some.data());
+                for (std::size_t i = 0; i < plain.size(); ++i) wrong += bitsOf(some[i]) != bitsOf(plain[i]) ? 1 : 0;
+                const DensityWant want{20 + n * 9, true, n * 10, n * 10 + 7, nullptr};
+                f.fillVolume(v, some.data(), want);
+                for (std::size_t i = 0; i < plain.size(); ++i) {
+                    const int y = static_cast<int>(i % static_cast<std::size_t>(v.sizeY)) + v.minY;
+                    const bool number = (y >= want.exactFrom && y <= want.exactTo) || (plain[i] <= 0.0f && y < want.emptyFrom);
+                    wrong += bitsOf(some[i]) == bitsOf(plain[i]) || (!number && (some[i] > 0.0f) == (plain[i] > 0.0f)) ? 0 : 1;
+                }
+            }
+            checkInt("a pack's terrain: wrong blocks", wrong, 0);
+            std::vector<DensityFunction> functions;
+            for (std::size_t i = 1; i < ids.size(); ++i) functions.push_back(graph->function(ids[i]));
+            std::vector<float> column(functions.size() * 96);
+            wrong = 0;
+            for (int n = 0; n < 60; ++n) {
+                const int x = (n * n * 13 - 9000) * 4, z = n % 5 * 4 - 8, bottom = n % 2 ? -64 : 0;
+                graph->sampleColumn(functions.data(), static_cast<int>(functions.size()), x, z, bottom, 4, 96, column.data());
+                for (std::size_t i = 0; i < column.size(); ++i) wrong += bitsOf(column[i]) != bitsOf(functions[i / 96].compute(x, bottom + 4 * static_cast<int>(i % 96), z)) ? 1 : 0;
+            }
+            checkInt("whole columns: wrong values", wrong, 0);
+        }
+    }
+
     // Many threads share one router: same checksums, no interference.
     {
         std::atomic<int> bad{0};

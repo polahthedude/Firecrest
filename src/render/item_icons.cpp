@@ -777,8 +777,12 @@ bool ItemIcons::baked(const std::string& key, Image* out) {
     // the menus' own pictures (lce:icon_*) are no items.
     std::shared_ptr<IconFile> file;
     if (usePackIcons_ && !key.starts_with("lce:")) {
-        file = packIcons();
-    } else {
+        const std::shared_ptr<const PackPictures> packs = packIcons();
+        if (!packs) return false;
+        file = packs->file(key);
+        if (!file && !packs->restAsGame) return false;
+    }
+    if (!file) {
         readBakedIndex();
         file = shipped_;
     }
@@ -991,7 +995,7 @@ void ItemIcons::setScale(int guiScale) {
 }
 
 void ItemIcons::reload() {
-    if (PriorityPool* reader = models_.cardReader()) reader->waitIdle();  // (a held item's model being made reads what goes here)
+    models_.waitForReader();  // (a held item's model being made reads what goes here)
     {
         const std::lock_guard<std::mutex> lock(renderMutex_);
         resolved_.clear();

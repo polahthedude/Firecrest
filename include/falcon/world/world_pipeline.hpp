@@ -144,12 +144,8 @@ public:
                        std::string& error) const;
     bool placeStarted(const StructureStart& start, const std::shared_ptr<const StructureStart>& stepped, const ChunkReader& read, std::vector<DecorationRegion::Write>& out, std::string& error) const;
 
-    // The far terrain's (render/far_terrain.hpp). A chunk's ground as OverworldGenerator::surfaceHeights gives it, with the structures' terrain adaptation the chunk will
-    // have (a village's flattened ground).
-    void lodHeights(int chunkX, int chunkZ, std::array<std::int16_t, 256>& heights, std::array<std::int16_t, 256>* layerBottom, std::array<std::int16_t, 256>* under) const;
-    // The blocks (not air) of the structures that reach the chunk, placed as the chunk places them but over empty ground at `surface` (the y above the top block, index
-    // x + 16 * z), to `block`. ponytail: what a piece reads of the ground (a template's processors, features) sees air.
-    void lodStructureBlocks(int chunkX, int chunkZ, const std::array<std::int16_t, 256>& surface, const std::function<void(int, int, int, Block)>& block) const;
+    // The y of a chunk's ground (index x + 16 * z), without making the chunk: OverworldGenerator::surfaceHeights with the structures' terrain adaptation it will have.
+    void groundHeights(int chunkX, int chunkZ, std::array<std::int16_t, 256>& heights) const;
 
     struct Impl;
 

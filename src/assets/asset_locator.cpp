@@ -1,4 +1,6 @@
 #include "falcon/assets/asset_locator.hpp"
+#include "falcon/assets/file_bundle.hpp"
+#include "falcon/util/log.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -33,9 +35,8 @@ std::string describe(const fs::path& p) { return p.generic_string(); }
 }  // namespace
 
 bool isValidAssetRoot(const fs::path& root) {
-    std::error_code ec;
     return std::ranges::all_of(kRequiredFiles, [&](const char* rel) {
-        return fs::is_regular_file(root / rel, ec);
+        return bundle::isFile(root / rel);
     });
 }
 
@@ -43,7 +44,8 @@ AssetSearchResult locateAssets(const std::optional<fs::path>& explicitDir) {
     AssetSearchResult result;
 
     const auto tryAuthoritative = [&](const fs::path& dir, const std::string& source) {
-        const fs::path root = normalizeRoot(dir);
+        const fs::path root = normalizeRoot(dir), data = root.parent_path();
+        if (bundle::mount(data / "files.fcb", data)) log::line("the game's small files: from files.fcb\n");
         if (isValidAssetRoot(root)) {
             result.location = AssetLocation{root, source};
         } else {

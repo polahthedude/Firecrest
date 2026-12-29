@@ -130,18 +130,6 @@ Decorator::Decorator(const worldgen::OverworldGenerator& generator, const BlockR
     }
 }
 
-worldgen::LodTrees Decorator::treeFacts(worldgen::BiomeId biome) const {
-    worldgen::LodTrees out;
-    if (biome >= profiles_.size()) return out;
-    const Profile& p = profiles_[biome];
-    out.kind = p.trees[0] == Tree::Poplar ? static_cast<int>(Tree::Oak) : static_cast<int>(p.trees[0]);  // (the far levels of detail know the 7 kinds)
-    if (out.kind == 0) return out;
-    out.perChunk = p.treesPerChunk;
-    static constexpr int kHeights[8] = {0, 6, 6, 8, 6, 11, 6, 7};  // by kind: the middle of what placeTree makes
-    out.height = kHeights[out.kind];
-    return out;
-}
-
 // What each biome grows. The tree counts and the patch counts follow the game's own placed features: grass comes in a
 // few patches a chunk, while flowers and tall grass sit behind a rarity filter (1 in 32 chunks for plains and forest),
 // so most chunks have none and the ones that do have a clump.
@@ -316,28 +304,9 @@ Decorator::Tree Decorator::treeChoice(int wx, int wz, double u, int ground, worl
     return profile.trees[(h >> 40) % 3];
 }
 
-void Decorator::treeBlocks(int x0, int z0, int size, const std::function<int(int, int)>& groundAt, const std::function<void(int, int, int, bool, int)>& block) const {
-    std::vector<Edit> none;
-    for (int wz = z0 - 4; wz < z0 + size + 4; ++wz) {  // (4: an acacia's bend and canopy)
-        for (int wx = x0 - 4; wx < x0 + size + 4; ++wx) {
-            const double u = treeCandidate(wx, wz);
-            if (u < 0.0) continue;
-            int ground = groundAt(wx, wz);
-            if (ground == std::numeric_limits<int>::min()) ground = generator_.surfaceHeightAt(wx, wz);
-            std::uint64_t h = 0;
-            const Tree kind = treeChoice(wx, wz, u, ground, generator_.biomeAt(wx, ground, wz), h);
-            if (kind != Tree::None) placeTree(none, kind, 0, 0, wx, ground, wz, h, &block);
-        }
-    }
-}
-
-Decorator::Tree Decorator::placeTree(std::vector<Edit>& edits, Tree kind, int chunkX, int chunkZ, int wx, int groundY, int wz, std::uint64_t h,
-                                     const std::function<void(int, int, int, bool, int)>* sink) const {
+Decorator::Tree Decorator::placeTree(std::vector<Edit>& edits, Tree kind, int chunkX, int chunkZ, int wx, int groundY, int wz, std::uint64_t h) const {
     const int x0 = chunkX * 16, z0 = chunkZ * 16;
-    // (the kind as the far terrain counts them: a poplar's leaves as an oak's)
-    const int lodKind = kind == Tree::Poplar ? static_cast<int>(Tree::Oak) : static_cast<int>(kind);
     const auto put = [&](int x, int y, int z, Block block, bool onlyIfAir) {
-        if (sink != nullptr) return (*sink)(x, y, z, onlyIfAir, lodKind);
         if (x < x0 || x >= x0 + 16 || z < z0 || z >= z0 + 16 || y < kMinY || y >= kMaxY) return;  // the neighbour chunk draws its own part
         edits.push_back({static_cast<std::uint8_t>(x - x0), static_cast<std::uint8_t>(z - z0), static_cast<std::int16_t>(y), block, onlyIfAir});
     };
@@ -351,7 +320,7 @@ Decorator::Tree Decorator::placeTree(std::vector<Edit>& edits, Tree kind, int ch
         // trees_dappled_forest's weights: red poplar 200, orange 240, yellow 90, spruce 27, fallen poplar 120 (not made here: none).
         const int pick = rnd(677);
         if (pick >= 557) return Tree::None;
-        if (pick >= 530) return placeTree(edits, Tree::Spruce, chunkX, chunkZ, wx, groundY, wz, mix64(h), sink);
+        if (pick >= 530) return placeTree(edits, Tree::Spruce, chunkX, chunkZ, wx, groundY, wz, mix64(h));
         log = b_.poplarLog;
         leaves = pick < 200 ? b_.redPoplarLeaves : pick < 440 ? b_.orangePoplarLeaves : b_.yellowPoplarLeaves;
     }
@@ -825,41 +794,6 @@ void Decorator::plantTries(int ncx, int ncz, worldgen::BiomeId midBiome, int x0,
             }
         }
     }
-}
-
-void Decorator::plantBlocks(int x0, int z0, int size, const std::function<std::pair<int, worldgen::LodGround>(int, int)>& groundAt,
-                            const std::function<void(int, int, int, Block)>& block) const {
-    using worldgen::LodGround;
-    const auto height = [&](int x, int z) { return groundAt(x, z).first; };
-    const auto biomeAt = [&](int x, int y, int z) { return generator_.biomeAt(x, y, z); };
-    // ponytail: the ground's top block is guessed from what the far terrain knows of it (grass, sand, ...): podzol, moss and coarse dirt count as grass, and the
-    // block over it as air (a plant under a tree's leaves is kept).
-    const auto groundOf = [&](int x, int z, int surface) {
-        const LodGround kind = groundAt(x, z).second;
-        Ground g;
-        g.solid = kind != LodGround::Water;
-        g.airAbove = kind != LodGround::Snow;  // (a snow layer lies there)
-        g.dirt = kind == LodGround::Grass || kind == LodGround::Mycelium;
-        g.grass = kind == LodGround::Grass;
-        g.sandy = kind == LodGround::Sand;
-        g.dryGround = g.dirt || kind == LodGround::Terracotta;
-        g.opaque = g.solid;
-        for (const auto& [dx, dz] : {std::pair{1, 0}, std::pair{-1, 0}, std::pair{0, 1}, std::pair{0, -1}}) {
-            const auto [h, k] = groundAt(x + dx, z + dz);
-            g.waterBeside = g.waterBeside || (k == LodGround::Water && h >= surface);
-            g.solidBeside = g.solidBeside || h > surface;
-        }
-        return g;
-    };
-    const auto floorDiv = [](int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); };
-    std::vector<std::array<int, 2>> cactusColumns;
-    for (int ncz = floorDiv(z0 - 8, 16); ncz <= floorDiv(z0 + size + 7, 16); ++ncz)
-        for (int ncx = floorDiv(x0 - 8, 16); ncx <= floorDiv(x0 + size + 7, 16); ++ncx) {
-            // ponytail: every chunk's patch count from its own middle, as the chunk itself counts them (a neighbour asks the generator at another spot: a patch near a
-            // biome's edge may differ there)
-            const worldgen::BiomeId midBiome = generator_.biomeAt(ncx * 16 + 4, height(ncx * 16 + 8, ncz * 16 + 8), ncz * 16 + 4);
-            plantTries(ncx, ncz, midBiome, x0, z0, x0 + size, z0 + size, height, biomeAt, groundOf, cactusColumns, block);
-        }
 }
 
 }  // namespace falcon

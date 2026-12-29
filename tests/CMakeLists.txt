@@ -34,14 +34,9 @@ add_test(NAME falcon_item_tests COMMAND falcon_item_tests)
 
 # Digging, loot, falling blocks, fire, TNT, redstone and the command tree, on the game's own data.
 add_executable(falcon_world_tests EXCLUDE_FROM_ALL test_world_rules.cpp)
-target_sources(falcon_world_tests PRIVATE test_world_frames.cpp test_world_portals.cpp test_world_structures.cpp redstone_script.cpp)
+target_sources(falcon_world_tests PRIVATE test_world_frames.cpp test_world_game.cpp test_world_portals.cpp test_world_structures.cpp redstone_script.cpp)
 target_link_libraries(falcon_world_tests PRIVATE falcon::core falcon_warnings)
 add_test(NAME falcon_world_tests COMMAND falcon_world_tests)
-
-# The levels of detail: how the columns of a tile are meshed (no graphics card needed).
-add_executable(falcon_lod_tests EXCLUDE_FROM_ALL test_lod.cpp)
-target_link_libraries(falcon_lod_tests PRIVATE falcon::core falcon_warnings)
-add_test(NAME falcon_lod_tests COMMAND falcon_lod_tests)
 
 # The client log and the crash report (util/log.hpp).
 add_executable(falcon_log_tests EXCLUDE_FROM_ALL test_log.cpp)
@@ -94,7 +89,7 @@ add_test(NAME falcon_net_tests COMMAND falcon_net_tests)
 
 add_custom_target(check
     COMMAND "${CMAKE_CTEST_COMMAND}" --output-on-failure
-    DEPENDS falcon_tests falcon_worldgen_tests falcon_worldgen_chunk_tests falcon_item_tests falcon_world_tests falcon_net_tests falcon_lod_tests falcon_advancement_tests falcon_log_tests falcon_logic_tests
+    DEPENDS falcon_tests falcon_worldgen_tests falcon_worldgen_chunk_tests falcon_item_tests falcon_world_tests falcon_net_tests falcon_advancement_tests falcon_log_tests falcon_logic_tests
     WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
     COMMENT "Running the unit tests"
     USES_TERMINAL
@@ -121,6 +116,8 @@ add_executable(falcon_bake_wii EXCLUDE_FROM_ALL ../ports/wii/tools/bake_wii.cpp)
 target_link_libraries(falcon_bake_wii PRIVATE falcon::core falcon_warnings)
 add_executable(falcon_bake_icons EXCLUDE_FROM_ALL ../ports/wii/tools/bake_icons.cpp ../ports/wii/tools/icon_baker.cpp)  # (the item icons the Wii port reads instead of drawing: ports/wii)
 target_link_libraries(falcon_bake_icons PRIVATE falcon::core falcon_warnings)
+add_executable(falcon_pack_files EXCLUDE_FROM_ALL ../ports/wii/tools/pack_files.cpp)  # (the game's small files in one, for the consoles: ports/wii)
+target_link_libraries(falcon_pack_files PRIVATE falcon::core falcon_warnings)
 add_executable(falcon_make_animations EXCLUDE_FROM_ALL ../tools/make_animations.cpp ../tools/animation_reader.cpp)  # (the mobs' animations, from the game's .jar)
 target_link_libraries(falcon_make_animations PRIVATE falcon::core falcon_warnings)
 add_executable(falcon_bench_chunks EXCLUDE_FROM_ALL ../tools/bench_chunks.cpp)
@@ -135,3 +132,6 @@ target_link_libraries(falcon_dim_probe PRIVATE falcon::core falcon_warnings)
 # Worlds to and from the game: what each step needs and weighs (docs/world-exchange.md)
 add_executable(falcon_world_exchange EXCLUDE_FROM_ALL ../tools/world_exchange.cpp)
 target_link_libraries(falcon_world_exchange PRIVATE falcon::core falcon_warnings)
+# What becomes of an older version's blocks, items and mobs, to lay beside the game's own upgrade: tools/upgrade_probe.cpp
+add_executable(falcon_upgrade_probe EXCLUDE_FROM_ALL ../tools/upgrade_probe.cpp)
+target_link_libraries(falcon_upgrade_probe PRIVATE falcon::core falcon_warnings)

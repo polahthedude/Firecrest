@@ -201,7 +201,11 @@ void MaterialSystem::buildSurface(Workspace& ws, const SurfaceTarget& t) const {
     }
     Workspace::Impl& w = *ws.impl_;
     std::fill(w.condStamp.begin(), w.condStamp.end(), 0u);
-    for (auto& b : w.blockNoises) b.stamp = 0;  // (the columns are counted from 1 in each chunk)
+    for (std::size_t i = 0; i < m.conds.size(); ++i) {
+        if (m.conds[i].kind != CondKind::NoiseThreshold || !m.conds[i].flagA || m.conds[i].child >= 0) continue;
+        w.blockNoises[i].stamp = 0;  // (the columns are counted from 1 in each chunk)
+        w.blockNoises[i].boxes.assign(16 * static_cast<std::size_t>((m.height + kLayer - 1) / kLayer), {std::numeric_limits<float>::quiet_NaN(), 0.0f});
+    }
     for (std::size_t i = 0; i < m.conds.size(); ++i) {
         if (m.conds[i].kind == CondKind::Biome) w.condPossible[i] = t.biomes->mayContain(m.conds[i].biomes) ? 1 : 0;
     }
@@ -216,14 +220,18 @@ void MaterialSystem::buildSurface(Workspace& ws, const SurfaceTarget& t) const {
         }
         w.deepFor = w.condPossible;
         m.findLive(w);
+        // A block the loop below would treat as ground that is left as it is laid: no air, nor dirt, which may be laid again under a carved top.
+        const auto plainGround = [&](Block b) { return b != kNone && !m.facts->isAir(b) && !m.facts->isFluid(b) && m.blocks->state(b).block != m.dirtType; };
         for (DeepZone* const zone : {&w.deep, &w.buried}) {
             zone->layers.assign(static_cast<std::size_t>(m.height / kLayer), DeepLayer{});
             for (std::size_t i = 0; i < zone->layers.size(); ++i) {
                 const DeepRule* const first = &zone->at[i * static_cast<std::size_t>(kLayer)];
-                // (a block the loop below would treat as ground that is left as it is laid: no air, nor dirt, which may be laid again under a carved top)
                 bool same = first->known && first->block != kNone && !m.facts->isAir(first->block) && m.blocks->state(first->block).block != m.dirtType;
                 for (int k = 1; k < kLayer; ++k) same = same && first[k] == *first;
-                for (int k = 0; k < first->count; ++k) same = same && first->steps[static_cast<std::size_t>(k)].vein >= 0;
+                for (int k = 0; k < first->count; ++k) {
+                    const DeepStep& step = first->steps[static_cast<std::size_t>(k)];
+                    same = same && (step.vein >= 0 || (m.conds[static_cast<std::size_t>(step.gate)].kind == CondKind::NoiseThreshold && plainGround(step.block)));
+                }
                 zone->layers[i] = {same, *first};
             }
         }
@@ -333,14 +341,32 @@ void MaterialSystem::buildSurface(Workspace& ws, const SurfaceTarget& t) const {
                             while (bottom > lowest && col[bottom - 1 - m.minY] == bs) --bottom;
                         }
                         bool plain = bottom <= y;
+                        std::array<const DeepStep*, std::tuple_size_v<decltype(DeepRule::steps)>> asked;
+                        std::size_t askedCount = 0;
                         for (int i = 0; i < layer.rule.count && plain; ++i) {
-                            const auto slot = static_cast<std::size_t>(m.veins[static_cast<std::size_t>(layer.rule.steps[static_cast<std::size_t>(i)].vein)].densitySlot);
+                            const DeepStep& step = layer.rule.steps[static_cast<std::size_t>(i)];
+                            if (step.vein < 0) {  // (a noise: nowhere in the box what lays its block, or to be asked at each block)
+                                if (m.inBox(step.gate, c, y) != (step.when ? -1 : 1)) asked[askedCount++] = &step;
+                                continue;
+                            }
+                            const auto slot = static_cast<std::size_t>(m.veins[static_cast<std::size_t>(step.vein)].densitySlot);
                             const DensityCells& cells = m.volumeOf(slot, w, t);
                             plain = (1 << cells.shiftY) >= kLayer && Impl::noVein(cells, lx, y - m.volumeSlots[slot].base, lz);
                         }
                         for (int yy = bottom; anyCut && yy <= y && plain; ++yy) plain = !cut(yy);
                         if (plain) {
-                            if (layer.rule.block != bs) std::fill(t.blocks + columnAt + static_cast<std::size_t>(bottom - m.minY), t.blocks + columnAt + static_cast<std::size_t>(y + 1 - m.minY), layer.rule.block);
+                            for (int yy = bottom; askedCount != 0 && yy <= y; ++yy) {
+                                c.y = yy;
+                                c.blockStamp = ++blockStamp;
+                                Block laid = layer.rule.block;
+                                for (std::size_t i = 0; i < askedCount; ++i) {
+                                    if (m.test(asked[i]->gate, c) != asked[i]->when) continue;
+                                    laid = asked[i]->block;
+                                    break;
+                                }
+                                t.blocks[columnAt + static_cast<std::size_t>(yy - m.minY)] = laid;
+                            }
+                            if (askedCount == 0 && layer.rule.block != bs) std::fill(t.blocks + columnAt + static_cast<std::size_t>(bottom - m.minY), t.blocks + columnAt + static_cast<std::size_t>(y + 1 - m.minY), layer.rule.block);
                             stoneDepthAbove += y + 1 - bottom;
                             exposed = false;
                             y = bottom;
@@ -351,6 +377,7 @@ void MaterialSystem::buildSurface(Workspace& ws, const SurfaceTarget& t) const {
                 ++stoneDepthAbove;
                 const auto byHeight = [&](const DeepRule& deep) {
                     c.y = y;
+                    c.blockStamp = ++blockStamp;
                     Block r = kNone;
                     for (int i = 0; i < deep.count && r == kNone; ++i) {
                         const DeepStep& step = deep.steps[static_cast<std::size_t>(i)];

@@ -1,4 +1,6 @@
 #include "falcon/game/remote_container_screen.hpp"
+
+#include "falcon/ui/menu_colors.hpp"
 #include "falcon/render/block_entity_quads.hpp"
 
 #include "falcon/game/game_session.hpp"
@@ -165,8 +167,9 @@ void RemoteContainerScreen::drawStripPanel(GuiGraphics& g) {
     // The arrow of the furnace's picture, drawn here in the light grey of trade_arrow: the picture's own stands on a patch of the panel's grey, which
     // showed in the well's darker one (Ty, 2026-12-25).
     const int ax = leftPos_ + 54, ay = topPos_ + 90;
-    g.fill(ax + 1, ay + 7, ax + 15, ay + 10, 0xFFC6C6C6u);
-    for (int c = 0; c < 8; ++c) g.fill(ax + 15 + c, ay + 1 + c, ax + 16 + c, ay + 16 - c, 0xFFC6C6C6u);
+    const std::uint32_t arrow = menuColors.pack ? menuColors.light : 0xFFC6C6C6u;
+    g.fill(ax + 1, ay + 7, ax + 15, ay + 10, arrow);
+    for (int c = 0; c < 8; ++c) g.fill(ax + 15 + c, ay + 1 + c, ax + 16 + c, ay + 16 - c, arrow);
     for (int i = std::max(0, stripSize() - scrollOff_); i < 10; ++i) consoleSlot(g, stripCell(i).x, stripCell(i).y, 24);  // (the cells left over)
     if (scrollOff_ > 0) consoleArrow(g, leftPos_ + 6, topPos_ + 27, ArrowWay::Left);
     if (scrollOff_ + 10 < stripSize()) consoleArrow(g, leftPos_ + imageWidth_ - 11, topPos_ + 27, ArrowWay::Right);
@@ -229,7 +232,7 @@ void RemoteContainerScreen::drawCutGround(GuiGraphics& g) {
 void RemoteContainerScreen::drawConsoleCutBar(GuiGraphics& g, bool scrolls) {
     const int x = leftPos_ + 118, y = cutBarTop() - 1;
     if (filling()) return consoleWideBar(g, x, y, 13, 50, y + static_cast<int>(cutScroll_ * 34.0f), scrolls ? 16 : 50);
-    g.fill(x, y, x + 14, y + 58, 0xFFC6C6C6u);  // (the panel's grey)
+    g.fill(x, y, x + 14, y + 58, menuColors.panel);  // (the panel's grey)
     consoleScrollbar(g, x + 3, y - kConsoleScrollArrow, 58 + 2 * kConsoleScrollArrow, cutScroll_, scrolls);
 }
 

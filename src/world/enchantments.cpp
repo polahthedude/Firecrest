@@ -1,5 +1,6 @@
 // Enchantments: the stack's component, the game's definitions, the enchanting table's picks (docs/horizon-parity-gaps.md, Stage 6).
 #include "falcon/assets/data_packs.hpp"
+#include "falcon/assets/file_bundle.hpp"
 #include "falcon/world/enchantments.hpp"
 
 #include "falcon/world/brewing.hpp"
@@ -219,8 +220,7 @@ bool EnchantmentDef::isPrimary(Item item) const {
 
 std::shared_ptr<const Enchantments> Enchantments::load(const fs::path& dir, std::string& error) {
     const fs::path root = dir / "data" / "minecraft" / "enchantment";
-    std::error_code ec;
-    if (!fs::is_directory(root, ec)) {
+    if (!bundle::isFolder(root)) {
         error = "no enchantments in " + root.string();
         return nullptr;
     }

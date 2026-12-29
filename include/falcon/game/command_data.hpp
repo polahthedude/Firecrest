@@ -9,11 +9,13 @@
 #include <nlohmann/json_fwd.hpp>
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -31,7 +33,9 @@ public:
     [[nodiscard]] const std::vector<std::string>& found() const { return found_; }      // "file/<name>", all of them, in the order they load
     [[nodiscard]] const std::string& description(const std::string& pack) const;        // its pack.mcmeta's, as text
     // The lines of a function ("ns:path"), comments gone and a line that ends in \ joined with the next. Null: no such function.
-    [[nodiscard]] const std::vector<std::string>* function(const std::string& id) const;
+    // Read from its pack when it is first asked for and kept while it is in use: nine packs' functions were 3 MB of the consoles' memory, most never run.
+    using Lines = std::shared_ptr<const std::vector<std::string>>;
+    [[nodiscard]] Lines function(const std::string& id) const;
     // "ns:path" alone, or everything a "#ns:tag" names (tags within tags followed). Empty: nothing by that name.
     [[nodiscard]] std::vector<std::string> named(const std::string& name) const;
     [[nodiscard]] std::vector<std::string> functionNames() const;  // the functions, then the tags with their #
@@ -42,7 +46,12 @@ public:
 private:
     std::vector<std::string> found_, on_;
     std::map<std::string, std::string> about_;
-    std::map<std::string, std::vector<std::string>> functions_, tags_;
+    std::vector<std::string> functions_;  // their ids, sorted
+    std::map<std::string, std::vector<std::string>> tags_;
+    // The functions read: once there is a lot of them, those not asked for in the last ten seconds and more go.
+    mutable std::map<std::string, Lines> now_, before_;
+    mutable std::size_t nowBytes_ = 0;
+    mutable std::chrono::steady_clock::time_point since_{};
     std::vector<std::filesystem::path> paths_;
     datapacks::Set set_;
 };

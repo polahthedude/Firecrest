@@ -24,10 +24,30 @@ json readJson(const fs::path& file) {
     return in ? json::parse(in, nullptr, false) : json(json::value_t::discarded);
 }
 
+// A function's file as its commands.
+DataPacks::Lines linesOf(const std::string& text) {
+    std::vector<std::string> lines;
+    std::istringstream in(text);
+    std::string line, joined;
+    while (std::getline(in, line)) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) line.pop_back();
+        line.erase(0, std::min(line.find_first_not_of(" \t"), line.size()));
+        if (!line.empty() && line.back() == '\\') {
+            joined += line.substr(0, line.size() - 1);
+            continue;
+        }
+        joined += line;
+        if (!joined.empty() && joined[0] != '#') lines.push_back(joined[0] == '/' ? joined.substr(1) : joined);
+        joined.clear();
+    }
+    lines.shrink_to_fit();
+    return std::make_shared<const std::vector<std::string>>(std::move(lines));
+}
+
 }  // namespace
 
 void DataPacks::read(const fs::path& folder, const std::set<std::string>& off, const std::vector<std::string>& order) {
-    found_.clear(), on_.clear(), paths_.clear(), about_.clear(), functions_.clear(), tags_.clear();
+    found_.clear(), on_.clear(), paths_.clear(), about_.clear(), functions_.clear(), tags_.clear(), now_.clear(), before_.clear(), nowBytes_ = 0;
     std::vector<std::pair<std::string, fs::path>> packs;
     for (const fs::path& path : datapacks::discover(folder)) packs.emplace_back("file/" + utf8FromPath(path.filename()), path);
     const auto place = [&](const std::string& p) { return std::find(order.begin(), order.end(), p) - order.begin(); };
@@ -40,23 +60,7 @@ void DataPacks::read(const fs::path& folder, const std::set<std::string>& off, c
         paths_.push_back(path);
     }
     set_ = datapacks::Set(paths_);
-    for (const auto& [id, texts] : set_.files("function", ".mcfunction")) {
-        std::istringstream in(texts.back());
-        std::vector<std::string> lines;
-        std::string line, joined;
-        while (std::getline(in, line)) {
-            while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) line.pop_back();
-            line.erase(0, std::min(line.find_first_not_of(" \t"), line.size()));
-            if (!line.empty() && line.back() == '\\') {
-                joined += line.substr(0, line.size() - 1);
-                continue;
-            }
-            joined += line;
-            if (!joined.empty() && joined[0] != '#') lines.push_back(joined[0] == '/' ? joined.substr(1) : joined);
-            joined.clear();
-        }
-        functions_[id] = std::move(lines);
-    }
+    functions_ = set_.names("function", ".mcfunction");
     for (const auto& [id, texts] : set_.files("tags/function", ".json")) {
         std::vector<std::string>& list = tags_[id];
         for (const std::string& text : texts) {
@@ -77,13 +81,27 @@ const std::string& DataPacks::description(const std::string& pack) const {
     return it != about_.end() ? it->second : none;
 }
 
-const std::vector<std::string>* DataPacks::function(const std::string& id) const {
-    const auto it = functions_.find(full(id));
-    return it != functions_.end() ? &it->second : nullptr;
+DataPacks::Lines DataPacks::function(const std::string& name) const {
+    const std::string id = full(name);
+    if (const auto it = now_.find(id); it != now_.end()) return it->second;
+    if (!std::binary_search(functions_.begin(), functions_.end(), id)) return nullptr;
+    const auto clock = std::chrono::steady_clock::now();
+    if (nowBytes_ > 256 * 1024 && clock - since_ > std::chrono::seconds(10)) before_ = std::move(now_), now_.clear(), nowBytes_ = 0, since_ = clock;
+    Lines kept;
+    if (const auto old = before_.find(id); old != before_.end()) {
+        kept = old->second;
+    } else {
+        const std::size_t colon = id.find(':');
+        const auto text = set_.read(id.substr(0, colon), "function/" + id.substr(colon + 1) + ".mcfunction");
+        if (!text) return nullptr;
+        kept = linesOf(*text);
+    }
+    for (const std::string& line : *kept) nowBytes_ += line.size() + sizeof(line);
+    return now_.emplace(id, std::move(kept)).first->second;
 }
 
 std::vector<std::string> DataPacks::named(const std::string& name) const {
-    if (name.empty() || name[0] != '#') return function(name) != nullptr ? std::vector<std::string>{full(name)} : std::vector<std::string>{};
+    if (name.empty() || name[0] != '#') return std::binary_search(functions_.begin(), functions_.end(), full(name)) ? std::vector<std::string>{full(name)} : std::vector<std::string>{};
     std::vector<std::string> out;
     std::set<std::string> been;
     const std::function<void(const std::string&)> follow = [&](const std::string& tag) {
@@ -92,7 +110,7 @@ std::vector<std::string> DataPacks::named(const std::string& name) const {
         if (it == tags_.end()) return;
         for (const std::string& v : it->second) {
             if (v[0] == '#') follow(v.substr(1));
-            else if (functions_.count(v) != 0 && std::find(out.begin(), out.end(), v) == out.end()) out.push_back(v);
+            else if (std::binary_search(functions_.begin(), functions_.end(), v) && std::find(out.begin(), out.end(), v) == out.end()) out.push_back(v);
         }
     };
     follow(full(name.substr(1)));
@@ -100,8 +118,7 @@ std::vector<std::string> DataPacks::named(const std::string& name) const {
 }
 
 std::vector<std::string> DataPacks::functionNames() const {
-    std::vector<std::string> out;
-    for (const auto& [id, lines] : functions_) out.push_back(id);
+    std::vector<std::string> out = functions_;
     for (const auto& [id, list] : tags_) out.push_back("#" + id);
     return out;
 }

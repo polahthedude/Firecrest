@@ -1538,7 +1538,7 @@ void GameSession::renderRemotePlayers(const std::array<double, 3>& camPos) {
 // name is shown so while the crosshair is on it, or always with CustomNameVisible (Mob.shouldShowName), dressed in its team's colours, and
 // hidden as its team's nametagVisibility says (never, or hideForOtherTeams / hideForOwnTeam against the player's team).
 void GameSession::drawNameTags(GuiGraphics& g, int guiWidth, int guiHeight, const Camera& cam) {
-    const Matrix4f& m = renderer_.viewProjection();
+    const Matrix4f& m = joined_ ? tagView_ : renderer_.viewProjection();
     const auto project = [&](double wx, double wy, double wz, float& sx, float& sy, float& w) {
         const float x = static_cast<float>(wx - cam.x), y = static_cast<float>(wy - cam.y), z = static_cast<float>(wz - cam.z);
         const float cx = m.m[0] * x + m.m[4] * y + m.m[8] * z + m.m[12], cy = m.m[1] * x + m.m[5] * y + m.m[9] * z + m.m[13];
@@ -1563,6 +1563,10 @@ void GameSession::drawNameTags(GuiGraphics& g, int guiWidth, int guiHeight, cons
         drawStyled(g, styled, static_cast<float>(-width / 2), 0.0f, 0xFFFFFF, false);
         g.popPose();
     };
+    if (const Player* p = otherPlayer(); p != nullptr && !p->sneaking && !p->spectator) {
+        const auto at = p->position(partialTick_);
+        if (std::hypot(at[0] - cam.x, at[1] - cam.y, at[2] - cam.z) < 64.0) tag(seat_ == 0 ? kSecondName : services_.playerName, at[0], at[1] + p->eyeHeight() + 0.7, at[2]);
+    }
     if (!remote_) {
         if (!mobSim_) return;
         const auto look = aimLook().forward();

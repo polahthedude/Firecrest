@@ -27,6 +27,12 @@ public:
     // Same, from bytes already in memory (used by tests).
     [[nodiscard]] static std::optional<ZipArchive> fromBytes(std::vector<unsigned char> bytes);
 
+    // While a world is opened a console reads its packs' files 32 KB at a time and keeps this many such pieces, for all zips together:
+    // the files of a folder stand side by side, and the card is slow at finding each. 0: every file is read by itself.
+    static void readAhead(std::size_t pieces);
+    [[nodiscard]] static long readsDone();  // from the card, by all of them
+    [[nodiscard]] static long filesDone();  // read out of them
+
     // Entry names use '/' (a backslash written by some Windows tools is treated as '/').
     [[nodiscard]] bool contains(const std::string& name) const { return find(name) != nullptr; }
     [[nodiscard]] std::optional<std::vector<unsigned char>> read(const std::string& name) const;

@@ -248,6 +248,7 @@ void test_streamed_sound_loop();
 void test_now_playing_toast();
 void test_recipe_toast();
 void test_zip_archive();
+void test_file_bundle();
 void test_data_packs();
 void test_nbt();
 void test_options_file();

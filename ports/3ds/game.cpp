@@ -354,7 +354,8 @@ int main(int argc, char** argv) {
         if (std::find(args.begin(), args.end(), "--data") == args.end()) {
             // (a folder of data, put there by put_on_card.ps1, or the one file)
             hidScanInput();
-            const bool folder = stat(at("data").c_str(), &info) == 0, again = (hidKeysHeld() & KEY_SELECT) != 0 || (argc > 1 && std::string_view(argv[1]) == "take-data");
+            const bool folder = stat(at("data").c_str(), &info) == 0, again = (hidKeysHeld() & KEY_SELECT) != 0 || (argc > 1 && std::string_view(argv[1]) == "take-data") ||
+                                                                                 std::getenv("FALCON_TAKE_DATA") != nullptr;  // (the last: Azahar passes no arguments)
             if ((!folder && stat(at("data.romfs").c_str(), &info) != 0) || again) falcon::n3ds::receiveData();
             aptSetSleepAllowed(!alone);
             const bool oneFile = falcon::n3ds::mountData();

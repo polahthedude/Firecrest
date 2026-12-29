@@ -4,7 +4,7 @@
 //   falcon_worldgen_digest [--size N] [--threads T] [--quick]
 //
 // Each line: a dimension or world type, a seed, a place, and one hash of N x N chunks there (blocks, biomes, heightmaps, the aquifer's fluid updates
-// and the ground heights the LODs ask for). The places are round the origin, at negative coordinates and next to the world's edge. The last lines are finished
+// and the ground heights surfaceHeights gives). The places are round the origin, at negative coordinates and next to the world's edge. The last lines are finished
 // chunks of the game's own path (structures, the density they bend, features).
 #include "falcon/assets/asset_locator.hpp"
 #include "falcon/world/block_registry.hpp"
@@ -95,11 +95,10 @@ int main(int argc, char** argv) {
                     const auto chunk = generator->generate(x, z, extras);
                     std::uint64_t sum = hashChunk(x, z, *chunk) + hashExtras(extras) * 3;
                     if ((x & 3) == 0 && (z & 3) == 0) {
-                        std::array<std::int16_t, 256> tops, bottoms, under;
-                        generator->surfaceHeights(x, z, tops, &bottoms, &under);
+                        std::array<std::int16_t, 256> tops;
+                        generator->surfaceHeights(x, z, tops);
                         Hasher g;
-                        for (const auto* map : {&tops, &bottoms, &under})
-                            for (const std::int16_t y : *map) g.add(static_cast<std::uint16_t>(y));
+                        for (const std::int16_t y : tops) g.add(static_cast<std::uint16_t>(y));
                         sum += g.h * 5;
                     }
                     return sum;

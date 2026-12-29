@@ -5,7 +5,9 @@
 #include "falcon/platform/control_schemes.hpp"
 #include "falcon/render/entity_model.hpp"
 #include "falcon/render/keyframe_animation.hpp"
+#include "falcon/util/replace_file.hpp"
 #include "falcon/world/enchantments.hpp"
+#include "falcon/world/game_export.hpp"
 #include "falcon/world/hanging.hpp"
 #include "falcon/world/nether_decoration.hpp"
 #include "falcon/world/new_world.hpp"
@@ -22,6 +24,8 @@
 #include "falcon/platform/memory.hpp"
 #include "falcon/platform/sampling_profiler.hpp"
 #include "falcon/util/slow_part.hpp"
+#include "falcon/assets/file_bundle.hpp"
+#include "falcon/assets/zip_archive.hpp"
 #include "falcon/util/text_util.hpp"
 #include "falcon/world/recipes.hpp"
 #include "falcon/world/water_fog.hpp"
@@ -86,12 +90,15 @@ std::shared_ptr<const BlockRegistry> loadRegistry(const ScreenServices& services
     return registry;
 }
 
-std::uint64_t gRecipePacks = 0;  // datapacks::revision() the recipes were read at
+std::atomic<std::uint64_t> gRecipePacks{0};  // datapacks::revision() the recipes were read at
 
 // Recipes and enchantments on a thread of their own; read again when the packs in use change.
 void loadRecipes(const std::shared_ptr<const ItemRegistry>& items, const std::filesystem::path& dataDir, const std::filesystem::path& cache) {
     gRecipePacks = datapacks::revision();
-    std::thread([items, dataDir, cache] {
+    std::thread([items, dataDir, cache, revision = gRecipePacks.load()] {
+        static std::mutex one;  // (after those still being read for the title or the world before; what is not wanted any more is not read)
+        const std::lock_guard<std::mutex> lock(one);
+        if (gRecipePacks != revision) return;
         std::string recipeError;
         if (auto recipes = RecipeManager::loadFromGameData(dataDir, cache, *items, recipeError)) {
             installRecipeManager(std::move(recipes));
@@ -224,8 +231,33 @@ void loadGameRegistries(const ScreenServices& services, const ResourceManager& r
     (void)loadItems(services, resources, *registry);
 }
 
+namespace {
+std::atomic<const char*> preparingWhat{""};
+std::atomic<long> preparingFrom{0};  // (files read before it)
+long filesRead() {
+    const bundle::Counts c = bundle::counts();
+    return c.bundled + c.loose + ZipArchive::filesDone();
+}
+}  // namespace
+
+// ponytail: by how many files were read. A world without packs reads about kFiles; one with big packs reads more, so the bar slows towards the end.
+std::pair<float, const char*> GameSession::prepareProgress() {
+    constexpr float kFiles = 6000.0f;
+    return {kPrepareShare * (1.0f - std::exp(-2.0f * static_cast<float>(filesRead() - preparingFrom) / kFiles)), preparingWhat};
+}
+
 GameSession::Prepared GameSession::prepare(const ScreenServices& services, const ResourceManager& resources, const LevelInfo& info) {
     SlowSteps steps;
+    const auto began = std::chrono::steady_clock::now();
+    const bundle::Counts before = bundle::counts();
+    const long zipReads = ZipArchive::readsDone();
+    preparingFrom = filesRead();
+    preparingWhat = "Reading blocks and items";
+    // What reads files over and over does it from memory while the world is opened; that memory is the chunks' afterwards.
+    struct Kept {
+        Kept() { bundle::keep(32), ZipArchive::readAhead(8); }
+        ~Kept() { bundle::keep(2), ZipArchive::readAhead(0); }
+    } kept;
     Prepared p;
     p.registry = loadRegistry(services, resources);
     steps.done("prepare: registry");
@@ -233,6 +265,7 @@ GameSession::Prepared GameSession::prepare(const ScreenServices& services, const
     datapacks::use(resources.dataRoot(), info.remote ? std::vector<std::filesystem::path>{} : worldDataPacks(services.gameDir / "saves" / info.folder));
     (void)loadItems(services, resources, *p.registry);
     steps.done("prepare: items");
+    preparingWhat = "Reading land and structures";
     nextThreadMakesChunks(1);  // (a New 3DS: on the chunk workers' other core)
 #ifdef __wii__
     const auto beside = std::launch::deferred;  // (one core, and no memory for both at once)
@@ -241,7 +274,12 @@ GameSession::Prepared GameSession::prepare(const ScreenServices& services, const
 #endif
     auto rules = std::async(beside, [root = resources.dataRoot(), registry = p.registry] { return readRules(root, *registry); });
     p.overworld = makeOverworld(resources, *p.registry, info, services.gameDir / "falcon_cache", p.pipeline);
+    steps.done("prepare: the generator");
+    preparingWhat = "Reading rules and advancements";
     p.rules = rules.get();
+    const bundle::Counts after = bundle::counts();
+    log::line("the world prepared in %.1f s: %ld files from files.fcb (%ld blocks), %ld from the card, %ld reads of data packs\n",
+              std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count(), after.bundled - before.bundled, after.blocks - before.blocks, after.loose - before.loose, ZipArchive::readsDone() - zipReads);
     return p;
 }
 
@@ -345,13 +383,16 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
                     p.hurtable = survivalBars();
                     return p;
                 };
+                host.eachPlayer = [this](const std::function<void()>& one) { eachPlayer(one); };
                 host.hurtPlayer = [this](float amount) {
                     const int by = mobSim_ == nullptr ? 0 : mobSim_->attacker() != 0 ? mobSim_->attacker() : mobSim_->shooter();  // (a creeper; a ghast's fireball)
                     hurtFrom(by);
                     hurt(amount, false, false, DamageKind::Explosion, by != 0 ? "explosion.player" : nullptr);
                 };
                 host.crush = [this](const Aabb& box, float amount, const char* cause) {  // (FallingBlockEntity.causeFallDamage)
-                    if (survivalBars() && box.intersects(player_.boundingBox())) hurt(amount, false, false, DamageKind::Generic, cause);
+                    eachPlayer([&] {
+                        if (survivalBars() && box.intersects(player_.boundingBox())) hurt(amount, false, false, DamageKind::Generic, cause);
+                    });
                     if (!mobSim_) return;
                     std::vector<int> under;
                     for (const Mob& m : mobSim_->mobs()) if (!m.dead() && m.box().intersects(box)) under.push_back(m.id);
@@ -423,6 +464,7 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
                 };
                 redstone.forEachEntity = [this](const std::function<void(const Aabb&, bool, bool)>& see) {
                     if (info_.gameType != 3 && !dead_) see(player_.boundingBox(), true, false);
+                    if (const Player* other = otherPlayer(); other != nullptr && info_.gameType != 3) see(other->boundingBox(), true, false);
                     for (const ItemEntity& e : itemEntities_.items()) {
                         if (!e.stack.isEmpty()) see(e.box(), false, false);
                     }
@@ -457,7 +499,7 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
                         z += dz * out;
                         if (slime) (axis == 0 ? vx : axis == 1 ? vy : vz) = dx + dy + dz;
                     };
-                    if (info_.gameType != 3) shove(player_.boundingBox(), player_.x, player_.y, player_.z, player_.vx, player_.vy, player_.vz);
+                    if (info_.gameType != 3) eachPlayer([&] { shove(player_.boundingBox(), player_.x, player_.y, player_.z, player_.vx, player_.vy, player_.vz); });
                     if (mobSim_) {
                         for (Mob& m : mobSim_->mobs()) {
                             if (!m.dead()) shove(m.box(), m.x, m.y, m.z, m.vx, m.vy, m.vz);
@@ -478,7 +520,7 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
                         y += dy * amount;
                         z += dz * amount;
                     };
-                    if (info_.gameType != 3) carry(player_.boundingBox(), player_.onGround, player_.x, player_.y, player_.z);
+                    if (info_.gameType != 3) eachPlayer([&] { carry(player_.boundingBox(), player_.onGround, player_.x, player_.y, player_.z); });
                     if (mobSim_) {
                         for (Mob& m : mobSim_->mobs()) {
                             if (!m.dead()) carry(m.box(), m.onGround, m.x, m.y, m.z);
@@ -642,9 +684,11 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
                 for (const double side : {1.0, -1.0}) particles_.effect(m.x + std::cos(yr) * 0.6 * side, m.y + 1.8, m.z + std::sin(yr) * 0.6 * side, 0.0, 0.0, 0.0, rgb);
             };
             mobHost.hurtPlayerAt = [this](double x, double y, double z, double halfWidth, double height, float amount) {
-                if (dead_ || !survivalBars()) return;
-                if (std::abs(player_.x - x) > halfWidth + 0.3 || std::abs(player_.z - z) > halfWidth + 0.3 || player_.y > y + height || player_.y + 1.8 < y) return;
-                hurt(amount, true);
+                eachPlayer([&] {
+                    if (dead_ || !survivalBars()) return;
+                    if (std::abs(player_.x - x) > halfWidth + 0.3 || std::abs(player_.z - z) > halfWidth + 0.3 || player_.y > y + height || player_.y + 1.8 < y) return;
+                    hurt(amount, true);
+                });
             };
             mobHost.weaveCobwebs = [this](double x, double y, double z) { weaveCobwebs(x, y, z); };
             mobHost.windBurst = [this](double x, double y, double z, bool thrown) {
@@ -652,7 +696,7 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
                 const double strength = thrown ? 1.22 : 1.0;
                 particles_.gustBurst(x, y, z, radius >= 2.0f);  // (ServerExplosion: the large emitter from a radius of 2)
                 const double reach = 2.0 * static_cast<double>(radius);
-                {  // the player thrown (no damage)
+                eachPlayer([&] {  // the player thrown (no damage)
                     const double dx = player_.x - x, dy = player_.eyeY() - y, dz = player_.z - z, d = std::sqrt(dx * dx + dy * dy + dz * dz);
                     const double feet = std::sqrt(dx * dx + (player_.y - y) * (player_.y - y) + dz * dz);
                     if (feet < reach && d > 1.0e-6 && !dead_ && info_.gameType != 3 && !player_.flying) {
@@ -660,7 +704,7 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
                         const double e = (1.0 - feet / reach) * strength;
                         player_.vx += dx / d * e, player_.vy += dy / d * e, player_.vz += dz / d * e;
                     }
-                }
+                });
                 if (mobSim_) mobSim_->windPush(x, y, z, radius, strength);
                 // the blocks it works (Block.onExplosionHit with TRIGGER_BLOCK): wooden doors, trapdoors and gates, levers, buttons; bells ring; candles go out
                 const int r = static_cast<int>(std::ceil(radius));
@@ -1067,7 +1111,11 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
             mobHost.shotHitBlock = [this](Projectile::Kind kind, int bx, int by, int bz, const std::array<double, 3>& from, const std::array<double, 3>& to, bool fastTrident, bool byPlayer) {
                 shotHitBlock(kind, bx, by, bz, from, to, fastTrident, byPlayer);
             };
-            mobHost.splashPlayer = [this](const std::string& potion, double x, double y, double z, bool direct, bool lingering) { splashPotion(potion, x, y, z, direct, lingering); };
+            mobHost.splashPlayer = [this](const std::string& potion, double x, double y, double z, bool direct, bool lingering) {
+                const int hit = seat_;
+                eachPlayer([&] { splashPotion(potion, x, y, z, direct && seat_ == hit, lingering); });
+            };
+            mobHost.sit = [this](int seat) { if (joined_ && seat_ != seat) changeSeats(); };
             mobHost.potionOnPlayer = [this](const std::string& potion, float durationScale, float instantScale) { applyPotionScaled(potion, durationScale, instantScale, 0); };
             mobHost.surfaceY = [this](int x, int z) { return renderer_.surfaceHeight(x, z); };
             mobHost.light = [this](int x, int y, int z, int& sky, int& block) { renderer_.lightAt(x, y, z, sky, block); };
@@ -1107,7 +1155,12 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
     savePath_ = services.gameDir / "saves" / info.folder / "falcon_save.dat";
     // The spawn, found once for a world and kept with it, as the game's level.dat does (the search makes chunks: 20 s before a world left in the
     // Nether went on, on a New 3DS). `finished`: see startSpawnSearch.
-    if (TerrainGenerator::Spawn kept{}; info.madeByFalcon && (std::ifstream(savePath_.parent_path() / "falcon_spawn.txt") >> kept.x >> kept.y >> kept.z)) {
+    if (info.fromGame && info.spawn) {
+        std::promise<TerrainGenerator::Spawn> known;
+        known.set_value({(*info.spawn)[0], (*info.spawn)[1], (*info.spawn)[2]});
+        spawnSearch_ = known.get_future();
+        spawnKept_ = true;
+    } else if (TerrainGenerator::Spawn kept{}; info.madeByFalcon && (std::ifstream(savePath_.parent_path() / "falcon_spawn.txt") >> kept.x >> kept.y >> kept.z)) {
         std::promise<TerrainGenerator::Spawn> known;
         known.set_value(kept);
         spawnSearch_ = known.get_future();
@@ -1122,7 +1175,13 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
     dims_[0].generator = overworld_;
     dims_[0].decorator = renderer_.decoratorPtr();
     dims_[0].pipeline = pipeline_;
-    renderer_.setFarPipeline(pipeline_);
+    renderer_.setDraftPipeline(pipeline_);
+    if (!remote_) dims_[0].game = gameChunksOf(0, biomes());
+    if (!pipeline_ && dims_[0].game && !overworld_) {  // (a Superflat world of the game's)
+        auto terrain = std::make_shared<const TerrainGenerator>(info.seed, info.style, &flatWorld_.settings, flatWorld_.grid);
+        dims_[0].makeChunk = withLoot(0, [terrain](int x, int z, worldgen::ChunkExtras&) { return terrain->generate(x, z); });
+        renderer_.setChunkMaker(dims_[0].makeChunk);
+    }
     if (pipeline_) {
         dims_[0].makeChunk = withLoot(0, [pipeline = pipeline_](int x, int z, worldgen::ChunkExtras& extras) { return pipeline->generate(x, z, extras); });
         renderer_.setChunkMaker(dims_[0].makeChunk);
@@ -1135,9 +1194,14 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
     renderer_.setBlockExtras([this](int cx, int sy, int cz, std::vector<BlockExtra>& out) { blockExtras(cx, sy, cz, out); });
     bonusChestPending_ = info_.madeByFalcon && info_.bonusChest && !remote_ && !std::filesystem::exists(savePath_);  // (only before the first save)
     if (biomes() != nullptr && !remote_) edits_->nameBiomes(worldgen::biomeNamesOf(*biomes()));
+    if (info_.fromGame) {
+        loadSave();
+        if (gameHasOpen(savePath_.parent_path())) addChatMessage("Minecraft has this world open: close it there first, or what you do here will not get into it");
+    }
     if (info_.madeByFalcon) {
         if (!updateWorldVersion(savePath_.parent_path())) falcon::log::line("could not copy the older save or note this version in level.dat\n");
         for (const auto& [rule, value] : info_.gameRules) setGameRule(rule, value);  // (as the world was made; a save has them as they are now)
+        makeSecondSeat();
         loadSave();
     }
     if (const char* start = std::getenv("FALCON_START_DIMENSION"); start != nullptr && !remote_) {  // (a test aid: begin in the Nether (1) or the End (2))
@@ -1196,7 +1260,51 @@ GameSession::~GameSession() {
     if (remote_) net::setComponentTranslator(nullptr);
     if (ready_) addStat("custom/leave_game");
     const SlowPart saving("leaving: the save");
-    save();
+    std::vector<SavedPart> parts;
+    if (save(false, info_.fromGame && !remote_ ? &parts : nullptr) && !parts.empty()) writeIntoGame(parts);
+}
+
+// What was changed goes into the game's own files. All that is kept for it is in falcon_save.dat by now: if this fails, or the console is switched off, it is
+// written the next time the world is left.
+void GameSession::writeIntoGame(std::vector<SavedPart>& parts) try {
+    const auto began = std::chrono::steady_clock::now();
+    GameWorldWrite job;
+    job.world = savePath_.parent_path(), job.dataRoot = dataRoot_, job.info = &info_, job.registry = registry_.get(), job.account = services_.playerUuid;
+    if (gameHasOpen(job.world)) return log::line("the game's world: Minecraft has it open, nothing is written into it\n");
+    job.progress = onWritingBack;
+    job.playerIn = dimensionId(dead_ ? 0 : dimension_);
+    // The chunks that are in are done already; the rest of the memory goes back.
+    std::map<ChunkPos, std::shared_ptr<const Chunk>, decltype([](ChunkPos a, ChunkPos b) { return a.x != b.x ? a.x < b.x : a.z < b.z; })> loaded;
+    const auto keep = [&](ChunkPos at) {
+        if (auto chunk = renderer_.level().chunkShared(at)) loaded.emplace(at, std::move(chunk));
+    };
+    for (const ChunkPos at : edits_->chunksChanged()) keep(at);
+    for (const auto& [pos, storage] : storages_.all()) keep({chunkOf(pos[0]), chunkOf(pos[2])});
+    storages_.clear();
+    renderer_.leaveDimension();
+    int awake = dimension_;
+    for (SavedPart& p : parts) {
+        const DimensionState& dim = dims_[static_cast<std::size_t>(p.dimension)];
+        if (!dim.game) continue;
+        job.parts.push_back({dimensionId(p.dimension), p.dimension, dim.game, &p.save, p.edits.get(), [this, &loaded, &awake, d = p.dimension](int x, int z, worldgen::ChunkExtras& extras) -> std::shared_ptr<const Chunk> {
+            if (const auto it = loaded.find({x, z}); d == dimension_ && it != loaded.end()) return it->second;
+            const DimensionState& in = dims_[static_cast<std::size_t>(d)];
+            if (awake != d) {  // (one dimension's generator at a time, as on a trip: readForTrip)
+                if (const auto& other = dims_[static_cast<std::size_t>(awake)].pipeline) other->park(), other->finishParking(), other->release();
+                awake = d;
+                std::string error;
+                if (in.pipeline && !in.pipeline->wake(error)) return nullptr;
+            }
+            return in.bareChunk ? in.bareChunk(x, z, extras) : nullptr;
+        }});
+    }
+    if (job.parts.empty() || job.parts.front().dimension != 0) return;
+    const GameWorldWritten done = writeGameWorld(job);
+    const int ms = static_cast<int>(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count());
+    log::line("the game's world: %d chunks written (%d made for it), %d blocks changed, %d entities in %d chunks, %d ms%s%s\n", done.chunks, done.made, done.blocks, done.entities, done.entityChunks, ms,
+              done.error.empty() ? "" : "; stopped: ", done.error.c_str());
+} catch (const std::exception& e) {
+    log::line("the game's world: not written: %s\n", e.what());
 }
 
 // What loadSave() puts back: the player (where they stood, what they carried and how they were), and the items lying about. The block edits are read into
@@ -1204,10 +1312,46 @@ GameSession::~GameSession() {
 void GameSession::loadSave() {
     WorldSave saved;
     std::string error;
-    if (!readWorldSave(savePath_, saved, *edits_, *registry_, error)) {
-        if (!error.empty()) falcon::log::line("%s: starting from the spawn\n", error.c_str());
-        return;
+    bool ours = readWorldSave(savePath_, saved, *edits_, *registry_, error);
+    if (info_.fromGame) {
+        const std::filesystem::path world = savePath_.parent_path();
+        ExchangeNote note = readExchangeNote(world);
+        if (ours && gamePlayedSince(world, note, saved.gameTime)) {  // (what Firecrest had is in the game's files, or is of before)
+            log::line("the game's world: Minecraft has played it since: its files count\n");
+            std::error_code ec;
+            for (int d = 0; d < static_cast<int>(dims_.size()); ++d) {
+                const std::filesystem::path file = d == 0 ? savePath_ : dimensionSavePath(d);
+                if (std::filesystem::exists(file, ec)) replaceFile(file, std::filesystem::path(file).replace_extension(".before"), ec);
+                std::filesystem::remove(file.parent_path() / (file.filename().string() + "_old"), ec);  // (readWorldSave falls back on it)
+            }
+            std::filesystem::remove(world / "falcon_exchange.dat", ec);
+            edits_->clear();
+            saved = WorldSave(), ours = false, note = readExchangeNote(world);
+        }
+        if (!note.there) note.there = true, (void)writeExchangeNote(world, note);  // (how it was found)
     }
+    if (!ours) {
+        if (!error.empty()) falcon::log::line("%s: starting from the %s\n", error.c_str(), info_.fromGame ? "game's own" : "spawn");
+        if (!info_.fromGame) return;
+        GameSave theirs = readGameSave(savePath_.parent_path(), info_, services_.playerUuid);  // (as the game left it)
+        saved = std::move(theirs.save);
+        for (int d = 0; saved.hasPlayer && d <= static_cast<int>(dims_.size()); ++d) {
+            saved.dimension = d;  // (none of ours: one past the last)
+            if (d < static_cast<int>(dims_.size()) && dimensionId(d) == theirs.dimension) break;
+        }
+        GameEntities along;  // (what they rode, what sat on their shoulder: beside them)
+        for (NbtTag& e : theirs.along.items) {
+            const auto dbl = [](double v) { NbtTag t; t.type = NbtTag::Type::Double, t.real = v; return t; };
+            e.put("Pos", NbtTag::ofList({dbl(saved.player.x), dbl(saved.player.y), dbl(saved.player.z)}));
+        }
+        gameTime_ = saved.gameTime;
+        takeOverEntities(theirs.along, entityContext(), along);
+        if (!along.mobs.items.empty() && saved.dimension < static_cast<int>(dims_.size())) {
+            NbtTag& in = saved.dimension == 0 ? saved.mobs : dims_[static_cast<std::size_t>(saved.dimension)].mobs;
+            in = NbtTag::compound().put("mobs", std::move(along.mobs));
+        }
+    }
+    if (dims_[0].game) dims_[0].game->takenFromNbt(saved.taken), dims_[0].game->entitiesTakenFromNbt(saved.takenMobs);
     falcon::log::line("loaded the save: %zu edited blocks in %zu chunks, %zu items lying about\n", edits_->size(), edits_->chunkCount(), saved.items.size());
     if (saved.hasPlayer) {
         spreadPending_ = false;
@@ -1232,10 +1376,11 @@ void GameSession::loadSave() {
         }
         inventory_.setSelected(p.selectedSlot);
     }
-    for (const ItemEntity& e : saved.items) itemEntities_.items().push_back(e);
+    for (const ItemEntity& e : saved.items) placeKept(e);
     storages_.fromNbt(saved.containers);
     wantHeadSkins();
     mapsFromNbt(saved.maps);
+    frames_.clear(), paintings_.clear();
     framesFromNbt(saved.frames);
     paintingsFromNbt(saved.paintings);
     weather_.fromNbt(saved.weather);
@@ -1266,6 +1411,7 @@ void GameSession::loadSave() {
         }
     }
     travellersFromNbt(saved.weather.get("Travellers"));
+    if (const NbtTag* second = saved.weather.get("Player2")) second_ = *second;
     if (const NbtTag* board = saved.weather.get("Scoreboard")) scoreboard_.fromNbt(*board);
     if (const NbtTag* sequences = saved.weather.get("RandomSequences")) randomSequences_.fromNbt(*sequences);
     if (const NbtTag* commands = saved.weather.get("Commands")) {
@@ -1306,6 +1452,7 @@ void GameSession::loadSave() {
     catalystsFromNbt(saved.mobs);
     dayTime_ = saved.dayTime >= 0 ? saved.dayTime : daycycle::kNoon;  // (a world from before there was a clock was always noon)
     gameTime_ = saved.gameTime;
+    lootInbox_->who = entityContext();
     dragonStarted_ = saved.dragonState >= 1;
     dragonDead_ = saved.dragonState >= 2;
     seenCredits_ = saved.seenCredits;
@@ -1330,19 +1477,14 @@ void GameSession::loadSave() {
     }
 }
 
-bool GameSession::save(bool aside) try {
+bool GameSession::save(bool aside, std::vector<SavedPart>* kept) try {
     static const bool forced = std::getenv("FALCON_SAVE") != nullptr;  // (test runs do not save unless asked to)
-    if (!ready_ || !info_.madeByFalcon || (!forced && (!savingEnabled_ || pinnedPose_))) return true;
+    if (!ready_ || !info_.keepsSave() || (!forced && (!savingEnabled_ || pinnedPose_))) return true;
     const FramePart part(FramePart::kSave);
     if (savingAside_.valid()) savingAside_.wait(), savingAside_ = {};  // (two never write the same file. update() begins none while one is under way)
     std::optional<SlowPart> gathering(std::in_place, "save: gathering");
-    struct Part {
-        const char* name;
-        std::filesystem::path file;
-        WorldSave save;
-        std::shared_ptr<WorldEdits> edits;
-    };
-    std::vector<Part> parts;
+    std::vector<SavedPart> parts;
+    const Seated first(*this, 0);
     WorldSave out;
     out.hasPlayer = true;
     SavedPlayer& p = out.player;
@@ -1367,8 +1509,13 @@ bool GameSession::save(bool aside) try {
         if (!inventory_.item(slot).isEmpty()) p.inventory.emplace_back(slot, inventory_.item(slot));
     }
     stashDimension();  // (what is lying about and walking now goes into its dimension's own part)
+    // (Those of the dimension the player is in are made anew each time: moved, not copied, or they stay in memory from one save to the next.)
+    const auto partOf = [this](int d, NbtTag DimensionState::*what) {
+        DimensionState& dim = dims_[static_cast<std::size_t>(d)];
+        return d == dimension_ && mobSim_ ? std::exchange(dim.*what, NbtTag()) : dim.*what;
+    };
     out.items = dims_[0].items;
-    out.containers = dims_[0].containers;
+    out.containers = partOf(0, &DimensionState::containers);
     paintMapPreviews(std::numeric_limits<int>::max());  // (a preview half asked for is not saved)
     out.maps = mapsToNbt();
     out.frames = framesToNbt();
@@ -1413,6 +1560,11 @@ bool GameSession::save(bool aside) try {
             out.weather.put("DeathDimension", NbtTag::ofInteger(NbtTag::Type::Int, lastDeathDimension_));
         }  // (Falcon's: the game keeps it in the player's stats)
         if (!travellers_.empty()) out.weather.put("Travellers", travellersToNbt());
+        if (joined_) {
+            const Seated second(*this, 1);
+            second_ = secondToNbt();
+        }
+        if (second_.type == NbtTag::Type::Compound) out.weather.put("Player2", second_);
         out.weather.put("Scoreboard", scoreboard_.toNbt());
         (void)stopwatchClock();
         if (NbtTag commands = cmd_.toNbt(); !commands.fields.empty()) out.weather.put("Commands", std::move(commands));
@@ -1429,10 +1581,19 @@ bool GameSession::save(bool aside) try {
     out.border = border_.toNbt();
     out.raid = raidToNbt();
     if (!inhabited_.empty()) out.inhabited.type = NbtTag::Type::IntArray;
-    for (const auto& [at, ticks] : inhabited_) out.inhabited.numbers.insert(out.inhabited.numbers.end(), {at[0], at[1], at[2], ticks});
+    for (const auto& [at, ticks] : inhabited_) out.inhabited.numbers.append({at[0], at[1], at[2], ticks});
+    const auto takenIn = [this](int d) {  // (a chest whose loot is still to be rolled is not ours yet)
+        std::unordered_set<ChunkPos, ChunkPosHash> waiting;
+        if (d == dimension_)
+            for (const auto& [l, waited] : pendingLoot_) waiting.insert({chunkOf(l.x), chunkOf(l.z)});
+        const auto& game = dims_[static_cast<std::size_t>(d)].game;
+        return game ? game->takenToNbt(waiting) : NbtTag();
+    };
+    out.taken = takenIn(0);
+    if (dims_[0].game) out.takenMobs = dims_[0].game->entitiesTakenToNbt();
     out.storage = commandStorage_;
     out.effects = effects_.toNbt();
-    out.mobs = dims_[0].mobs;
+    out.mobs = partOf(0, &DimensionState::mobs);
     out.dimension = dead_ ? 0 : dimension_;
     out.dragonState = dragonDead_ ? 2 : dragonStarted_ ? 1 : 0;
     out.seenCredits = seenCredits_;
@@ -1445,24 +1606,27 @@ bool GameSession::save(bool aside) try {
     }
     out.gameTime = gameTime_;
     if (!spawnKept_) spawnKept_ = static_cast<bool>(std::ofstream(savePath_.parent_path() / "falcon_spawn.txt") << format("%.3f %.3f %.3f\n", spawn_[0], spawn_[1], spawn_[2]) << std::flush);
-    parts.push_back({"world", savePath_, std::move(out), dims_[0].edits});
+    parts.push_back({"world", savePath_, std::move(out), dims_[0].edits, 0});
     for (int d = 1; d < static_cast<int>(dims_.size()); ++d) {  // the other dimensions, where the player has been
         const DimensionState& dim = dims_[static_cast<std::size_t>(d)];
         if (!dim.visited || !dim.edits) continue;
         WorldSave other;
         other.items = dim.items;
-        other.containers = dim.containers;
-        other.mobs = dim.mobs;
+        other.containers = partOf(d, &DimensionState::containers);
+        other.mobs = partOf(d, &DimensionState::mobs);
+        other.taken = takenIn(d);
+        if (dim.game) other.takenMobs = dim.game->entitiesTakenToNbt();
         if (std::error_code ec; d > 2) std::filesystem::create_directories(dimensionSavePath(d).parent_path(), ec);
-        parts.push_back({d == 1 ? "Nether" : d == 2 ? "End" : "a pack's dimension", dimensionSavePath(d), std::move(other), dim.edits});
+        parts.push_back({d == 1 ? "Nether" : d == 2 ? "End" : "a pack's dimension", dimensionSavePath(d), std::move(other), dim.edits, d});
     }
     if (aside) {
-        for (Part& p : parts) p.edits = std::make_shared<WorldEdits>(*p.edits);  // (the player goes on building)
+        for (SavedPart& p : parts) p.edits = std::make_shared<WorldEdits>(*p.edits);  // (the player goes on building)
     }
     lastSaveTicks_ = playerAgeTicks_, saveNoteUntil_ = -1.0;
-    auto write = [parts = std::make_shared<const std::vector<Part>>(std::move(parts)), registry = registry_, edited = edits_->size(), chunks = edits_->chunkCount()] {
+    const auto held = std::make_shared<std::vector<SavedPart>>(std::move(parts));
+    auto write = [parts = std::shared_ptr<const std::vector<SavedPart>>(held), registry = registry_, edited = edits_->size(), chunks = edits_->chunkCount()] {
         bool all = true;
-        for (const Part& p : *parts) {
+        for (const SavedPart& p : *parts) {
             std::string error;
             try {
                 error = writeWorldSave(p.file, p.save, *p.edits, *registry);
@@ -1490,8 +1654,9 @@ bool GameSession::save(bool aside) try {
     }
     const bool saved = write();
     const std::int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-    if (!noteWorldPlayed(savePath_.parent_path(), {now, info_.gameType, difficulty_, info_.allowCommands, gameRules_})) falcon::log::line("could not note in level.dat how the world was left\n");
+    if (info_.madeByFalcon && !noteWorldPlayed(savePath_.parent_path(), {now, info_.gameType, difficulty_, info_.allowCommands, gameRules_})) falcon::log::line("could not note in level.dat how the world was left\n");
     if (!saved) lastSaveTicks_ = playerAgeTicks_ - 5400.0;
+    if (kept != nullptr) *kept = std::move(*held);
     return saved;
 } catch (const std::bad_alloc&) {  // (the Wii: it ended the game. The last save is still whole, as the new one is put in its place when done)
     falcon::log::line("could not save the world: out of memory (tried again in 30 s)\n");
@@ -1541,6 +1706,10 @@ bool GameSession::isDown(const char* action) const {
     if (index >= kKeyMappingCount) return false;
     const KeyId key = services_.options.keyBindings.key(index);
     if (key.isUnbound()) return false;
+    if (seat_ != 0) {
+        const auto code = static_cast<std::size_t>(std::max(0, key.code));
+        return key.type == KeyId::Type::Keyboard ? code < secondPad.keys.size() && secondPad.keys[code] : code < secondPad.buttons.size() && secondPad.buttons[code];
+    }
     return key.type == KeyId::Type::Keyboard ? window_.keyDown(key.code) : window_.mouseDown(key.code);
 }
 
@@ -1609,7 +1778,8 @@ bool GameSession::aimsFree() const {
 Look GameSession::aimLook() const {
     const Look look{player_.yaw, player_.pitch};
     if (!aimsFree()) return look;
-    const float aspect = static_cast<float>(framebufferWidth_) / static_cast<float>(std::max(1, framebufferHeight_));
+    const auto [width, height] = viewSize(framebufferWidth_, framebufferHeight_);
+    const float aspect = static_cast<float>(width) / static_cast<float>(std::max(1, height));
     Look aim = lookThrough(look, aimX, aimY, camera().fov, aspect);
     aim.pitch = std::clamp(aim.pitch, -90.0f, 90.0f);
     return aim;
@@ -1645,7 +1815,8 @@ void GameSession::applyLook(bool active) {
     if (!active) return;
     double dx = 0.0;
     double dy = 0.0;
-    window_.takeCursorDelta(dx, dy);
+    if (seat_ == 0) window_.takeCursorDelta(dx, dy);
+    else dx = std::exchange(secondPad.lookX, 0.0), dy = std::exchange(secondPad.lookY, 0.0);
     static const bool still = std::getenv("FALCON_TEST_STILL") != nullptr;  // (a test aid: whoever is using the computer's mouse does not turn the player)
     if (pinnedPose_ || still) return;
     // The game's sensitivity curve (MouseHandler.handleAccumulatedMovement): f = s * 0.6 + 0.2, the turn is f^3 * 8 times the
@@ -1833,8 +2004,15 @@ void GameSession::settleSupport() {
 // Health
 
 void GameSession::update(double dt, bool active, int framebufferWidth, int framebufferHeight, bool keepTicking) {
+    if (active && !std::exchange(secondOpening_, false)) {  // (the second player's window has closed)
+        if (seat_ != 0) changeSeats();
+        secondPad.menu = false;
+    }
+    if (!active) secondOpening_ = false;
+    const Seated first(*this, 0);
     framebufferWidth_ = framebufferWidth;
     framebufferHeight_ = framebufferHeight;
+    takeOverGameBlocks();
     const double frameSeconds = dt;  // what the game ticks are made from (the catch-up limit is in ticks, not seconds)
     dt = std::min(dt, 0.25);
     systemMemoryAge_ += dt;
@@ -1849,7 +2027,6 @@ void GameSession::update(double dt, bool active, int framebufferWidth, int frame
         const double interval = renderLogAge_;
         renderLogAge_ = 0.0;
         const RenderStats rs = renderer_.stats();
-        const LodStats ls = renderer_.lodStats();
         const auto perJob = [](const RenderStats::StageTime& t) { return t.jobs > 0 ? t.milliseconds / static_cast<double>(t.jobs) : 0.0; };
         falcon::log::info("render", "%.0f fps (%.1f ms); chunks %d, sections %d of %d drawn, %zu of %zu quads, %d draw calls, meshes %.1f MB, block data %.1f MB, textures %.2f MB, sounds %.1f MB, process %.0f MB, heap %.1f MB (peak %.1f)",
                           fps_, frameMillis_, rs.chunksLoaded, rs.sectionsDrawn, rs.sectionsLoaded, rs.quadsDrawn, rs.quadsTotal, rs.drawCalls, static_cast<double>(rs.meshBytes) / 1048576.0,
@@ -1857,9 +2034,6 @@ void GameSession::update(double dt, bool active, int framebufferWidth, int frame
                           static_cast<double>(processWorkingSetBytes()) / 1048576.0,
                           static_cast<double>(heapBytes()) / 1048576.0, static_cast<double>(heapPeakBytes()) / 1048576.0);
         falcon::log::info("ticks", "%d in %.1f s, %.1f ms each", loggedTicks_, interval, loggedTicks_ > 0 ? loggedTickMillis_ / loggedTicks_ : 0.0);
-        if (const auto [tiles, bytes] = renderer_.farTerrainStats(); tiles > 0) falcon::log::info("far terrain", "%d tiles, %.2f MB (columns %.2f MB)", tiles, static_cast<double>(bytes) / 1048576.0,
-                                                                                                         static_cast<double>(renderer_.farTerrainGridBytes()) / 1048576.0);
-        if (ls.tilesLoaded + ls.tilesBuilding > 0) falcon::log::info("lods", "%d tiles made, %d being made, %.2f MB of vertices", ls.tilesLoaded, ls.tilesBuilding, ls.megabytes);
         loggedTicks_ = 0;
         loggedTickMillis_ = 0.0;
         falcon::log::info("chunks", "%d jobs waiting, %d in flight; holes in %ld of %ld frames; per job: terrain %.1f ms, decoration %.1f ms, light %.1f ms, mesh %.1f ms; %zu cached chunks (%.1f MB); %ld drawn bare first, %.1f in reach with nothing drawn", rs.jobsWaiting, rs.jobsInFlight, rs.holeFrames, rs.framesSeen,
@@ -1874,9 +2048,6 @@ void GameSession::update(double dt, bool active, int framebufferWidth, int frame
         }
         if (const auto& pipeline = dims_[static_cast<std::size_t>(dimension_)].pipeline; pipeline && std::getenv("FALCON_LOW_MEM") != nullptr)
             falcon::log::info("spill", "%s", pipeline->spillReport().c_str());
-        if (services_.options.lodsEnabled) {
-            falcon::log::info("lod", "%d tiles drawn of %d loaded (%d being built), %d levels, %ld triangles, %.1f MB", ls.tilesDrawn, ls.tilesLoaded, ls.tilesBuilding, ls.levels, ls.trianglesDrawn, ls.megabytes);
-        }
     }
     if (fpsAccumulated_ >= 0.5) {
         fps_ = fpsFrames_ / fpsAccumulated_;
@@ -1911,12 +2082,7 @@ void GameSession::update(double dt, bool active, int framebufferWidth, int frame
     renderer_.setPlainDistance(services_.options.plainDistance);
     renderer_.setShownDistance(shownDistance());
     renderer_.setGroundFirst(services_.options.groundFirst);
-    // FALCON_LOD_PROBE=radius: LODs on at Low detail out to that many chunks even with FALCON_LOW_MEM (a test aid: what they cost the Wii)
-    static const char* const lodProbe = std::getenv("FALCON_LOD_PROBE");
-    if (lodProbe != nullptr) renderer_.setLods({true, std::atoi(lodProbe), kLodDetailLow});
-    else renderer_.setLods({services_.options.lodsEnabled && !lowMemory(), services_.options.lodChunkRadius, services_.options.lodDetail});
-    renderer_.setFarTerrain(lodProbe == nullptr && services_.options.lodsEnabled && !std::getenv("FALCON_NO_FAR"));  // (the console's: far_terrain.hpp)
-    {   // A spyglass looks far, and what is far is a LOD: the chunks it looks at are made and drawn as real chunks while it is up (out to 10 times the render distance, at most 56
+    {   // A spyglass looks far: the chunks it looks at are made and drawn as real chunks while it is up (out to 10 times the render distance, at most 56
         // chunks), in a cone as wide as the zoomed view.
         constexpr float pi = 3.14159265358979f;
         // (Test aids: FALCON_TEST_ZOOM holds a spyglass to the eye of a pinned camera, where no tick would zoom it; FALCON_NO_ZOOM_CHUNKS leaves the cone out, to compare.)
@@ -1931,7 +2097,7 @@ void GameSession::update(double dt, bool active, int framebufferWidth, int frame
         const float horizontalHalf = std::atan(std::tan(verticalFov * 0.5f) * lastAspect_);
         const float halfAngle = std::max(horizontalHalf, verticalFov * 0.5f) * 180.0f / pi + 5.0f;
         const int reach = std::min(60, static_cast<int>(std::lround(static_cast<double>(distance) / std::max(0.1, static_cast<double>(fovModifier_)))));
-        // (FALCON_TEST_CONE=<degrees> draws a cone of real chunks of that half-width with the normal view, to put real chunks beside LODs.)
+        // (FALCON_TEST_CONE=<degrees> draws a cone of real chunks of that half-width with the normal view, to look at the chunks a zoom makes.)
         static const char* const testCone = std::getenv("FALCON_TEST_CONE");
         float coneHalf = 0.0f, coneTurn = 0.0f;  // ("16" or "16,25": half-width, and how many degrees the cone is turned from where the camera looks)
         if (testCone != nullptr && pinnedPose_ && ready_ && std::sscanf(testCone, "%f,%f", &coneHalf, &coneTurn) >= 1) {
@@ -1939,11 +2105,8 @@ void GameSession::update(double dt, bool active, int framebufferWidth, int frame
             renderer_.setZoom(player_.x, player_.z, -std::sin(turned), std::cos(turned), coneHalf, 40);
         } else renderer_.setZoom(player_.x, player_.z, -std::sin(yaw), std::cos(yaw), halfAngle, zoom ? reach : 0);
     }
-    { const SlowPart slow("renderer update"); renderer_.update(player_.x, player_.z, distance, ready_ ? 1.5 : 6.0); }
-    if (ready_) {  // far tiles are all work for the threads: while some are being made, more of the PC makes them
-        const unsigned workers = services_.options.lodsEnabled && renderer_.lodStats().tilesBuilding > 0 ? lodWorkerCount() : workerCount();
-        if (workers != renderer_.activeWorkers()) renderer_.setActiveWorkers(workers);
-    }
+    moveSecondCamera();
+    { const SlowPart slow("renderer update"); renderer_.update(player_.x, player_.z, distance, !ready_ ? 6.0 : joined_ ? 3.0 : 1.5); }  // (two cameras' meshes, in half as many frames)
     // (The old idle call to trimWorkingSet() was removed: SetProcessWorkingSetSize(-1,-1) empties every page out of RAM, so the
     // next frame faults them all back in - a ~0.7 s stall that showed up as a stutter whenever the world went quiet. The memory it
     // saved is not worth the hitch; the working set is only trimmed once, after the initial load, from the client loop.)
@@ -1977,6 +2140,7 @@ void GameSession::update(double dt, bool active, int framebufferWidth, int frame
             renderer_.setActiveWorkers(workerCount());  // playing: about half of the PC (it all made the spawn area)
             if (const auto& pipeline = dims_[static_cast<std::size_t>(dimension_)].pipeline) pipeline->settle();
             progress_ = smoothedProgress_ = 1.0f;
+            opening_ = false;
             if (timedOut && !loaded) falcon::log::line("the spawn area did not finish loading in %.0f s: starting anyway\n", loadElapsed_);
             falcon::log::line("spawn area loaded in %.2f s\n", loadElapsed_);
         }
@@ -1987,7 +2151,10 @@ void GameSession::update(double dt, bool active, int framebufferWidth, int frame
         // A fixed flight over the terrain: along +X at 24 blocks a second (FALCON_BENCH_SPEED: 4.3 is walking), turning slowly, 25 blocks above the ground.
         static const double speed = std::getenv("FALCON_BENCH_SPEED") ? std::atof(std::getenv("FALCON_BENCH_SPEED")) : 24.0;
         benchmark_.elapsed += dt;
-        if (benchmark_.frame.empty()) benchmark_.startRss = processWorkingSetBytes();
+        if (benchmark_.frame.empty()) {
+            benchmark_.startRss = processWorkingSetBytes();
+            const RenderStats s = renderer_.stats();
+        }
         benchmark_.frame.push_back(static_cast<float>(dt * 1000.0));
         benchmark_.gpu.push_back(static_cast<float>(renderer_.gpuMillis()));
         benchmark_.peakRss = std::max(benchmark_.peakRss, processWorkingSetBytes());
@@ -2008,16 +2175,12 @@ void GameSession::update(double dt, bool active, int framebufferWidth, int frame
             const auto stage = [](const char* name, const RenderStats::StageTime& t) {
                 return t.jobs > 0 ? format("%s %ld x %.2f ms = %.0f ms", name, t.jobs, t.milliseconds / static_cast<double>(t.jobs), t.milliseconds) : std::string(name) + " none";
             };
-            if (services_.options.lodsEnabled) {
-                const LodStats lod = renderer_.lodStats();
-                benchmark_.finalStats += format("; LODs: %d tiles drawn of %d (%d building), %ld triangles, %d levels, %.1f MB", lod.tilesDrawn, lod.tilesLoaded, lod.tilesBuilding,
-                                                lod.trianglesDrawn, lod.levels, lod.megabytes);
-            }
             benchmark_.workerStats = stage("terrain", s.terrainTime) + "; " + stage("decorate", s.decorateTime) + "; " + stage("light", s.lightTime) + "; " + stage("mesh", s.meshTime) + "; " +
                                      stage("pack", s.packTime);
         }
     }
 
+    pumpSecond(dt, active);
     applyLook(active);
     // The game's clock runs while the player steers and while the inventory is open; the pause menu and the others stop it.
     if (active || keepTicking) {  // (a pinned camera, for screenshots, freezes the player, not the world)
@@ -2029,8 +2192,12 @@ void GameSession::update(double dt, bool active, int framebufferWidth, int frame
     if (active || keepTicking) { const SlowPart slow("tickHud"); tickHud(frameSeconds); }
     if (savingAside_.valid() && savingAside_.wait_for(std::chrono::seconds(0)) == std::future_status::ready && !savingAside_.get()) lastSaveTicks_ = playerAgeTicks_ - 5400.0;  // (tried again in 30 s)
     if (playerAgeTicks_ - lastSaveTicks_ >= saveEvery() && !savingAside_.valid()) save(true);  // every five minutes of play, as the game does
-    const Aimed aimed(player_, aimLook());  // (the Wii Remote's crosshair: the block it is on is the target)
-    { const SlowPart slow("interact"); interact(dt, active); }
+    {
+        const Aimed aimed(player_, aimLook());  // (the Wii Remote's crosshair: the block it is on is the target)
+        const SlowPart slow("interact");
+        interact(dt, active);
+    }
+    interactSecond(dt, active);
 }
 
 bool GameSession::keyIs(const char* action, int key) const {

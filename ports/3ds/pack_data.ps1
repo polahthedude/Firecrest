@@ -24,7 +24,7 @@ if ($Legacy4J) {
     }
 }
 [IO.File]::WriteAllText("$to\falcon_cache\id", [guid]::NewGuid().ToString("N"))
-[IO.File]::WriteAllLines("$to\falcon_options.txt", @("renderDistance:6", "lodsEnabled:false"))
+[IO.File]::WriteAllLines("$to\falcon_options.txt", @("renderDistance:6"))
 if ($Report) { [IO.File]::WriteAllText("$to\args.txt", "FALCON_REPORT=1`n") }
 & C:\devkitPro\tools\bin\mkromfs3ds.exe $to build-3ds\data.romfs
 if ($LASTEXITCODE) { throw "mkromfs3ds failed" }

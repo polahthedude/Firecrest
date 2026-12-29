@@ -7,6 +7,7 @@
 #include <bcrypt.h>
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <string>
 
@@ -18,6 +19,11 @@ using Bytes = std::vector<unsigned char>;
 namespace {
 
 constexpr std::uint64_t kTitle = 0x00010001464C434Eull;  // 00010001 "FLCN"
+// The channel's own key (any will do), and the same as its ticket holds it: locked with the Wii's common key. Neither changes as long as the title does not,
+// so the builder needs no console's key, and has none. (Out of a WAD that ports/wii/make_wad.py packed with a console's keys.bin.)
+using Key = std::array<unsigned char, 16>;
+constexpr const char* kKeySeed = "falcon channel";
+constexpr Key kLockedKey = {0xB7, 0x9A, 0x5A, 0xF8, 0xAD, 0x3A, 0xD0, 0x16, 0x41, 0xC3, 0x45, 0x67, 0x8D, 0x9F, 0xEB, 0xAD};
 constexpr std::uint64_t kSystem = 0x0000000100000000ull | 58;  // IOS 58
 
 void put(unsigned char* at, std::uint64_t value, int bytes) {
@@ -34,7 +40,7 @@ std::array<unsigned char, 20> sha1(const unsigned char* data, std::size_t size) 
 }
 
 // AES-128 in CBC mode; the data is padded with zeros to whole blocks.
-Bytes encrypt(const WiiKey& key, WiiKey iv, Bytes data) {
+Bytes encrypt(const Key& key, Key iv, Bytes data) {
     padTo(data, 16);
     Bytes out(data.size());
     BCRYPT_KEY_HANDLE handle = nullptr;
@@ -56,18 +62,6 @@ bool fakesign(Bytes& b, std::size_t spare) {
 
 }  // namespace
 
-Result<WiiKey> commonKeyFrom(const fs::path& keysBin) {
-    using R = Result<WiiKey>;
-    std::string file;
-    WiiKey key{};
-    if (!readFile(keysBin, file) || file.size() < 0x124) return R::fail("keys", "That is not a keys.bin of BootMii.");
-    std::memcpy(key.data(), file.data() + 0x114, key.size());  // (the console's one-time memory from 0x100 on, its common key at 0x14)
-    if (sha1Hex(std::string_view(reinterpret_cast<const char*>(key.data()), key.size())) != "ebeae6d2762d4d3ea160a6d8327fac9a25f8062b") {
-        return R::fail("keys", "That keys.bin does not hold a Wii's common key. Choose the one BootMii saved with your NAND backup.");
-    }
-    return R::success(key);
-}
-
 Result<Bytes> wiiCertificates(HttpClient& http, const fs::path& work) {
     using R = Result<Bytes>;
     constexpr const char* kSha1 = "e508784de7c84ad790036e655e2079c9074eb372";
@@ -77,18 +71,18 @@ Result<Bytes> wiiCertificates(HttpClient& http, const fs::path& work) {
         // They follow the ticket and the title metadata of any system title: XS (the tickets'), CA (the root's), CP (the metadata's).
         const std::string base = "http://nus.cdn.shop.wii.com/ccs/download/0000000100000002/";  // (it speaks no https; the checksum below is what counts)
         const HttpResponse ticket = http.get(base + "cetk"), metadata = http.get(base + "tmd.513");
-        if (!ticket.ok() || !metadata.ok()) return R::fail("network", "Nintendo's update server did not answer, so the channel's certificates could not be fetched. Try again later, or build without keys.bin.");
+        if (!ticket.ok() || !metadata.ok()) return R::fail("network", "Nintendo's update server did not answer, so the channel's certificates could not be fetched. Build again later to get it.");
         if (ticket.body.size() >= 0x2A4 + 0x700 && metadata.body.size() > 0x1E0) {
             const std::size_t after = 0x1E4 + 36 * (static_cast<std::size_t>(static_cast<unsigned char>(metadata.body[0x1DE])) << 8 | static_cast<unsigned char>(metadata.body[0x1DF]));
             if (metadata.body.size() >= after + 0x300) all = ticket.body.substr(0x2A4, 0x700) + metadata.body.substr(after, 0x300);
         }
-        if (sha1Hex(all) != kSha1) return R::fail("bad_response", "The channel's certificates did not match their checksum. Try again later, or build without keys.bin.");
+        if (sha1Hex(all) != kSha1) return R::fail("bad_response", "The channel's certificates did not match their checksum. Build again later to get it.");
         writeFileAtomic(kept, all);
     }
     return R::success(Bytes(all.begin(), all.end()));
 }
 
-Result<Bytes> channelWad(const Blob& packed, const WiiKey& commonKey, const Bytes& certificates) {
+Result<Bytes> channelWad(const Blob& packed, const Bytes& certificates) {
     using R = Result<Bytes>;
     std::vector<Bytes> contents;
     const std::size_t count = packed.size >= 4 ? be32(packed.data) : 0;
@@ -100,18 +94,15 @@ Result<Bytes> channelWad(const Blob& packed, const WiiKey& commonKey, const Byte
         contents.emplace_back(packed.data + at, packed.data + at + size);
         at += size;
     }
-    WiiKey titleKey{}, titleIv{};
-    const std::string seed = "falcon channel";
+    Key titleKey{};
+    const std::string seed = kKeySeed;
     const auto digest = sha1(reinterpret_cast<const unsigned char*>(seed.data()), seed.size());
-    std::copy_n(digest.begin(), titleKey.size(), titleKey.begin());  // (any key will do: it goes in the ticket, encrypted)
-    put(titleIv.data(), kTitle, 8);
+    std::copy_n(digest.begin(), titleKey.size(), titleKey.begin());
 
     Bytes ticket(0x2A4);
     put(&ticket[0], 0x00010001, 4);
     std::memcpy(&ticket[0x140], "Root-CA00000001-XS00000003", 26);
-    const Bytes wrapped = encrypt(commonKey, titleIv, Bytes(titleKey.begin(), titleKey.end()));
-    if (wrapped.size() != 16) return R::fail("channel", "The channel could not be encrypted.");
-    std::copy(wrapped.begin(), wrapped.end(), ticket.begin() + 0x1BF);
+    std::copy(kLockedKey.begin(), kLockedKey.end(), ticket.begin() + 0x1BF);
     put(&ticket[0x1DC], kTitle, 8);
     put(&ticket[0x1E4], 0xFFFF, 2);
     std::fill_n(ticket.begin() + 0x222, 0x40, static_cast<unsigned char>(0xFF));
@@ -134,7 +125,7 @@ Result<Bytes> channelWad(const Blob& packed, const WiiKey& commonKey, const Byte
         put(entry + 8, contents[i].size(), 8);
         const auto hash = sha1(contents[i].data(), contents[i].size());
         std::copy(hash.begin(), hash.end(), entry + 16);
-        WiiKey iv{};
+        Key iv{};
         put(iv.data(), i, 2);
         padTo(data, 0x40);
         const Bytes secret = encrypt(titleKey, iv, contents[i]);

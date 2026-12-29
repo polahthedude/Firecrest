@@ -2,9 +2,11 @@
 // are the game's own: the same entities put into a 26.4.1 world with their goals taken out, and looked at tick by tick (2026-12-28).
 #include "falcon/world/block_registry.hpp"
 #include "falcon/world/chunk.hpp"
+#include "falcon/world/experience_orb.hpp"
 #include "falcon/world/mob.hpp"
 #include "test_logic.hpp"
 
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -175,4 +177,43 @@ void testPushing() {
           {{3, 0, -0.03253, -0.01627}, {3, 1, 0.33416, 0.16708}, {8, 0, -0.10284, -0.04949}, {8, 1, 0.42081, 0.21041}, {30, 0, -0.10284, -0.04949}, {30, 1, 0.42326, 0.21163}});
     scene(level, "sheep in shulker side", {{"shulker", 0.5, 0, 0.5}, {"sheep", 0.7, 0, 1.2}},
           {{3, 0, 0.50000, 0.50000}, {3, 1, 0.76919, 1.44216}, {8, 0, 0.50000, 0.50000}, {8, 1, 0.83433, 1.68025}, {30, 0, 0.50000, 0.50000}, {30, 1, 0.83433, 1.68878}});
+}
+
+// Splitscreen: each mob has to do with the nearer of two players, the one who hit it, or its owner; a blow lands on that one.
+void testTwoPlayers() {
+    const auto stone = blockRegistry().find("stone");
+    if (!stone) return;
+    Level level;
+    for (int x = -2; x <= 2; ++x) {
+        auto chunk = std::make_shared<Chunk>();
+        for (int s = 0; s < 4; ++s) chunk->sections[static_cast<std::size_t>(s)] = uniformSection(*stone);
+        for (int z = -1; z <= 1; ++z) level.putChunk({x, z}, chunk);
+    }
+    Mobs* sim = nullptr;
+    std::array<int, 2> hits{};
+    MobsHost host;
+    host.sit = [&](int seat) { sim->seat = seat; };
+    host.hurtPlayer = [&](float, double, double, float) { ++hits[static_cast<std::size_t>(sim->seat)]; };
+    Mobs mobs(std::move(host), 5);
+    sim = &mobs;
+    MobTick first, second;
+    first.level = &level, first.player = {-20.5, 0.0, 0.5}, first.playerEyeY = 1.62;
+    first.playerTargetable = first.playerPushable = first.playerThere = true;
+    first.spawnMobs = first.spawnMonsters = false, first.daylightBurns = false, first.night = true, first.renderDistance = 4;
+    second = first, second.player = {20.5, 0.0, 0.5};
+    const int zombie = mobs.spawn("zombie", 17.5, 0.0, 0.5, true)->id, wolf = mobs.spawn("wolf", 19.5, 0.0, 4.5, true)->id;
+    mobs.find(wolf)->tamed = true, mobs.find(wolf)->seat = 0;
+    for (int t = 0; t < 100; ++t) mobs.tick(first, &second);
+    LCHECK(mobs.find(zombie)->seat == 1 && mobs.find(zombie)->target == 1 && mobs.find(wolf)->seat == 0);
+    LCHECK(hits[1] > 0 && hits[0] == 0 && mobs.seat == 0);
+    // Gone, it turns to the one who is left; one tick with one player is as it always was.
+    second.playerTargetable = second.playerThere = false;
+    mobs.find(zombie)->target = 0;
+    mobs.tick(first, &second);
+    LCHECK(mobs.find(zombie)->seat == 0);
+    // An orb goes to the nearer.
+    ExperienceOrbs orbs;
+    orbs.award(0.5, 0.2, 0.5, 1);
+    for (int t = 0; t < 30; ++t) orbs.tick(level, std::array<double, 3>{-5.5, 0.0, 0.5}, 0.81, nullptr, std::array<double, 3>{4.5, 0.0, 0.5});
+    LCHECK(orbs.orbs().empty() || orbs.orbs()[0].x > 0.6);
 }

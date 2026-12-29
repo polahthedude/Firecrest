@@ -118,7 +118,7 @@ private:
 
 }  // namespace
 
-SoundRegistry SoundRegistry::parse(const std::string& jsonText) {
+SoundRegistry SoundRegistry::parse(std::string_view jsonText) {
     SoundRegistry registry;
     SoundsHandler handler(registry.events_);
     if (!json::sax_parse(jsonText, &handler)) registry.events_.clear();  // malformed: stay silent
@@ -141,11 +141,10 @@ void SoundRegistry::merge(SoundRegistry later) {
 
 SoundRegistry SoundRegistry::load(const ResourceManager& resources) {
     SoundRegistry registry;
-    for (const std::string& text : resources.readAllText(ResourceLocation("minecraft", "sounds.json"))) {
-        registry.merge(parse(text));
-    }
+    const auto add = [&](const std::vector<unsigned char>& bytes) { registry.merge(parse({reinterpret_cast<const char*>(bytes.data()), bytes.size()})); };
+    resources.forEachCopy(ResourceLocation("minecraft", "sounds.json"), add);
     // The console menus' own sounds, when the player gave Falcon Builder a copy of them ("falcon:ui.focus"); nothing else has this file.
-    for (const std::string& text : resources.readAllText(ResourceLocation("falcon", "sounds.json"))) registry.merge(parse(text));
+    resources.forEachCopy(ResourceLocation("falcon", "sounds.json"), add);
     return registry;
 }
 

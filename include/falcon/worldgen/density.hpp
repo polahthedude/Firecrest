@@ -171,6 +171,9 @@ public:
 
     // The handle for a root added to the builder (the id the builder returned).
     [[nodiscard]] DensityFunction function(int rootId) const;
+    // Several functions at `count` heights of one column, `step` apart: out[f * count + i]. Quicker than one point after another where they hang on y.
+    // Each value is the point's to the bit.
+    void sampleColumn(const DensityFunction* functions, int functionCount, int x, int z, int bottom, int step, int count, float* out) const;
     [[nodiscard]] std::size_t nodeCount() const;
     [[nodiscard]] std::uint64_t id() const;
     [[nodiscard]] const detail::GraphData& data() const { return *d_; }

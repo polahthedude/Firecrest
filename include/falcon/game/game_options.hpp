@@ -23,7 +23,6 @@ enum class MusicToast { Never, Pause, PauseAndToast };
 enum class GraphicsPreset { Fast, Fancy, Fabulous, Custom };
 // (GraphicsApi, the Graphics API setting, is in falcon/gfx/graphics_api.hpp: OpenGL or Vulkan, there is no "Default".)
 enum class InactivityFpsLimit { Minimized, Afk };
-enum class ChunkUpdates { None, PlayerAffected, Nearby };  // "Chunk Builder": Threaded, Semi Blocking, Fully Blocking
 enum class CloudStatus { Off, Fast, Fancy };
 enum class ParticleStatus { All, Decreased, Minimal };
 enum class TextureFiltering { None, Rgss, Anisotropic };
@@ -139,13 +138,11 @@ struct GameOptions {
     bool smallText = false;               // the console look: chat, toasts, prompts and hints at three quarters of their size
     bool controlHints = true;             // the console look: the HUD's row of what the buttons do (LCE's "Hints")
     bool fullscreen = false;
-    bool exclusiveFullscreen = false;
-    int exclusiveFullscreenMode = -1;     // index into the monitor's video modes; -1 = the current one
     double gamma = 0.5;                   // "Brightness"
     double legacyGamma = 0.0;             // LCE's "Gamma" (Legacy4J's Legacy Gamma): the whole picture brightened by a gamma curve; 0 off (not the game's)
     GraphicsApi graphicsApi = GraphicsApi::OpenGL;  // "Graphics API"; kept as "graphicsBackend:opengl" (the old "graphicsApi" number is still read)
 
-    // ---- video: quality and performance (the 17 options a graphics preset sets, then the preset) ----
+    // ---- video: quality and performance (the 15 options a graphics preset sets, then the preset) ----
     GraphicsPreset graphicsPreset = GraphicsPreset::Fancy;
     int biomeBlendRadius = 2;
 #ifdef __3DS__
@@ -153,8 +150,6 @@ struct GameOptions {
 #else
     int renderDistance = 12;
 #endif
-    ChunkUpdates prioritizeChunkUpdates = ChunkUpdates::None;
-    int simulationDistance = 12;
     bool ambientOcclusion = true;         // "Smooth Lighting"
     CloudStatus cloudStatus = CloudStatus::Fancy;
     ParticleStatus particles = ParticleStatus::All;
@@ -169,14 +164,6 @@ struct GameOptions {
     TextureFiltering textureFiltering = TextureFiltering::None;
     int maxAnisotropyBit = 2;             // 2^n x, n = 1..3
     int weatherRadius = 10;
-    // Levels of detail beyond the loaded chunks (render/lod_renderer.hpp). The detail is "LOD View Strength": 0 Low Detail, 1 Medium Detail, 2 Full Detail.
-#ifdef FALCON_CONSOLE
-    bool lodsEnabled = false;  // (the Wii's far terrain is not stable yet: off unless turned on, also when the options file is lost)
-#else
-    bool lodsEnabled = true;              // (the Fancy preset, which is the default, has them)
-#endif
-    int lodChunkRadius = 128;             // 64..8192 chunks
-    int lodDetail = 1;
 
     // ---- video: preferences ----
     bool showAutosaveIndicator = true;

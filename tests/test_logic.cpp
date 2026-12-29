@@ -50,6 +50,7 @@ int main() {
     testFrostWalkerCells();
     testMinecarts();
     testPushing();
+    testTwoPlayers();
     testMobEffects();
     testHazards();
     testGolemDetails();

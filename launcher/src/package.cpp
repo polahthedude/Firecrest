@@ -3,6 +3,9 @@
 #include "util.hpp"
 
 #ifdef _WIN32
+#include <set>
+#include <map>
+#include <iterator>
 #include <windows.h>
 #endif
 
@@ -21,6 +24,8 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr const char* kWriting = "Writing the files";
+
+constexpr std::uint64_t kLarge = 32 << 20;  // from here on a file is written a piece at a time
 
 bool load(const PackageFile& file, std::vector<unsigned char>& bytes) {
     if (file.from.empty()) {
@@ -68,10 +73,44 @@ bool same(const fs::path& file, const std::vector<unsigned char>& bytes) {
     return in.read(there.data(), static_cast<std::streamsize>(there.size())) && std::equal(there.begin(), there.end(), reinterpret_cast<const char*>(bytes.data()));
 }
 
+// A large file from this PC onto the card, unless it is there: a piece at a time, and under its own name only when it is whole. "", "read", "write" or "cancelled".
+const char* putLarge(const fs::path& from, const fs::path& to, const std::function<void(std::uint64_t)>& moved, const std::atomic<bool>& cancel) {
+    std::vector<char> piece(1 << 20), there(piece.size());
+    const auto each = [&](std::istream& in, const auto& use) {
+        while (in.read(piece.data(), static_cast<std::streamsize>(piece.size())), in.gcount() > 0) {
+            if (cancel.load()) return false;
+            if (!use(in.gcount())) return false;
+        }
+        return in.eof();
+    };
+    std::error_code ec;
+    if (const auto size = fs::file_size(to, ec); !ec && size == fs::file_size(from, ec) && !ec) {
+        std::ifstream in(from, std::ios::binary), old(to, std::ios::binary);
+        if (each(in, [&](std::streamsize n) { return old.read(there.data(), n) && std::equal(there.begin(), there.begin() + n, piece.begin()); })) return "";
+    }
+    fs::path part = to;
+    part += ".part";
+    std::ifstream in(from, std::ios::binary);
+    std::ofstream out(part, std::ios::binary | std::ios::trunc);
+    std::uint64_t done = 0;
+    const bool whole = each(in, [&](std::streamsize n) { return out.write(piece.data(), n) && (moved(done += static_cast<std::uint64_t>(n)), true); });
+    out.close();
+    if (whole && out) {
+        fs::remove(to, ec);
+        fs::rename(part, to, ec);
+        return ec ? "write" : "";
+    }
+    const char* why = cancel.load() ? "cancelled" : !out ? "write" : "read";
+    fs::remove(part, ec);
+    return why;
+}
+
 }  // namespace
 
-Result<bool> writeZip(const std::vector<PackageFile>& files, const fs::path& zip, const ProgressFn& progress, const std::atomic<bool>& cancel) {
+Result<bool> writeZip(const std::vector<PackageFile>& all, const fs::path& zip, const ProgressFn& progress, const std::atomic<bool>& cancel) {
     using R = Result<bool>;
+    std::vector<PackageFile> files;  // (nothing to take away in a new .zip)
+    std::copy_if(all.begin(), all.end(), std::back_inserter(files), [](const PackageFile& f) { return !f.gone; });
     std::uint64_t total = 0, done = 0;
     for (const PackageFile& f : files) total += sizeOf(f);
     if (files.size() > 0xFFFE || total > 0xF0000000ull) return R::fail("size", "The game is too large for a .zip. Choose an SD card or a folder instead.");  // ponytail: no zip64
@@ -92,7 +131,7 @@ Result<bool> writeZip(const std::vector<PackageFile>& files, const fs::path& zip
         if (cancel.load()) return stop("cancelled", "Cancelled.");
         if (!load(f, bytes)) return stop("disk", "Could not read " + narrow(f.from.wstring()) + ".");
         // Sounds and pictures are compressed already.
-        const bool packed = !f.name.ends_with(".ogg") && !f.name.ends_with(".png") && bytes.size() > 64 && bytes.size() < 0x40000000;
+        const bool packed = !f.name.ends_with(".romfs") && !f.name.ends_with(".ogg") && !f.name.ends_with(".png") && bytes.size() > 64 && bytes.size() < 0x40000000;
         int deflated = 0;
         unsigned char* zlib = packed ? stbi_zlib_compress(bytes.data(), static_cast<int>(bytes.size()), &deflated, 5) : nullptr;
         const bool deflate = zlib != nullptr && deflated > 6 && static_cast<std::size_t>(deflated - 6) < bytes.size();
@@ -157,6 +196,7 @@ Result<bool> writeFolder(const std::vector<PackageFile>& files, const fs::path& 
     fs::create_directories(folder, ec);
     std::uint64_t total = 0, done = 0, needed = 0;
     for (const PackageFile& f : files) {
+        if (f.gone) continue;
         const std::uint64_t size = sizeOf(f), there = fs::file_size(folder / fs::path(widen(f.name)), ec);
         total += size;
         if (ec) needed += onDisk(size);
@@ -169,17 +209,47 @@ Result<bool> writeFolder(const std::vector<PackageFile>& files, const fs::path& 
     std::vector<unsigned char> content;
     for (const PackageFile& f : files) {
         if (cancel.load()) return R::fail("cancelled", "Cancelled. The files written so far stay there; building again carries on from them.");
+        if (f.gone) continue;
         const fs::path to = folder / fs::path(widen(f.name));
         done += sizeOf(f);
-        if (progress) progress({kWriting, done, total});
+        if (progress && sizeOf(f) < kLarge) progress({kWriting, done, total});
         if (f.keep && fs::exists(to, ec)) continue;
+        const auto noWrite = [&] { return R::fail("disk", "Could not write " + narrow(to.wstring()) + " (is the card locked, or was it taken out?)."); };
+        if (!f.from.empty() && sizeOf(f) >= kLarge) {
+            fs::create_directories(to.parent_path(), ec);
+            const std::uint64_t before = done - sizeOf(f);
+            const std::string_view why = putLarge(f.from, to, [&](std::uint64_t n) { if (progress) progress({kWriting, before + n, total}); }, cancel);
+            if (why == "cancelled") return R::fail("cancelled", "Cancelled.");
+            if (why == "write") return noWrite();
+            if (why == "read") return R::fail("disk", "Could not read " + narrow(f.from.wstring()) + ".");
+            continue;
+        }
         if (!load(f, content)) return R::fail("disk", "Could not read " + narrow(f.from.wstring()) + ".");
         if (same(to, content)) continue;
         fs::create_directories(to.parent_path(), ec);
         std::ofstream out(to, std::ios::binary | std::ios::trunc);
         out.write(reinterpret_cast<const char*>(content.data()), static_cast<std::streamsize>(content.size()));
         out.close();
-        if (!out) return R::fail("disk", "Could not write " + narrow(to.wstring()) + " (is the card locked, or was it taken out?).");
+        if (!out) return noWrite();
+    }
+    // What a build before put there and this one has no use for, now that all of this one is on the card.
+    std::set<fs::path> folders;
+    std::map<fs::path, bool> there;
+    std::uint64_t cleared = 0;
+    const auto gone = static_cast<std::uint64_t>(std::count_if(files.begin(), files.end(), [](const PackageFile& f) { return f.gone; }));
+    for (const PackageFile& f : files) {
+        if (!f.gone) continue;
+        if (cancel.load()) break;  // (the game is whole: the rest goes the next time)
+        ++cleared;
+        const fs::path old = folder / fs::path(widen(f.name));
+        const auto known = there.try_emplace(old.parent_path(), false);
+        if (known.second) known.first->second = fs::is_directory(old.parent_path(), ec);
+        if (!known.first->second) continue;
+        if (progress) progress({"Clearing away the old small files", cleared, gone});
+        if (fs::remove(old, ec)) folders.insert(old.parent_path());
+    }
+    for (auto it = folders.rbegin(); it != folders.rend(); ++it) {  // (the inner ones first; only a folder with nothing in it goes)
+        for (fs::path at = *it; at != folder && at.has_relative_path() && fs::remove(at, ec); at = at.parent_path()) {}
     }
     return R::success(true);
 }

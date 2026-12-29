@@ -176,7 +176,12 @@ private:
             } else {
                 result = promise.emplace().get_future().share();
                 order_.push_back(key);
-                map_.emplace(key, std::make_pair(result, std::prev(order_.end())));
+                try {
+                    map_.emplace(key, std::make_pair(result, std::prev(order_.end())));
+                } catch (...) {  // (out of memory: no key in the order without its entry)
+                    order_.pop_back();
+                    throw;
+                }
                 while (order_.size() > cap_) forgetOldest(gone);
             }
         }
@@ -202,7 +207,10 @@ private:
     void forgetOldest(std::vector<std::pair<Key, std::shared_future<std::shared_ptr<const T>>>>& gone) {
         const auto it = map_.find(order_.front());
         if (spill && it->second.first.valid() && it->second.first.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
-            gone.emplace_back(it->first, it->second.first);
+            try {
+                gone.emplace_back(it->first, it->second.first);
+            } catch (const std::bad_alloc&) {  // (not written, so made again when asked for. Thrown on, it left the entry get() had just made with nobody
+            }                                  // to make it: every chunk that needs it then failed for good)
         map_.erase(it);
         order_.pop_front();
     }
@@ -279,7 +287,7 @@ public:
             }
         }
         if (std::fseek(file_, end_, SEEK_SET) != 0 || std::fwrite(bytes.data(), 1, bytes.size(), file_) != bytes.size()) return;
-        index_.emplace(key, std::make_pair(end_, bytes.size()));
+        index_.emplace(key, Place{end_, bytes.size(), sum(bytes)});
         end_ += static_cast<long>(bytes.size());
         ++written_;
     }
@@ -294,8 +302,19 @@ public:
         }
         const auto it = index_.find(key);
         if (it == index_.end()) return false;
-        bytes.resize(it->second.second);
-        if (std::fseek(file_, it->second.first, SEEK_SET) != 0 || std::fread(bytes.data(), 1, bytes.size(), file_) != bytes.size()) return false;
+        const Place place = it->second;
+        const auto read = [&] {
+            return std::fseek(file_, place.at, SEEK_SET) == 0 && std::fread(bytes.data(), 1, bytes.size(), file_) == bytes.size() && sum(bytes) == place.sum;
+        };
+        bytes.resize(place.size);
+        if (!read()) {  // (a card may give back something else than was written: seen in the test Dolphin, 2026-12-29, and the chunk's thread died of it)
+            const bool again = read();
+            falcon::log::line("spill: %u bytes at %ld of %ld came back wrong, %s\n", static_cast<unsigned>(place.size), place.at, end_, again ? "right the second time" : "again too: made anew");
+            if (!again) {
+                index_.erase(it);
+                return false;
+            }
+        }
         ++read_;
         return true;
     }
@@ -317,7 +336,17 @@ private:
     std::mutex mutex_;
     std::FILE* file_ = nullptr;
     long end_ = 0;
-    std::map<Key, std::pair<long, std::size_t>> index_;
+    struct Place {
+        long at;
+        std::size_t size;
+        std::uint32_t sum;
+    };
+    static std::uint32_t sum(const std::vector<std::uint8_t>& bytes) {  // (FNV-1a)
+        std::uint32_t h = 2166136261u;
+        for (const std::uint8_t b : bytes) h = (h ^ b) * 16777619u;
+        return h;
+    }
+    std::map<Key, Place> index_;
     std::size_t written_ = 0, read_ = 0;
 };
 
@@ -345,7 +374,7 @@ struct Bytes {  // plain values in and out of a byte vector
     template <class P>
     void getPages(VertexPages<P>& x) {
         const auto n = get<std::uint32_t>();
-        if (bad || at + std::size_t{n} * sizeof(P) > v.size()) {
+        if (bad || n > (v.size() - at) / sizeof(P)) {  // (not n * sizeof(P): that goes round in 32 bits)
             bad = true;
             return;
         }
@@ -357,7 +386,7 @@ struct Bytes {  // plain values in and out of a byte vector
         putRaw(x.data(), x.size());
     }
     void getRaw(void* p, std::size_t n) {
-        if (bad || at + n > v.size()) {
+        if (bad || n > v.size() - at) {
             bad = true;
             return;
         }
@@ -373,7 +402,7 @@ struct Bytes {  // plain values in and out of a byte vector
     template <class P>
     void getVec(std::vector<P>& x) {
         const auto n = get<std::uint32_t>();
-        if (bad || at + std::size_t{n} * sizeof(P) > v.size()) {
+        if (bad || n > (v.size() - at) / sizeof(P)) {  // (not n * sizeof(P): that goes round in 32 bits)
             bad = true;
             return;
         }
@@ -382,7 +411,7 @@ struct Bytes {  // plain values in and out of a byte vector
     }
     std::string getString() {
         const auto n = get<std::uint32_t>();
-        if (bad || at + n > v.size()) {
+        if (bad || n > v.size() - at) {
             bad = true;
             return {};
         }
@@ -759,7 +788,7 @@ const StructureSystem*& tStructures() {
     FALCON_THREAD_LOCAL(value, const StructureSystem*);
     return value;
 }
-// A worker's decoration region (one a thread, shared by the chunks' runs and the far terrain's structures; its 1.7 MB of blocks also by the light).
+// A worker's decoration region (one a thread, for the chunks' runs; its 1.7 MB of blocks also by the light).
 DecorationRegion& workerRegion() {
     FALCON_THREAD_LOCAL(region, std::unique_ptr<DecorationRegion>);
     if (!region) region = std::make_unique<DecorationRegion>();
@@ -1098,8 +1127,7 @@ bool WorldPipeline::placeStarted(const StructureStart& start, const std::shared_
     return true;
 }
 
-void WorldPipeline::lodHeights(int cx, int cz, std::array<std::int16_t, 256>& heights, std::array<std::int16_t, 256>* layerBottom,
-                               std::array<std::int16_t, 256>* under) const {
+void WorldPipeline::groundHeights(int cx, int cz, std::array<std::int16_t, 256>& heights) const {
     Impl& m = *impl_;
     const Starts near = m.startsReaching(cx, cz, {cx * 16 - 12, kMinY, cz * 16 - 12, cx * 16 + 27, kMaxY, cz * 16 + 27});  // (as terrainOf asks)
     tNear() = &near;
@@ -1107,31 +1135,7 @@ void WorldPipeline::lodHeights(int cx, int cz, std::array<std::int16_t, 256>& he
     struct Unset {
         ~Unset() { tNear() = nullptr; }
     } unset;
-    m.generator->surfaceHeights(cx, cz, heights, layerBottom, under, !near.empty());
-}
-
-void WorldPipeline::lodStructureBlocks(int cx, int cz, const std::array<std::int16_t, 256>& surface, const std::function<void(int, int, int, Block)>& block) const {
-    Impl& m = *impl_;
-    const Starts reaching = m.startsReaching(cx, cz, {cx * 16, kMinY, cz * 16, cx * 16 + 15, kMaxY - 1, cz * 16 + 15});
-    if (reaching.empty()) return;
-    DecorationRegion& region = workerRegion();
-    std::array<const std::int16_t*, 9> heights{};
-    heights[4] = surface.data();  // ponytail: the neighbours' ground is not known here (the bottom of the world); a piece reads only its own chunk's
-    region.load(cx, cz, {}, heights, heights);
-    region.setWorldSeed(m.seed);
-    WorldgenRandom random;
-    const std::int64_t decorationSeed = random.setDecorationSeed(m.seed, cx * 16, cz * 16);
-    const auto biomeAt = [&m](int x, int y, int z) { return m.generator->biomeAt(x, y, z); };
-    for (int step = 0; step < 11; ++step) m.structures->placeStep(step, region, random, decorationSeed, reaching, biomeAt);
-    std::vector<std::uint32_t> seen;  // (x, z, y) packed: each block once, as it ended up
-    for (const DecorationRegion::Write& w : region.writes())
-        if (w.x >> 4 == cx && w.z >> 4 == cz) seen.push_back(static_cast<std::uint32_t>(w.x & 15) << 28 | static_cast<std::uint32_t>(w.z & 15) << 24 | static_cast<std::uint32_t>(w.y - kMinY));
-    std::sort(seen.begin(), seen.end());
-    seen.erase(std::unique(seen.begin(), seen.end()), seen.end());
-    for (const std::uint32_t key : seen) {
-        const int x = cx * 16 + static_cast<int>(key >> 28), z = cz * 16 + static_cast<int>((key >> 24) & 15), y = static_cast<int>(key & 0xFFFFFF) + kMinY;
-        if (const Block b = region.get(x, y, z); b != Block::Air) block(x, y, z, b);
-    }
+    m.generator->surfaceHeights(cx, cz, heights, !near.empty());
 }
 
 WorldPipeline::WorldPipeline() : impl_(std::make_unique<Impl>()) {}

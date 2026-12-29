@@ -1,19 +1,19 @@
 // How fast chunks are made, and a hash of what is made: for speeding up terrain generation without changing a single block.
 //
 //   falcon_bench_chunks [--size N] [--threads T] [--seed S] [--light] [--no-caves] [--no-decorate] [--sample gen|light <file>]
-//   falcon_bench_chunks --pipeline [--size N] [--threads T] [--seed S]   the game's path (world/world_pipeline.hpp): a first load of N x N chunks
+//   falcon_bench_chunks --pipeline [--size N] [--threads T] [--seed S] [--pack <.zip>]... [--dimension <id>] [--at <cx> <cz>]   the game's path (world/world_pipeline.hpp): a first load of N x N chunks
 //
 // Makes the N x N chunks round the spawn of the seed the way the game's workers do (terrain, the caves and ores, the decoration), on T threads, then (with --light) the light of
 // the ones that have all their neighbours. Prints the time per chunk and a hash of every block, biome and light value: the hash is the same for any T and must stay the same
 // when something is only made faster. FALCON_PROFILE_WORLDGEN=1 adds where the time of the terrain went. It reads the game's data the way the tests do (locateAssets).
 #include "falcon/assets/asset_locator.hpp"
+#include "falcon/assets/data_packs.hpp"
 #include "falcon/platform/sampling_profiler.hpp"
 #include "falcon/world/block_registry.hpp"
 #include "falcon/world/chunk.hpp"
 #include "falcon/world/decoration.hpp"
 #include "falcon/world/light.hpp"
 #include "falcon/world/world_pipeline.hpp"
-#include "falcon/worldgen/lod_surface.hpp"
 #include "falcon/worldgen/noise_router.hpp"
 #include "falcon/worldgen/overworld_generator.hpp"
 #include "falcon/worldgen/underground.hpp"
@@ -30,8 +30,10 @@
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using Clock = std::chrono::steady_clock;
@@ -47,7 +49,10 @@ int main(int argc, char** argv) {
     int size = 12;
     unsigned threads = 1;
     std::int64_t seed = 12345;
-    bool withLight = false, withCaves = true, withDecoration = true, lodBench = false, pipelineBench = false;
+    bool withLight = false, withCaves = true, withDecoration = true, pipelineBench = false;
+    std::vector<std::filesystem::path> packs;  // --pack <folder or .zip>, the lowest first; --dimension <a pack's, "ns:name">; --at <chunk x> <z>: not at the spawn
+    std::string dimension;
+    std::optional<std::pair<int, int>> at;
     std::string samplePhase, sampleFile;  // --sample gen|light <file>
     bool census = false;                  // --census: how many blocks of each plant and tree part the chunks hold (for checking the decoration against the game)
     std::string dumpFile;                 // --dump <file>: every block (16-bit little-endian ids, 0xFFFF for an empty section) and biome byte, chunk by chunk, for the Wii test to compare
@@ -59,10 +64,12 @@ int main(int argc, char** argv) {
         else if (a == "--light") withLight = true;
         else if (a == "--no-caves") withCaves = false;
         else if (a == "--no-decorate") withDecoration = false;
-        else if (a == "--lod-bench") lodBench = true;
         else if (a == "--pipeline") pipelineBench = true;
         else if (a == "--dump" && i + 1 < argc) dumpFile = argv[++i];
         else if (a == "--census") census = true;
+        else if (a == "--pack" && i + 1 < argc) packs.emplace_back(argv[++i]);
+        else if (a == "--dimension" && i + 1 < argc) dimension = argv[++i];
+        else if (a == "--at" && i + 2 < argc) at = {std::atoi(argv[i + 1]), std::atoi(argv[i + 2])}, i += 2;
         else if (a == "--sample" && i + 2 < argc) {
             samplePhase = argv[++i];
             sampleFile = argv[++i];
@@ -93,7 +100,16 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "block registry: %s\n", error.c_str());
         return 1;
     }
-    auto generator = falcon::worldgen::OverworldGenerator::create(root, *registry, seed, error);
+    falcon::datapacks::use(root, packs);
+    falcon::worldgen::GeneratorOptions options;
+    if (dimension == "the_nether") options.noiseSettings = "minecraft:nether", options.biomePreset = "minecraft:nether";
+    if (dimension == "the_end") options.noiseSettings = "minecraft:end", options.biomePreset = "minecraft:the_end";
+    if (!dimension.empty() ? !falcon::worldgen::applyPackDimension(root / "data" / "minecraft", dimension, options, error)
+                           : !packs.empty() && !falcon::worldgen::loadWorldPreset(root, "minecraft:normal", options, error)) {
+        std::fprintf(stderr, "world type or dimension: %s\n", error.c_str());
+        return 1;
+    }
+    auto generator = falcon::worldgen::OverworldGenerator::create(root, *registry, seed, error, options);
     if (!generator) {
         std::fprintf(stderr, "generator: %s\n", error.c_str());
         return 1;
@@ -107,7 +123,8 @@ int main(int argc, char** argv) {
             return 1;
         }
         const auto spawn = generator->findSpawn();
-        const int baseX = (static_cast<int>(std::floor(spawn.x)) >> 4) - size / 2, baseZ = (static_cast<int>(std::floor(spawn.z)) >> 4) - size / 2;
+        int baseX = (static_cast<int>(std::floor(spawn.x)) >> 4) - size / 2, baseZ = (static_cast<int>(std::floor(spawn.z)) >> 4) - size / 2;
+        if (at) baseX = at->first, baseZ = at->second;
         const int count = size * size;
         std::vector<std::uint64_t> hashes(static_cast<std::size_t>(count));
         std::array<std::atomic<int>, 17> packed{}, terrainPacked{};  // (sections by the bits a block needs for their kinds of block)
@@ -144,105 +161,13 @@ int main(int argc, char** argv) {
                 if (const int n = (*counts)[bits].load()) std::printf(" %zu: %d", bits, n);
             std::printf("\n");
         }
+        falcon::datapacks::use(root, {});  // (its files close before the statics they use go)
         if (std::getenv("FALCON_LOW_MEM") != nullptr) std::printf("spill: %s\n", pipeline->spillReport().c_str());
         return 0;
     }
     const falcon::worldgen::Underground underground(*registry, seed);
     if (withCaves) underground.attach(*generator);
     const falcon::Decorator decorator(*generator, *registry, seed);
-
-    if (lodBench) {
-        // What the LODs are drawn from (worldgen/lod_surface.hpp): how long a column takes to predict, and how close the prediction is to the chunks the game makes.
-        const auto where = generator->findSpawn();
-        const int cx0 = static_cast<int>(std::floor(where.x)) >> 4, cz0 = static_cast<int>(std::floor(where.z)) >> 4;
-        const std::shared_ptr<const falcon::worldgen::OverworldGenerator> shared(std::move(generator));
-        const falcon::worldgen::LodSurface lod(shared);
-        using falcon::worldgen::LodPredictor;
-        const int columns = 20000;
-        const auto t1 = Clock::now();
-        long exact = 0;
-        for (int i = 0; i < columns / 10; ++i) exact += shared->surfaceHeightAt(static_cast<int>(where.x) + (i % 200) * 16, static_cast<int>(where.z) + (i / 200) * 16);
-        std::printf("full scan (the old density scan): %.1f microseconds a column (checksum %ld)\n", millisSince(t1) * 1000.0 / (columns / 10), exact);
-        const auto tb = Clock::now();
-        long biomes = 0;
-        for (int i = 0; i < columns; ++i) biomes += shared->biomeAt(static_cast<int>(where.x) + (i % 200) * 16, 70, static_cast<int>(where.z) + (i / 200) * 16);
-        std::printf("biome alone      : %.1f microseconds a column (checksum %ld)\n", millisSince(tb) * 1000.0 / columns, biomes);
-        for (const LodPredictor how : {LodPredictor::Preliminary, LodPredictor::Density}) {
-            const auto t0 = Clock::now();
-            long sum = 0;
-            for (int i = 0; i < columns; ++i) sum += lod.column(static_cast<int>(where.x) + (i % 200) * 16, static_cast<int>(where.z) + (i / 200) * 16, how).height;
-            std::printf("%s: %.1f microseconds a column (checksum %ld)\n", how == LodPredictor::Preliminary ? "preliminary surface" : "density scan      ", millisSince(t0) * 1000.0 / columns, sum);
-        }
-
-        // Against real chunks: the top of the terrain each predictor says, and the top block the generator made (trees and the caves stage left out).
-        const int radius = 6;
-        for (const LodPredictor how : {LodPredictor::Preliminary, LodPredictor::Density}) {
-            long total = 0, within1 = 0, within4 = 0, within12 = 0;
-            double absolute = 0.0;
-            for (int cz = cz0 - radius; cz <= cz0 + radius; ++cz) {
-                for (int cx = cx0 - radius; cx <= cx0 + radius; ++cx) {
-                    falcon::worldgen::ChunkExtras extras;
-                    (void)shared->generate(cx, cz, extras);
-                    for (int i = 0; i < 256; ++i) {
-                        const int real = extras.heightmaps.worldSurface[static_cast<std::size_t>(i)] - 1;  // the top block (the sea's surface over water)
-                        const int guess = lod.column(cx * 16 + (i & 15), cz * 16 + (i >> 4), how).height;
-                        const int off = std::abs(guess - real);
-                        ++total;
-                        absolute += off;
-                        within1 += off <= 1;
-                        within4 += off <= 4;
-                        within12 += off <= 12;
-                    }
-                }
-            }
-            std::printf("%s against %ld real columns: mean error %.2f blocks; within 1 block %.0f%%, within 4 %.0f%%, within 12 %.0f%%\n",
-                        how == LodPredictor::Preliminary ? "preliminary surface" : "density scan      ", total, absolute / static_cast<double>(total),
-                        100.0 * static_cast<double>(within1) / static_cast<double>(total), 100.0 * static_cast<double>(within4) / static_cast<double>(total),
-                        100.0 * static_cast<double>(within12) / static_cast<double>(total));
-        }
-
-        // The grids a tile is made of, each way of getting the heights, against the same real columns: a square of 13 x 13 chunks, sampled every 8 and every 16 blocks.
-        const int span = (2 * radius + 1) * 16;
-        std::vector<int> realTop(static_cast<std::size_t>(span) * static_cast<std::size_t>(span), 0);
-        for (int cz = cz0 - radius; cz <= cz0 + radius; ++cz) {
-            for (int cx = cx0 - radius; cx <= cx0 + radius; ++cx) {
-                falcon::worldgen::ChunkExtras extras;
-                (void)shared->generate(cx, cz, extras);
-                for (int i = 0; i < 256; ++i) {
-                    realTop[static_cast<std::size_t>(((cz - (cz0 - radius)) * 16 + (i >> 4)) * span + (cx - (cx0 - radius)) * 16 + (i & 15))] =
-                        extras.heightmaps.worldSurface[static_cast<std::size_t>(i)] - 1;
-                }
-            }
-        }
-        for (const int cell : {8, 2, 1}) {
-            const int cells = (span - cell / 2) / cell - 1;  // the whole square
-            for (const falcon::worldgen::LodMode mode : {falcon::worldgen::LodMode::Preliminary, falcon::worldgen::LodMode::Residual, falcon::worldgen::LodMode::Direct, falcon::worldgen::LodMode::Chunk}) {
-                const auto t = Clock::now();
-                const falcon::worldgen::LodGrid grid = lod.grid((cx0 - radius) * 16, (cz0 - radius) * 16, cell, cells, mode);
-                const double ms = millisSince(t);
-                double absolute = 0.0;
-                long within4 = 0, total = 0, land = 0, landLost = 0;
-                for (int j = 0; j < cells; ++j) {
-                    for (int i = 0; i < cells; ++i) {
-                        const int real = realTop[static_cast<std::size_t>((j * cell + cell / 2) * span + i * cell + cell / 2)];
-                        const int off = std::abs(grid.at(i, j).height - real);
-                        absolute += off;
-                        within4 += off <= 4;
-                        ++total;
-                        if (real >= 63) {  // dry land: does the LOD keep it out of the sea?
-                            ++land;
-                            landLost += grid.at(i, j).water;
-                        }
-                    }
-                }
-                std::printf("grid, cell %2d, %-11s: %7.1f ms for %ld columns (%.1f microseconds each), mean error %.2f blocks, within 4 blocks %.0f%%, land drowned %.1f%% of %ld\n", cell,
-                            mode == falcon::worldgen::LodMode::Preliminary ? "preliminary" : mode == falcon::worldgen::LodMode::Residual ? "residual" : mode == falcon::worldgen::LodMode::Direct ? "direct" : "chunk", ms,
-                            static_cast<long>(grid.columns.size()), ms * 1000.0 / static_cast<double>(grid.columns.size()), absolute / static_cast<double>(total),
-                            100.0 * static_cast<double>(within4) / static_cast<double>(total), 100.0 * static_cast<double>(landLost) / static_cast<double>(std::max(1L, land)), land);
-            }
-        }
-        return 0;
-    }
 
     const auto spawn = generator->findSpawn();
     const int baseX = (static_cast<int>(std::floor(spawn.x)) >> 4) - size / 2, baseZ = (static_cast<int>(std::floor(spawn.z)) >> 4) - size / 2;
